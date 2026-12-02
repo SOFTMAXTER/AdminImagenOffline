@@ -116,7 +116,7 @@ public class WimMasterEngine
             if (!WIMGetImageInformation(hImg, out pInfo, out size))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
 
-            string xmlRaw = Marshal.PtrToStringUni(pInfo);
+            string xmlRaw = (size >= 2) ? Marshal.PtrToStringUni(pInfo, (int)(size / 2)).TrimEnd('\0') : string.Empty;
             if (xmlRaw.StartsWith("\uFEFF")) xmlRaw = xmlRaw.Substring(1);
             return xmlRaw;
         }
@@ -130,7 +130,7 @@ public class WimMasterEngine
     public static void WriteImageMetadata(string wimPath, int index, string name, string desc, string dispName, string dispDesc, string editionId)
     {
         GC.Collect(); GC.WaitForPendingFinalizers();
-        IntPtr hWim = IntPtr.Zero; IntPtr hImg = IntPtr.Zero; IntPtr pXmlBuffer = IntPtr.Zero;
+        IntPtr hWim = IntPtr.Zero; IntPtr hImg = IntPtr.Zero; IntPtr pInfo = IntPtr.Zero; IntPtr pXmlBuffer = IntPtr.Zero;
 
         try {
             uint res;
@@ -141,12 +141,14 @@ public class WimMasterEngine
             hImg = WIMLoadImage(hWim, (uint)index);
             if (hImg == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
 
-            // 1. Leer XML actual
-            IntPtr pInfo; uint size;
+            // 1. Leer XML actual acotado por el tamano devuelto por WIMGAPI
+            uint size;
             if (!WIMGetImageInformation(hImg, out pInfo, out size)) throw new Win32Exception(Marshal.GetLastWin32Error());
-            string currentXml = Marshal.PtrToStringUni(pInfo);
+            string currentXml = (size >= 2) ? Marshal.PtrToStringUni(pInfo, (int)(size / 2)).TrimEnd('\0') : string.Empty;
             LocalFree(pInfo);
-            if (currentXml.StartsWith("\uFEFF")) currentXml = currentXml.Substring(1);
+            pInfo = IntPtr.Zero;
+            bool hadBom = currentXml.StartsWith("\uFEFF");
+            if (hadBom) currentXml = currentXml.Substring(1);
 
             // 2. Modificar XML en memoria
             XDocument doc = XDocument.Parse(currentXml);
@@ -157,19 +159,24 @@ public class WimMasterEngine
             SetElementValue(root, "DISPLAYDESCRIPTION", dispDesc);
 
             XElement windowsNode = root.Element("WINDOWS");
-            if (windowsNode == null) { windowsNode = new XElement("WINDOWS"); root.Add(windowsNode); }
-            SetElementValue(windowsNode, "EDITIONID", editionId);
+            if (windowsNode == null && !string.IsNullOrEmpty(editionId)) {
+                windowsNode = new XElement("WINDOWS");
+                root.Add(windowsNode);
+            }
+            if (windowsNode != null) {
+                SetElementValue(windowsNode, "EDITIONID", editionId);
+            }
 
-            StringBuilder sb = new StringBuilder();
-            using (StringWriter writer = new StringWriter(sb)) { doc.Save(writer, SaveOptions.None); }
-            string newXmlString = sb.ToString();
+            // Omitir cabecera XML con encoding inconsistente y conservar BOM UTF-16 esperado por WIMGAPI
+            string newXmlString = "\uFEFF" + doc.ToString(SaveOptions.None);
 
-            // 3. Escribir XML nuevo (commit inmediato en el header del WIM)
+            // 3. Escribir XML nuevo (incluir terminador nulo UTF-16 en el conteo de bytes)
             pXmlBuffer = Marshal.StringToHGlobalUni(newXmlString);
-            if (!WIMSetImageInformation(hImg, pXmlBuffer, (uint)(newXmlString.Length * 2)))
+            if (!WIMSetImageInformation(hImg, pXmlBuffer, (uint)((newXmlString.Length + 1) * 2)))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
         }
         finally {
+            if (pInfo != IntPtr.Zero) LocalFree(pInfo);
             if (pXmlBuffer != IntPtr.Zero) Marshal.FreeHGlobal(pXmlBuffer);
             if (hImg != IntPtr.Zero) WIMCloseHandle(hImg);
             if (hWim != IntPtr.Zero) WIMCloseHandle(hWim);
@@ -183,11 +190,10 @@ public class WimMasterEngine
         try {
             uint res;
             hWim = WIMCreateFile(wimPath, WIM_GENERIC_READ, WIM_OPEN_EXISTING, 0, 0, out res);
-            if (hWim == IntPtr.Zero) return 0;
+            if (hWim == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
             ForceSafeTempPath(hWim);
             return GetImageCountNative(hWim);
         }
-        catch { return 0; }
         finally { if (hWim != IntPtr.Zero) WIMCloseHandle(hWim); }
     }
 
@@ -312,6 +318,37 @@ public class WimMasterEngine
     $lblStatus.Text     = Get-AIOString 'metadata.status_ready'
     $form.Controls.Add($lblStatus)
 
+    # Helper local para detectar si el WIM objetivo esta actualmente montado
+    $testWimMounted = {
+        param([string]$WimPath)
+        if ([string]::IsNullOrWhiteSpace($WimPath)) { return $false }
+        $normTarget = if (Get-Command ConvertTo-AIOMountPath -ErrorAction SilentlyContinue) {
+            ConvertTo-AIOMountPath -Path $WimPath
+        } else {
+            try { [IO.Path]::GetFullPath($WimPath).TrimEnd('\') } catch { $WimPath.Trim() }
+        }
+        if ($Script:IMAGE_MOUNTED -eq 1 -and -not [string]::IsNullOrWhiteSpace($Script:WIM_FILE_PATH)) {
+            $normActive = if (Get-Command ConvertTo-AIOMountPath -ErrorAction SilentlyContinue) {
+                ConvertTo-AIOMountPath -Path $Script:WIM_FILE_PATH
+            } else {
+                try { [IO.Path]::GetFullPath($Script:WIM_FILE_PATH).TrimEnd('\') } catch { $Script:WIM_FILE_PATH.Trim() }
+            }
+            if ([string]::Equals($normTarget, $normActive, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+        }
+        if (Get-Command Get-AIOMountedImages -ErrorAction SilentlyContinue) {
+            foreach ($mnt in @(Get-AIOMountedImages)) {
+                if ([string]::IsNullOrWhiteSpace($mnt.ImageFile)) { continue }
+                $normMnt = if (Get-Command ConvertTo-AIOMountPath -ErrorAction SilentlyContinue) {
+                    ConvertTo-AIOMountPath -Path $mnt.ImageFile
+                } else {
+                    try { [IO.Path]::GetFullPath($mnt.ImageFile).TrimEnd('\') } catch { $mnt.ImageFile.Trim() }
+                }
+                if ([string]::Equals($normTarget, $normMnt, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+            }
+        }
+        return $false
+    }
+
     # ---------------------------------------------------------------
     # EVENTO: Boton "..." — abrir archivo WIM y poblar el ComboBox
     # ---------------------------------------------------------------
@@ -319,35 +356,46 @@ public class WimMasterEngine
         $ofd        = New-Object System.Windows.Forms.OpenFileDialog
         $ofd.Filter = "WIM|*.wim"
 
-        if ($ofd.ShowDialog() -eq 'OK') {
-            $txtPath.Text = $ofd.FileName
-            $cmbIndex.Items.Clear()
-            $cmbEditionAuto.Items.Clear()
-            $cmbEditionAuto.Enabled = $false
-            $dgv.Rows.Clear()
-            $btnSave.Enabled  = $false
-            $lblStatus.Text   = Get-AIOString 'metadata.status_scanning'
-            $form.Refresh()
+        try {
+            if ($ofd.ShowDialog() -eq 'OK') {
+                $txtPath.Text = $ofd.FileName
+                $cmbIndex.Items.Clear()
+                $cmbEditionAuto.Items.Clear()
+                $cmbEditionAuto.Enabled = $false
+                $dgv.Rows.Clear()
+                $btnSave.Enabled  = $false
+                $lblStatus.Text   = Get-AIOString 'metadata.status_scanning'
+                $form.Refresh()
 
-            try {
-                $count = [WimMasterEngine]::GetImageCount($ofd.FileName)
-                if ($count -gt 0) {
-                    for ($i = 1; $i -le $count; $i++) {
-                        $name = Get-AIOString 'common.unknown'
-                        try {
-                            $xmlRaw = [WimMasterEngine]::GetImageXml($ofd.FileName, $i)
-                            $xml    = [System.Xml.Linq.XDocument]::Parse($xmlRaw)
-                            $nameEl = $xml.Root.Element("NAME")
-                            if ($null -ne $nameEl) { $name = $nameEl.Value }
-                        } catch {}
-                        $cmbIndex.Items.Add("[$i] $name")
+                try {
+                    $count = [WimMasterEngine]::GetImageCount($ofd.FileName)
+                    if ($count -gt 0) {
+                        for ($i = 1; $i -le $count; $i++) {
+                            $name = Get-AIOString 'common.unknown'
+                            try {
+                                $xmlRaw = [WimMasterEngine]::GetImageXml($ofd.FileName, $i)
+                                $xml    = [System.Xml.Linq.XDocument]::Parse($xmlRaw)
+                                $nameEl = $xml.Root.Element("NAME")
+                                if ($null -ne $nameEl) { $name = $nameEl.Value }
+                            } catch {}
+                            $cmbIndex.Items.Add("[$i] $name")
+                        }
+                        $cmbIndex.SelectedIndex = 0
+                        $lblStatus.Text = Get-AIOString 'metadata.status_loaded'
+                    } else {
+                        $lblStatus.Text = Get-AIOString 'metadata.status_read_error'
+                        [System.Windows.Forms.MessageBox]::Show(
+                            (Get-AIOString 'errors.e335'),
+                            (Get-AIOString 'common.error_title'), 'OK', 'Warning'
+                        )
                     }
-                    $cmbIndex.SelectedIndex = 0
-                    $lblStatus.Text = Get-AIOString 'metadata.status_loaded'
+                } catch {
+                    $lblStatus.Text = Get-AIOString 'metadata.status_read_error'
+                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'metadata.msg_error' $_.Exception.Message))
                 }
-            } catch {
-                [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'metadata.msg_error' $_))
             }
+        } finally {
+            $ofd.Dispose()
         }
     })
 
@@ -515,6 +563,9 @@ public class WimMasterEngine
         $success         = $false
 
         try {
+            if (& $testWimMounted $path) {
+                throw (Get-AIOString 'errors.e334' -FormatArgs @($path))
+            }
             Assert-AIOWimMetadata ([pscustomobject]@{
                 Name = $d['Nombre']; Description = $d['Descripcion']
                 DisplayName = $d['Nombre Mostrado']; DisplayDescription = $d['Descripcion Mostrada']
@@ -531,6 +582,8 @@ public class WimMasterEngine
             )
 
             $success        = $true
+            $Script:AIODashboardCache = $null
+            $Script:ForceMenuRefresh  = $true
             $lblStatus.Text = Get-AIOString 'metadata.status_ok'
             Write-Log -LogLevel INFO -Message "WimMetadataManager: Metadatos guardados exitosamente. El archivo WIM ha sido actualizado."
             [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'metadata.msg_saved_ok'), (Get-AIOString 'common.ok_title'), 'OK', 'Information')

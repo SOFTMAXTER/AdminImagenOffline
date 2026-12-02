@@ -8,7 +8,7 @@
 .AUTHOR
     SOFTMAXTER
 .VERSION
-    1.5.18
+    1.5.19
 
 # ==============================================================================
 # Copyright (C) 2026 SOFTMAXTER
@@ -41,7 +41,7 @@
 # =================================================================
 #  Version del Script
 # =================================================================
-$script:Version = "1.5.18"
+$script:Version = "1.5.19"
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -144,7 +144,7 @@ function Invoke-FullRepoUpdater {
         $lines = $response.Content -split "`r?`n" | ForEach-Object { $_.Trim() }
 
         if ($lines.Count -gt 0) {
-            $remoteVersionStr = $lines[0] -replace '(?i)^v', ''
+            $remoteVersionStr = $lines[0].TrimStart([char]0xFEFF) -replace '(?i)^v', ''
 
             $inChangelog = $false
             for ($i = 1; $i -lt $lines.Count; $i++) {
@@ -162,20 +162,12 @@ function Invoke-FullRepoUpdater {
             }
         }
 
-        if ([string]::IsNullOrWhiteSpace($remoteVersionStr)) {
+        if ([string]::IsNullOrWhiteSpace($remoteVersionStr) -or $remoteVersionStr -notmatch '^\d+(?:\.\d+){1,3}$') {
             throw (Get-AIOString 'errors.e210')
         }
 
-        try {
-            if ([System.Version]$remoteVersionStr -gt [System.Version]$script:Version) {
-                $updateAvailable = $true
-            }
-        }
-        catch {
-            Write-Log -LogLevel WARN -Message "UPDATER: No fue posible comparar las versiones como System.Version. Se usara comparacion de texto. Detalle: $($_.Exception.Message)"
-            if ($remoteVersionStr -ne $script:Version) {
-                $updateAvailable = $true
-            }
+        if ([System.Version]$remoteVersionStr -gt [System.Version]$script:Version) {
+            $updateAvailable = $true
         }
     }
     catch {
@@ -201,22 +193,13 @@ function Invoke-FullRepoUpdater {
         Write-Host "  -------------------------------------------------------" -ForegroundColor Cyan
         Write-Host (Get-AIOString 'updater.changelog_header') -ForegroundColor Magenta
         
-        # 1. Obtener el ancho dinámico de la ventana para adaptar el texto 
-        $consoleWidth = if ($Host.UI.RawUI.WindowSize.Width -gt 20) { $Host.UI.RawUI.WindowSize.Width - 4 } else { 80 }
+        # 1. Obtener el ancho dinamico de la ventana para adaptar el texto
+        $consoleWidth = Get-AIOConsoleWrapWidth -Margin 4
 
         foreach ($line in $changelog) {
-            # 2. Utilizar tu función nativa Format-WrappedText para envolver por palabras completas
-            $wrappedLines = Format-WrappedText -Text $line -Indent 6 -MaxWidth $consoleWidth
-            
-            for ($i = 0; $i -lt $wrappedLines.Count; $i++) {
-                # 3. Sangría francesa: Si la línea envuelta es la continuación de una viñeta (-),
-                # le añadimos 2 espacios extra para que quede perfectamente alineada bajo el texto.
-                if ($i -gt 0 -and $line.StartsWith("-")) {
-                    Write-Host "  $($wrappedLines[$i])" -ForegroundColor White
-                } else {
-                    Write-Host $wrappedLines[$i] -ForegroundColor White
-                }
-            }
+            # 2. Envolver por palabras completas con sangria francesa para viñetas (-)
+            $nextPfx = if ($line.StartsWith("-")) { "        " } else { "      " }
+            Write-AIOWrappedHost -Text $line -FirstPrefix "      " -NextPrefix $nextPfx -MaxWidth $consoleWidth -ForegroundColor White
         }
     }
 
@@ -305,12 +288,14 @@ function Invoke-FullRepoUpdater {
 
         $batContent = @"
 @echo off
-setlocal EnableExtensions EnableDelayedExpansion
+setlocal EnableExtensions
+chcp 65001 >NUL
 title Instalando Actualizacion...
 color 0B
 
 set "LOGDIR=%~dp0Logs"
 set "LOGFILE=%LOGDIR%\Registro.log"
+set "TARGET_EXE=%~dp0AdminImagenOffline.exe"
 if not exist "%LOGDIR%" mkdir "%LOGDIR%" >NUL 2>&1
 
 echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Proceso de instalacion iniciado. Version destino: v$remoteVersionStr.>>"%LOGFILE%"
@@ -325,11 +310,11 @@ echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Esperando cierre del proceso o
 
 set /a "WAIT_COUNT=0"
 :WAIT_PARENT_PROCESS
-tasklist /FI "PID eq $updaterParentPid" /NH 2^>NUL | findstr /R /C:"[ ]$updaterParentPid[ ]" >NUL
+tasklist /FI "PID eq $updaterParentPid" /NH 2>NUL | findstr /R /C:"[ ]$updaterParentPid[ ]" >NUL
 if errorlevel 1 goto PARENT_RELEASED
 
 set /a "WAIT_COUNT+=1"
-if !WAIT_COUNT! GEQ 30 (
+if %WAIT_COUNT% GEQ 30 (
     echo [%date% %time:~0,8%] [WARN] - UPDATER CMD: El proceso PID $updaterParentPid sigue activo tras 30 segundos. Se continuara con la actualizacion.>>"%LOGFILE%"
     goto PARENT_RELEASED
 )
@@ -338,20 +323,20 @@ ping 127.0.0.1 -n 2 >NUL
 goto WAIT_PARENT_PROCESS
 
 :PARENT_RELEASED
-echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Archivos liberados tras !WAIT_COUNT! segundo(s) de espera.>>"%LOGFILE%"
+echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Archivos liberados tras %WAIT_COUNT% segundo(s) de espera.>>"%LOGFILE%"
 
 echo Instalando nuevos archivos...
 echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Copiando archivos nuevos sobre la instalacion.>>"%LOGFILE%"
-xcopy /Y /E /H /C /I "%~dp0update_extracted\AdminImagenOffline-main\*" "%~dp0" >NUL 2>&1
-set "XCOPY_EXIT=!ERRORLEVEL!"
+xcopy /Y /E /H /I "%~dp0update_extracted\AdminImagenOffline-main\*" "%~dp0" >NUL 2>&1
+set "XCOPY_EXIT=%ERRORLEVEL%"
 
-if not "!XCOPY_EXIT!"=="0" (
-    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: XCOPY fallo. Codigo de salida: !XCOPY_EXIT!. Los temporales se conservaran para diagnostico.>>"%LOGFILE%"
+if not "%XCOPY_EXIT%"=="0" (
+    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: XCOPY fallo. Codigo de salida: %XCOPY_EXIT%. Los temporales se conservaran para diagnostico.>>"%LOGFILE%"
     echo.
-    echo [ERROR] No se pudo aplicar la actualizacion. Codigo XCOPY: !XCOPY_EXIT!
+    echo [ERROR] No se pudo aplicar la actualizacion. Codigo XCOPY: %XCOPY_EXIT%
     echo Revisa Logs\Registro.log para mas detalles.
     timeout /t 8 /nobreak >NUL
-    exit /b !XCOPY_EXIT!
+    exit /b %XCOPY_EXIT%
 )
 
 echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Archivos de la nueva version copiados correctamente.>>"%LOGFILE%"
@@ -365,26 +350,26 @@ del /F /Q "%~dp0update.zip" 2>NUL
 if errorlevel 1 echo [%date% %time:~0,8%] [WARN] - UPDATER CMD: No se pudo eliminar update.zip.>>"%LOGFILE%"
 
 echo Reiniciando aplicacion...
-if not exist "$exePath" (
-    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: No se encontro '$exePath' despues de aplicar la actualizacion.>>"%LOGFILE%"
+if not exist "%TARGET_EXE%" (
+    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: No se encontro '%TARGET_EXE%' despues de aplicar la actualizacion.>>"%LOGFILE%"
     echo [ERROR] No se encontro AdminImagenOffline.exe.
     timeout /t 8 /nobreak >NUL
     exit /b 10
 )
 
 echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Reiniciando AdminImagenOffline.exe.>>"%LOGFILE%"
-start "" "$exePath"
-set "START_EXIT=!ERRORLEVEL!"
-if not "!START_EXIT!"=="0" (
-    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: No se pudo reiniciar la aplicacion. Codigo: !START_EXIT!.>>"%LOGFILE%"
-    exit /b !START_EXIT!
+start "" "%TARGET_EXE%"
+set "START_EXIT=%ERRORLEVEL%"
+if not "%START_EXIT%"=="0" (
+    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: No se pudo reiniciar la aplicacion. Codigo: %START_EXIT%.>>"%LOGFILE%"
+    exit /b %START_EXIT%
 )
 
 echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Actualizacion a v$remoteVersionStr aplicada correctamente.>>"%LOGFILE%"
-del "%~f0"
+(goto) 2>nul & del /F /Q "%~f0"
 "@
 
-        [System.IO.File]::WriteAllText($batPath, $batContent, [System.Text.Encoding]::ASCII)
+        [System.IO.File]::WriteAllText($batPath, $batContent, (New-Object System.Text.UTF8Encoding($false)))
         if (-not (Test-Path -LiteralPath $batPath -PathType Leaf)) {
             throw (Get-AIOString 'errors.e493' -FormatArgs @($batPath))
         }
@@ -421,51 +406,313 @@ del "%~f0"
     }
 }
 
+function Get-AIOConsoleWrapWidth {
+    [CmdletBinding()]
+    param(
+        [int]$MaxWidth = 0,
+        [int]$Margin = 2,
+        [int]$Minimum = 40,
+        [int]$Default = 78
+    )
+
+    if ($MaxWidth -gt 0) {
+        return [Math]::Max(10, $MaxWidth)
+    }
+
+    $rawWidth = 0
+    try {
+        $cw = [Console]::WindowWidth
+        if ($cw -gt 10) { $rawWidth = $cw }
+    } catch {}
+    if ($rawWidth -le 10) {
+        try {
+            $rw = $Host.UI.RawUI.WindowSize.Width
+            if ($rw -gt 10) { $rawWidth = $rw }
+        } catch {}
+    }
+
+    if ($rawWidth -le 10) {
+        return $Default
+    }
+    $target = $rawWidth - $Margin
+    if ($target -lt $Minimum) {
+        return [Math]::Max(10, $rawWidth - 1)
+    }
+    return $target
+}
+
 function Format-WrappedText {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory=$true)]
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
         [string]$Text,
 
-        [Parameter(Mandatory=$true)]
-        [int]$Indent,
+        [Parameter(Mandatory = $false)]
+        [int]$Indent = 0,
 
-        [Parameter(Mandatory=$true)]
-        [int]$MaxWidth
+        [Parameter(Mandatory = $false)]
+        [int]$MaxWidth = 0,
+
+        [Parameter(Mandatory = $false)]
+        [string]$FirstPrefix = '',
+
+        [Parameter(Mandatory = $false)]
+        [string]$NextPrefix = '',
+
+        [Parameter(Mandatory = $false)]
+        [switch]$AutoHangingIndent
     )
 
-    # Calculamos el ancho real disponible para el texto, restando la sangria.
-    $wrapWidth = $MaxWidth - $Indent
-    if ($wrapWidth -le 0) { $wrapWidth = 1 } # Evitar un ancho negativo o cero
+    if ($Indent -lt 0) { $Indent = 0 }
+    $effectiveMaxWidth = Get-AIOConsoleWrapWidth -MaxWidth $MaxWidth
+    $hasExplicitFirst  = $PSBoundParameters.ContainsKey('FirstPrefix')
+    $hasExplicitNext   = $PSBoundParameters.ContainsKey('NextPrefix')
+    $hasExplicitIndent = $PSBoundParameters.ContainsKey('Indent') -and ($Indent -gt 0)
 
-    $words = $Text -split '\s+'
-    $lines = [System.Collections.Generic.List[string]]::new()
-    $currentLine = ""
+    # Dividir una palabra mas larga que el ancho disponible, prefiriendo separadores naturales
+    $splitLongWord = {
+        param([string]$Word, [int]$Limit)
+        $chunks = New-Object System.Collections.Generic.List[string]
+        $remaining = $Word
+        $safeLimit = [Math]::Max(1, $Limit)
+        while ($remaining.Length -gt $safeLimit) {
+            $cut = $safeLimit
+            $minBreak = [Math]::Max(1, [int][Math]::Floor($safeLimit * 0.4))
+            for ($idx = $safeLimit - 1; $idx -ge $minBreak; $idx--) {
+                $ch = $remaining[$idx]
+                if ($ch -eq '\' -or $ch -eq '/' -or $ch -eq '-' -or $ch -eq ',' -or $ch -eq ';') {
+                    $cut = $idx + 1
+                    break
+                }
+            }
+            $chunks.Add($remaining.Substring(0, $cut))
+            $remaining = $remaining.Substring($cut)
+        }
+        if ($remaining.Length -gt 0) {
+            $chunks.Add($remaining)
+        }
+        return [string[]]$chunks.ToArray()
+    }
 
-    foreach ($word in $words) {
-        # Si la linea actual esta vacia, simplemente añadimos la palabra.
-        if ($currentLine.Length -eq 0) {
-            $currentLine = $word
+    $indentation = if ($Indent -gt 0) { " " * $Indent } else { "" }
+
+    if ($Text.Length -eq 0) {
+        if ($hasExplicitFirst) { return [string[]]@($FirstPrefix) }
+        return [string[]]@($indentation)
+    }
+
+    $paragraphs = @($Text -split "\r\n|\n|\r")
+    $result = New-Object System.Collections.Generic.List[string]
+    $isFirstParagraph = $true
+
+    foreach ($para in $paragraphs) {
+        if ([string]::IsNullOrWhiteSpace($para)) {
+            if ($paragraphs.Count -eq 1) {
+                if ($hasExplicitFirst) { $result.Add($FirstPrefix) }
+                else { $result.Add($indentation) }
+            } else {
+                $result.Add("")
+            }
+            continue
         }
-        # Si añadir la siguiente palabra (con un espacio) excede el limite...
-        elseif (($currentLine.Length + $word.Length + 1) -gt $wrapWidth) {
-            # ...guardamos la linea actual y empezamos una nueva con la palabra actual.
-            $lines.Add($currentLine)
-            $currentLine = $word
+
+        $pFirst = ""
+        $pNext  = ""
+        $body   = $para
+
+        if ($hasExplicitFirst -or $hasExplicitNext) {
+            if ($isFirstParagraph) {
+                $pFirst = if ($hasExplicitFirst) { $FirstPrefix } else { $indentation }
+            } else {
+                $pFirst = if ($hasExplicitNext) { $NextPrefix } elseif ($hasExplicitFirst) { " " * $FirstPrefix.Length } else { $indentation }
+            }
+            $pNext = if ($hasExplicitNext) { $NextPrefix } elseif ($hasExplicitFirst) { " " * $FirstPrefix.Length } else { $indentation }
+            $body = $para.Trim()
         }
-        # Si no excede el limite, añadimos la palabra a la linea actual.
+        elseif ($AutoHangingIndent -and -not $hasExplicitIndent) {
+            $leadSpaces = ""
+            if ($para -match '^([ ]+)') {
+                $leadSpaces = $Matches[1]
+            }
+            $trimmed = $para.Substring($leadSpaces.Length).TrimEnd()
+            $minAvail = 22
+            $pFirst = $leadSpaces
+            $pNext  = $leadSpaces
+            $body   = $trimmed
+
+            # 1) Filas clave-valor alineadas con espacio antes de ":" (incluye viñeta "-" opcional)
+            if ($trimmed -match '^((?:-\s+)?[^\[:\r\n][^:\r\n]{1,36}\s+:\s+)(.+)$') {
+                $lbl  = $Matches[1]
+                $rest = $Matches[2]
+                if (($leadSpaces.Length + $lbl.Length) -le ($effectiveMaxWidth - $minAvail)) {
+                    $pFirst = $leadSpaces + $lbl
+                    $pNext  = " " * $pFirst.Length
+                    $body   = $rest
+                }
+            }
+            # 2) Viñetas/marcadores iniciales: "- ", "* ", "> ", "-> "
+            elseif ($trimmed -match '^((?:-|->|\*|>|\u2022)\s+)(.+)$') {
+                $marker = $Matches[1]
+                $rest   = $Matches[2]
+                if (($leadSpaces.Length + $marker.Length) -le ($effectiveMaxWidth - $minAvail)) {
+                    $pFirst = $leadSpaces + $marker
+                    $pNext  = " " * $pFirst.Length
+                    $body   = $rest
+                }
+            }
+            # 3) Etiquetas entre corchetes al inicio (ej. "[OK] ", "[AVISO] ", "[PENDIENTE] ", "[!] ", "[3/5] ")
+            elseif ($trimmed -match '^(\[[^\]\r\n]{1,28}\]\s+)(.+)$') {
+                $tag  = $Matches[1]
+                $rest = $Matches[2]
+                $tagFullLen = $leadSpaces.Length + $tag.Length
+                if ($tagFullLen -le 20 -and $tagFullLen -le ($effectiveMaxWidth - $minAvail)) {
+                    $pFirst = $leadSpaces + $tag
+                    $pNext  = " " * $pFirst.Length
+                    $body   = $rest
+                } elseif (($leadSpaces.Length + 2) -le ($effectiveMaxWidth - $minAvail)) {
+                    $pFirst = $leadSpaces
+                    $pNext  = $leadSpaces + "  "
+                    $body   = $trimmed
+                }
+            }
+
+            if ($pNext.Length -gt ($effectiveMaxWidth - 16)) {
+                $pNext = " " * [Math]::Max(0, [Math]::Min($leadSpaces.Length, $effectiveMaxWidth - 20))
+            }
+        }
         else {
-            $currentLine += " " + $word
+            $pFirst = $indentation
+            $pNext  = $indentation
+            $body   = $para.Trim()
         }
-    }
-    # Añadimos la ultima linea que se estaba construyendo.
-    if ($currentLine) {
-        $lines.Add($currentLine)
+
+        $availFirst = [Math]::Max(1, $effectiveMaxWidth - $pFirst.Length)
+        $availNext  = [Math]::Max(1, $effectiveMaxWidth - $pNext.Length)
+
+        $words = @($body -split '\s+' | Where-Object { $_ -ne '' })
+        $paraLines = New-Object System.Collections.Generic.List[string]
+        $currentLine = ""
+        $currentAvail = $availFirst
+
+        foreach ($word in $words) {
+            if ($currentLine.Length -eq 0) {
+                if ($word.Length -le $currentAvail) {
+                    $currentLine = $word
+                } else {
+                    $chunks = @(& $splitLongWord $word $currentAvail)
+                    for ($ci = 0; $ci -lt ($chunks.Count - 1); $ci++) {
+                        $paraLines.Add($chunks[$ci])
+                        $currentAvail = $availNext
+                    }
+                    $currentLine = $chunks[$chunks.Count - 1]
+                }
+            }
+            elseif (($currentLine.Length + 1 + $word.Length) -le $currentAvail) {
+                $currentLine += " " + $word
+            }
+            else {
+                $paraLines.Add($currentLine)
+                $currentLine = ""
+                $currentAvail = $availNext
+                if ($word.Length -le $currentAvail) {
+                    $currentLine = $word
+                } else {
+                    $chunks = @(& $splitLongWord $word $currentAvail)
+                    for ($ci = 0; $ci -lt ($chunks.Count - 1); $ci++) {
+                        $paraLines.Add($chunks[$ci])
+                    }
+                    $currentLine = $chunks[$chunks.Count - 1]
+                }
+            }
+        }
+        if ($currentLine.Length -gt 0) {
+            $paraLines.Add($currentLine)
+        }
+
+        for ($li = 0; $li -lt $paraLines.Count; $li++) {
+            $pfx = if ($li -eq 0) { $pFirst } else { $pNext }
+            $result.Add("$pfx$($paraLines[$li])")
+        }
+        $isFirstParagraph = $false
     }
 
-    # Creamos el bloque de texto final con la sangria aplicada a cada linea.
-    $indentation = " " * $Indent
-    return $lines | ForEach-Object { "$indentation$_" }
+    return [string[]]$result.ToArray()
+}
+
+function Write-AIOWrappedHost {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0)]
+        [AllowEmptyString()]
+        [AllowNull()]
+        [string[]]$Text,
+
+        [Parameter(Mandatory = $false)]
+        [Alias('Color')]
+        [string]$ForegroundColor = '',
+
+        [Parameter(Mandatory = $false)]
+        [string]$BackgroundColor = '',
+
+        [Parameter(Mandatory = $false)]
+        [int]$Indent = 0,
+
+        [Parameter(Mandatory = $false)]
+        [string]$FirstPrefix = '',
+
+        [Parameter(Mandatory = $false)]
+        [string]$NextPrefix = '',
+
+        [Parameter(Mandatory = $false)]
+        [int]$MaxWidth = 0,
+
+        [Parameter(Mandatory = $false)]
+        [switch]$NoAutoHang
+    )
+
+    if ($null -eq $Text -or $Text.Count -eq 0) { return }
+    $combined = $Text -join "`n"
+
+    $fmtParams = @{
+        Text     = $combined
+        MaxWidth = $MaxWidth
+    }
+    if ($PSBoundParameters.ContainsKey('Indent'))      { $fmtParams['Indent'] = $Indent }
+    if ($PSBoundParameters.ContainsKey('FirstPrefix')) { $fmtParams['FirstPrefix'] = $FirstPrefix }
+    if ($PSBoundParameters.ContainsKey('NextPrefix'))  { $fmtParams['NextPrefix'] = $NextPrefix }
+    if (-not $NoAutoHang -and -not $PSBoundParameters.ContainsKey('FirstPrefix') -and -not $PSBoundParameters.ContainsKey('NextPrefix') -and (-not $PSBoundParameters.ContainsKey('Indent') -or $Indent -eq 0)) {
+        $fmtParams['AutoHangingIndent'] = $true
+    }
+
+    $lines = @(Format-WrappedText @fmtParams)
+    $whParams = @{}
+    if (-not [string]::IsNullOrWhiteSpace($ForegroundColor)) { $whParams['ForegroundColor'] = $ForegroundColor }
+    if (-not [string]::IsNullOrWhiteSpace($BackgroundColor)) { $whParams['BackgroundColor'] = $BackgroundColor }
+
+    foreach ($line in $lines) {
+        Write-Host $line @whParams
+    }
+}
+
+function Write-AIOWrappedWarning {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0)]
+        [AllowEmptyString()]
+        [AllowNull()]
+        [string]$Text,
+
+        [Parameter(Mandatory = $false)]
+        [int]$MaxWidth = 0
+    )
+
+    if ([string]::IsNullOrEmpty($Text)) { return }
+    # Reservar espacio para el prefijo nativo de PowerShell ("ADVERTENCIA: " / "WARNING: ")
+    $consoleW = Get-AIOConsoleWrapWidth -MaxWidth $MaxWidth
+    $warnBudget = [Math]::Max(30, $consoleW - 13)
+    $lines = @(Format-WrappedText -Text $Text -FirstPrefix '' -NextPrefix '  ' -MaxWidth $warnBudget)
+    Write-Warning ($lines -join [Environment]::NewLine)
 }
 
 # --- HELPER: Obtener letra de unidad libre (Z -> A) ---
@@ -548,7 +795,7 @@ function Load-Config {
                 }
             }
         } catch {
-            Write-Warning (Get-AIOString 'config.load_warn')
+            Write-AIOWrappedWarning (Get-AIOString 'config.load_warn')
             Write-Log -LogLevel WARN -Message "Fallo al leer/parsear config.json. Error: $($_.Exception.Message)"
         }
     } else {
@@ -579,10 +826,12 @@ function Save-Config {
 # --- Verifica que los directorios de trabajo existan antes de iniciar ---
 function Ensure-WorkingDirectories {
     Write-Log -LogLevel INFO -Message "Verificando directorios de trabajo..."
-    Clear-Host
+    $promptedUser = $false
     
     # --- 1. Verificar MOUNT_DIR ---
-    if (-not (Test-Path $Script:MOUNT_DIR)) {
+    if (-not (Test-Path -LiteralPath $Script:MOUNT_DIR -PathType Container)) {
+        $promptedUser = $true
+        Clear-Host
         Write-Warning (Get-AIOString 'core.mount_dir_missing')
         Write-Host $Script:MOUNT_DIR -ForegroundColor Yellow
         Write-Host ""
@@ -610,6 +859,9 @@ function Ensure-WorkingDirectories {
                 Write-Host (Get-AIOString 'config.select_new_mount') -ForegroundColor Yellow
                 $newPath = Select-PathDialog -DialogType Folder -Title (Get-AIOString 'config.dialog_mount_title')
                 if (-not [string]::IsNullOrWhiteSpace($newPath)) {
+                    if (-not (Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:Scratch_DIR)) {
+                        Read-Host (Get-AIOString 'core.press_enter_exit'); Release-SingleInstanceMutex; exit
+                    }
                     $Script:MOUNT_DIR = $newPath
                     Write-Log -LogLevel ACTION -Message "CONFIG: MOUNT_DIR cambiado a '$newPath' (en el inicio)."
                     Save-Config # Guardar la nueva seleccion
@@ -628,7 +880,9 @@ function Ensure-WorkingDirectories {
     }
 
     # --- 2. Verificar Scratch_DIR ---
-    if (-not (Test-Path $Script:Scratch_DIR)) {
+    if (-not (Test-Path -LiteralPath $Script:Scratch_DIR -PathType Container)) {
+        if (-not $promptedUser) { Clear-Host }
+        $promptedUser = $true
         Write-Warning (Get-AIOString 'core.scratch_dir_missing')
         Write-Host $Script:Scratch_DIR -ForegroundColor Yellow
         Write-Host ""
@@ -656,6 +910,9 @@ function Ensure-WorkingDirectories {
                 Write-Host (Get-AIOString 'config.select_new_scratch') -ForegroundColor Yellow
                 $newPath = Select-PathDialog -DialogType Folder -Title (Get-AIOString 'config.dialog_scratch_title')
                 if (-not [string]::IsNullOrWhiteSpace($newPath)) {
+                    if (-not (Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:MOUNT_DIR)) {
+                        Read-Host (Get-AIOString 'core.press_enter_exit'); Release-SingleInstanceMutex; exit
+                    }
                     $Script:Scratch_DIR = $newPath
                     Write-Log -LogLevel ACTION -Message "CONFIG: Scratch_DIR cambiado a '$newPath' (en el inicio)."
                     Save-Config # Guardar la nueva seleccion
@@ -674,7 +931,7 @@ function Ensure-WorkingDirectories {
     }
     
     Write-Log -LogLevel INFO -Message "Verificacion de directorios de trabajo completada."
-    Start-Sleep -Seconds 1
+    if ($promptedUser) { Start-Sleep -Seconds 1 }
 }
 
 function Initialize-ScratchSpace {
@@ -695,8 +952,8 @@ function Initialize-ScratchSpace {
 #  Verificacion de Permisos de Administrador
 # =================================================================
 if (-NOT ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Warning (Get-AIOString 'core.admin_req_warn')
-    Write-Host (Get-AIOString 'core.admin_req_hint')
+    Write-AIOWrappedWarning (Get-AIOString 'core.admin_req_warn')
+    Write-AIOWrappedHost (Get-AIOString 'core.admin_req_hint')
     Read-Host (Get-AIOString 'core.press_enter_exit')
     exit
 }
@@ -723,9 +980,9 @@ catch {
     Release-SingleInstanceMutex
     # No cambiar a Local ni continuar sin bloqueo: seria una instancia sin
     # coordinacion con las que ya adquirieron el mutex global.
-    Write-Host (Get-AIOString 'core.mutex_acquire_err') -ForegroundColor Red
-    Write-Host (Get-AIOString 'core.mutex_protect_hint') -ForegroundColor Yellow
-    Write-Host (Get-AIOString 'core.detail_fmt' $mutexError) -ForegroundColor Gray
+    Write-AIOWrappedHost (Get-AIOString 'core.mutex_acquire_err') -ForegroundColor Red
+    Write-AIOWrappedHost (Get-AIOString 'core.mutex_protect_hint') -ForegroundColor Yellow
+    Write-AIOWrappedHost (Get-AIOString 'core.detail_fmt' $mutexError) -ForegroundColor Gray
     Read-Host (Get-AIOString 'core.press_enter_exit')
     exit 1
 }
@@ -792,29 +1049,6 @@ public static class WinFocusHelper {
 try {
 try { $Host.UI.RawUI.WindowTitle = "AdminImagenOffline v$($script:Version) by SOFTMAXTER" } catch {}
 
-try {
-    $regPath = "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem"
-    $name = "LongPathsEnabled"
-    
-    # Obtenemos la propiedad; si no existe, no arrojara error gracias a SilentlyContinue
-    $regItem = Get-ItemProperty -Path $regPath -Name $name -ErrorAction SilentlyContinue
-    
-    if ($null -ne $regItem -and $regItem.$name -eq 1) {
-        # Write-Host " -> [OK] El soporte para rutas largas ya esta habilitado en el sistema." -ForegroundColor Green
-        # Si ya tienes declarada la funcion Write-Log en este punto, puedes descomentar la siguiente linea:
-        # Write-Log -LogLevel INFO -Message "Soporte para rutas largas (Long Paths) preexistente y verificado."
-    } else {
-        Write-Host (Get-AIOString 'startup.longpaths_enabling') -ForegroundColor Yellow
-        Set-ItemProperty -Path $regPath -Name $name -Value 1 -Type DWord -Force -ErrorAction Stop
-        Write-Host (Get-AIOString 'startup.longpaths_enabled') -ForegroundColor Green
-        # Write-Log -LogLevel ACTION -Message "Soporte para rutas largas (Long Paths) habilitado dinamicamente."
-    }
-} catch {
-    Write-Warning (Get-AIOString 'startup.longpaths_warn')
-    Write-Host (Get-AIOString 'startup.longpaths_hint') -ForegroundColor Yellow
-    # Write-Log -LogLevel ERROR -Message "Fallo al comprobar/habilitar LongPathsEnabled: $($_.Exception.Message)"
-}
-
 # =================================================================
 #  Registro Inicial y Rotación de Logs
 # =================================================================
@@ -845,12 +1079,33 @@ try {
         }
     }
 } catch {
-    Write-Warning (Get-AIOString 'startup.log_dir_warn' $_)
+    Write-AIOWrappedWarning (Get-AIOString 'startup.log_dir_warn' $_)
     $script:logFile = $null
 }
 
 Write-Log -LogLevel INFO -Message "================================================="
 Write-Log -LogLevel INFO -Message "AdminImagenOffline v$($script:Version) iniciado en modo Administrador."
+
+try {
+    $regPath = "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem"
+    $name = "LongPathsEnabled"
+    
+    # Obtenemos la propiedad; si no existe, no arrojara error gracias a SilentlyContinue
+    $regItem = Get-ItemProperty -Path $regPath -Name $name -ErrorAction SilentlyContinue
+    
+    if ($null -ne $regItem -and $regItem.$name -eq 1) {
+        Write-Log -LogLevel INFO -Message "Soporte para rutas largas (Long Paths) preexistente y verificado."
+    } else {
+        Write-Host (Get-AIOString 'startup.longpaths_enabling') -ForegroundColor Yellow
+        Set-ItemProperty -Path $regPath -Name $name -Value 1 -Type DWord -Force -ErrorAction Stop
+        Write-Host (Get-AIOString 'startup.longpaths_enabled') -ForegroundColor Green
+        Write-Log -LogLevel ACTION -Message "Soporte para rutas largas (Long Paths) habilitado dinamicamente."
+    }
+} catch {
+    Write-AIOWrappedWarning (Get-AIOString 'startup.longpaths_warn')
+    Write-AIOWrappedHost (Get-AIOString 'startup.longpaths_hint') -ForegroundColor Yellow
+    Write-Log -LogLevel ERROR -Message "Fallo al comprobar/habilitar LongPathsEnabled: $($_.Exception.Message)"
+}
 
 # Ejecutar el actualizador despues de inicializar Registro.log
 Invoke-FullRepoUpdater
@@ -925,16 +1180,16 @@ foreach ($modulo in $modulosACargar) {
 Write-Log -LogLevel INFO -Message "Modulos funcionales: $modulosCargados cargados | $($script:ModulosFallidos.Count) fallidos | $($modulosOmitidos.Count) omitidos."
 
 if ($modulosOmitidos.Count -gt 0) {
-    Write-Host (Get-AIOString 'startup.modules_duplicates_warn' $modulosOmitidos.Count) -ForegroundColor Yellow
+    Write-AIOWrappedHost (Get-AIOString 'startup.modules_duplicates_warn' $modulosOmitidos.Count) -ForegroundColor Yellow
     foreach ($nombreOmitido in $modulosOmitidos) { Write-Host "  - $nombreOmitido" -ForegroundColor Yellow }
-    Write-Host (Get-AIOString 'startup.modules_duplicates_hint') -ForegroundColor Yellow
+    Write-AIOWrappedHost (Get-AIOString 'startup.modules_duplicates_hint') -ForegroundColor Yellow
     Start-Sleep -Seconds 2
 }
 
 if ($script:ModulosFallidos.Count -gt 0) {
-    Write-Host (Get-AIOString 'startup.modules_failed_warn' $script:ModulosFallidos.Count) -ForegroundColor Yellow
+    Write-AIOWrappedHost (Get-AIOString 'startup.modules_failed_warn' $script:ModulosFallidos.Count) -ForegroundColor Yellow
     foreach ($nombreModulo in $script:ModulosFallidos) { Write-Host "  - $nombreModulo" -ForegroundColor Yellow }
-    Write-Host (Get-AIOString 'startup.modules_failed_hint') -ForegroundColor Yellow
+    Write-AIOWrappedHost (Get-AIOString 'startup.modules_failed_hint') -ForegroundColor Yellow
     Start-Sleep -Seconds 2
 }
 
@@ -954,9 +1209,14 @@ function Select-PathDialog {
 
         [string]$Title,
 
-        [string]$Filter = "Todos los archivos (*.*)|*.*"
+        [string]$Filter = ""
     )
 
+    if ([string]::IsNullOrWhiteSpace($Filter)) {
+        $Filter = Get-AIOString 'common.dialog_all_files_filter'
+    }
+
+    $dialog = $null
     try {
         Add-Type -AssemblyName System.Windows.Forms
         if ($DialogType -eq 'Folder') {
@@ -979,6 +1239,8 @@ function Select-PathDialog {
     } catch {
         Write-Host (Get-AIOString 'core.dialog_open_err' $_.Exception.Message)
         Write-Log -LogLevel ERROR -Message "Fallo al mostrar dialogo ABRIR: $($_.Exception.Message)"
+    } finally {
+        if ($null -ne $dialog) { try { $dialog.Dispose() } catch {} }
     }
 
     return $null # Devuelve nulo si el usuario cancela
@@ -987,11 +1249,19 @@ function Select-PathDialog {
 # --- Funcion para GUARDAR archivos ---
 function Select-SavePathDialog {
     param(
-        [string]$Title = "Guardar archivo como...",
-        [string]$Filter = "Todos los archivos (*.*)|*.*",
+        [string]$Title = "",
+        [string]$Filter = "",
         [string]$DefaultFileName = ""
     )
 
+    if ([string]::IsNullOrWhiteSpace($Title)) {
+        $Title = Get-AIOString 'common.dialog_save_title'
+    }
+    if ([string]::IsNullOrWhiteSpace($Filter)) {
+        $Filter = Get-AIOString 'common.dialog_all_files_filter'
+    }
+
+    $dialog = $null
     try {
         Add-Type -AssemblyName System.Windows.Forms
         $dialog = New-Object System.Windows.Forms.SaveFileDialog
@@ -1007,56 +1277,37 @@ function Select-SavePathDialog {
     } catch {
         Write-Host (Get-AIOString 'core.dialog_save_err' $_.Exception.Message)
         Write-Log -LogLevel ERROR -Message "Fallo al mostrar dialogo GUARDAR: $($_.Exception.Message)"
+    } finally {
+        if ($null -ne $dialog) { try { $dialog.Dispose() } catch {} }
     }
 
     return $null # Devuelve nulo si el usuario cancela
 }
 
+function Test-AIOConfigDirectorySelection {
+    param(
+        [Parameter(Mandatory = $true)][string]$CandidatePath,
+        [Parameter(Mandatory = $true)][string]$OtherPath
+    )
+    $candFull = [System.IO.Path]::GetFullPath($CandidatePath).TrimEnd('\')
+    $candRoot = ([System.IO.Path]::GetPathRoot($candFull)).TrimEnd('\')
+    if ($candFull -ieq $candRoot) {
+        Write-AIOWrappedWarning (Get-AIOString 'config.invalid_dir_root' $CandidatePath)
+        return $false
+    }
+    $otherFull = [System.IO.Path]::GetFullPath($OtherPath).TrimEnd('\')
+    if ($candFull -ieq $otherFull -or
+        $candFull.StartsWith($otherFull + '\', [System.StringComparison]::OrdinalIgnoreCase) -or
+        $otherFull.StartsWith($candFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        Write-AIOWrappedWarning (Get-AIOString 'config.invalid_dir_overlap')
+        return $false
+    }
+    return $true
+}
+
 # =============================================
 #  FUNCIONES DE MENU (Interfaz de Usuario)
 # =============================================
-# --- Lee una opcion de menu; presionar "V" regresa de inmediato (sin Enter) ---
-function Read-MenuOption {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Prompt
-    )
-
-    try {
-        Write-Host -NoNewline "${Prompt}: "
-        $buffer = ""
-
-        while ($true) {
-            $key = [Console]::ReadKey($true)
-
-            # Atajo de "Volver": si V es la primera tecla presionada, regresa sin esperar Enter
-            if ($buffer.Length -eq 0 -and ($key.KeyChar -eq 'v' -or $key.KeyChar -eq 'V')) {
-                Write-Host "V"
-                return "V"
-            }
-
-            switch ($key.Key) {
-                'Enter' { Write-Host ""; return $buffer }
-                'Backspace' {
-                    if ($buffer.Length -gt 0) {
-                        $buffer = $buffer.Substring(0, $buffer.Length - 1)
-                        Write-Host -NoNewline "`b `b"
-                    }
-                }
-                default {
-                    if (-not [char]::IsControl($key.KeyChar)) {
-                        $buffer += $key.KeyChar
-                        Write-Host -NoNewline $key.KeyChar
-                    }
-                }
-            }
-        }
-    } catch {
-        # Fallback por si la consola no soporta ReadKey (ej. entrada redirigida)
-        return Read-Host $Prompt
-    }
-}
-
 # --- Menu de Configuracion de Rutas ---
 function Show-ConfigMenu {
     while ($true) {
@@ -1102,24 +1353,38 @@ function Show-ConfigMenu {
 
         switch ($opcionC.ToUpper()) {
             "1" {
+                if ($Script:IMAGE_MOUNTED -gt 0) {
+                    Write-Warning (Get-AIOString 'config.change_blocked_mounted')
+                    Pause
+                    continue
+                }
                 Write-Host (Get-AIOString 'config.select_new_mount') -ForegroundColor Yellow
                 $newPath = Select-PathDialog -DialogType Folder -Title (Get-AIOString 'config.dialog_mount_title')
                 if (-not [string]::IsNullOrWhiteSpace($newPath)) {
-                    $Script:MOUNT_DIR = $newPath
-                    Write-Log -LogLevel ACTION -Message "CONFIG: MOUNT_DIR cambiado a '$newPath'"
-                    Save-Config
+                    if (Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:Scratch_DIR) {
+                        $Script:MOUNT_DIR = $newPath
+                        Write-Log -LogLevel ACTION -Message "CONFIG: MOUNT_DIR cambiado a '$newPath'"
+                        Save-Config
+                    }
                 } else {
                     Write-Warning (Get-AIOString 'common.operation_cancelled_no_changes')
                 }
                 Pause
             }
             "2" {
+                if ($Script:IMAGE_MOUNTED -gt 0) {
+                    Write-Warning (Get-AIOString 'config.change_blocked_mounted')
+                    Pause
+                    continue
+                }
                 Write-Host (Get-AIOString 'config.select_new_scratch') -ForegroundColor Yellow
                 $newPath = Select-PathDialog -DialogType Folder -Title (Get-AIOString 'config.dialog_scratch_title')
                 if (-not [string]::IsNullOrWhiteSpace($newPath)) {
-                    $Script:Scratch_DIR = $newPath
-                    Write-Log -LogLevel ACTION -Message "CONFIG: Scratch_DIR cambiado a '$newPath'"
-                    Save-Config
+                    if (Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:MOUNT_DIR) {
+                        $Script:Scratch_DIR = $newPath
+                        Write-Log -LogLevel ACTION -Message "CONFIG: Scratch_DIR cambiado a '$newPath'"
+                        Save-Config
+                    }
                 } else {
                     Write-Warning (Get-AIOString 'common.operation_cancelled_no_changes')
                 }
@@ -1444,9 +1709,10 @@ function Image-Management-Menu {
         switch ($opcionIM.ToUpper()) {
             "1" {
                 Write-Log -LogLevel INFO -Message "MenuImageMgmt: Accediendo a 'Mount-Save-Menu' (Ciclo de vida de montaje/guardado)."
+                $wasMounted = ($Script:IMAGE_MOUNTED -gt 0)
                 # Invocacion directa: la salida de DISM debe llegar a la consola.
                 Mount-Save-Menu
-                if ($Script:IMAGE_MOUNTED -gt 0) { return }
+                if (-not $wasMounted -and $Script:IMAGE_MOUNTED -gt 0) { return }
             }
             "2" {
                 Write-Log -LogLevel INFO -Message "MenuImageMgmt: Accediendo a 'Show-WimMetadata-GUI' (Edicion de Metadatos XML)."
@@ -1476,7 +1742,7 @@ function Cambio-Edicion-Menu {
     }
 
     if (-not (Get-Command Show-CambioEdicion-GUI -ErrorAction SilentlyContinue)) {
-        Write-Warning (Get-AIOString 'edition.gui_module_missing')
+        Write-AIOWrappedWarning (Get-AIOString 'edition.gui_module_missing')
         Write-Log -LogLevel ERROR -Message "CAMBIO_EDICION: Modulo-Edicion.ps1 no cargado (Show-CambioEdicion-GUI no disponible)."
         Pause
         return
@@ -1489,13 +1755,13 @@ function Cambio-Edicion-Menu {
         Write-Host (Get-AIOString 'edition.vhd_warn_title') -ForegroundColor Yellow
         Write-Host "=======================================================" -ForegroundColor Red
         Write-Host ""
-        Write-Host (Get-AIOString 'edition.vhd_warn_l1') -ForegroundColor White
-        Write-Host (Get-AIOString 'edition.vhd_warn_l2') -ForegroundColor Gray
+        Write-AIOWrappedHost (Get-AIOString 'edition.vhd_warn_l1') -ForegroundColor White
+        Write-AIOWrappedHost (Get-AIOString 'edition.vhd_warn_l2') -ForegroundColor Gray
         Write-Host ""
-        Write-Host (Get-AIOString 'edition.vhd_risks_hdr') -ForegroundColor Red
-        Write-Host (Get-AIOString 'edition.vhd_risk1')
-        Write-Host (Get-AIOString 'edition.vhd_risk2')
-        Write-Host (Get-AIOString 'edition.vhd_risk3')
+        Write-AIOWrappedHost (Get-AIOString 'edition.vhd_risks_hdr') -ForegroundColor Red
+        Write-AIOWrappedHost (Get-AIOString 'edition.vhd_risk1')
+        Write-AIOWrappedHost (Get-AIOString 'edition.vhd_risk2')
+        Write-AIOWrappedHost (Get-AIOString 'edition.vhd_risk3')
         Write-Host ""
         Write-Host "-------------------------------------------------------"
 
@@ -1511,8 +1777,10 @@ function Cambio-Edicion-Menu {
     Write-Host (Get-AIOString 'edition.reading_info') -ForegroundColor Yellow
     Write-Log -LogLevel INFO -Message "CAMBIO_EDICION: Obteniendo info..."
 
-    $WIN_VERSION_FRIENDLY = "Desconocida"
-    $CURRENT_EDITION_DETECTED = "Desconocida"
+    $unknownLabel = Get-AIOString 'common.unknown'
+    $WIN_VERSION_FRIENDLY = $unknownLabel
+    $CURRENT_EDITION_DETECTED = $unknownLabel
+    $editionDetected = $false
 
     $dashMeta = if ($null -ne $Script:AIODashboardCache -and $null -ne $Script:AIODashboardCache.Data) {
         $Script:AIODashboardCache.Data
@@ -1521,18 +1789,22 @@ function Cambio-Edicion-Menu {
             -ImagePath $Script:WIM_FILE_PATH -Index $Script:MOUNTED_INDEX
     } else { $null }
 
+    $hasDashAvailCheck = [bool](Get-Command Test-AIODashboardValueUnavailable -ErrorAction SilentlyContinue)
     if ($null -ne $dashMeta) {
-        if ($dashMeta.Edition -and -not (Test-AIODashboardValueUnavailable ([string]$dashMeta.Edition))) {
+        $editionUnavailable = if ($hasDashAvailCheck) { Test-AIODashboardValueUnavailable ([string]$dashMeta.Edition) } else { [string]::IsNullOrWhiteSpace([string]$dashMeta.Edition) }
+        if ($dashMeta.Edition -and -not $editionUnavailable) {
             $CURRENT_EDITION_DETECTED = [string]$dashMeta.Edition
+            $editionDetected = $true
         }
+        $nameUnavailable = if ($hasDashAvailCheck) { Test-AIODashboardValueUnavailable ([string]$dashMeta.Name) } else { [string]::IsNullOrWhiteSpace([string]$dashMeta.Name) }
         if ($dashMeta.Name -match '^(Windows (?:11|10|8\.1|8|7|Server(?:\s+\d{4}(?:\s+R2)?)?))\b') {
             $WIN_VERSION_FRIENDLY = $matches[1]
-        } elseif ($dashMeta.Name -and -not (Test-AIODashboardValueUnavailable ([string]$dashMeta.Name))) {
+        } elseif ($dashMeta.Name -and -not $nameUnavailable) {
             $WIN_VERSION_FRIENDLY = [string]$dashMeta.Name
         }
     }
 
-    if ($CURRENT_EDITION_DETECTED -eq "Desconocida") {
+    if (-not $editionDetected) {
         $detectedFromDism = Get-AIOCurrentEditionFromMount
         if ($detectedFromDism) { $CURRENT_EDITION_DETECTED = $detectedFromDism }
         else { Write-Warning (Get-AIOString 'edition.current_err') }
@@ -1832,7 +2104,7 @@ function Get-AIOSfcAssessment {
         $message = Get-AIOString 'limpieza.sfc_exec_failed' $ExecutionError
     } elseif ($null -ne $ExitCode -and [int]$ExitCode -ne 0) {
         $status = 'Failed'; $level = 'ERROR'; $color = 'Red'
-        $message = "SFC termino con codigo $ExitCode. Revisa la salida y el log detallado."
+        $message = Get-AIOString 'limpieza.sfc_exit_failed' $ExitCode
     } elseif ($null -ne $ExitCode -and $LogReadSucceeded -and $Batches -gt 0 -and $CompletedBatches -eq $Batches) {
         if ($FailureCount -gt 0) {
             $status = 'ReviewRequired'
@@ -1842,7 +2114,7 @@ function Get-AIOSfcAssessment {
             $message = Get-AIOString 'limpieza.sfc_repair_events'
         } else {
             $status = 'NoIssuesReported'; $success = $true; $level = 'INFO'; $color = 'Green'
-            $message = 'Verificacion completa sin incidencias de integridad registradas.'
+            $message = Get-AIOString 'limpieza.sfc_no_issues'
         }
     }
     [pscustomobject]@{ Status=$status; Success=$success; LogLevel=$level; Color=$color; Message=$message }
@@ -1879,6 +2151,7 @@ function Invoke-AIOImageHealthCheck {
         $exe = Join-Path $env:SystemRoot "$systemFolder\dism.exe"
         $argsDism = @("/Image:$MountDir", '/Cleanup-Image', "/$Mode", '/English', "/LogPath:$healthLog")
         # Recoger stdout/stderr y el codigo inmediatamente; no heredar LASTEXITCODE de otra operacion.
+        $ErrorActionPreference = 'Continue'
         $global:LASTEXITCODE = $null
         $PSNativeCommandUseErrorActionPreference = $false
         & $exe @argsDism 2>&1 | ForEach-Object {
@@ -1925,7 +2198,7 @@ function Invoke-AIOImageHealthCheck {
     try { [IO.File]::WriteAllLines($consoleLog, $lines.ToArray(), [Text.Encoding]::UTF8) }
     catch { Write-Log -LogLevel WARN -Message "No se pudo guardar la salida de DISM: $($_.Exception.Message)" }
     $success = (-not $runError -and $null -ne $exitCode -and $exitCode -in @(0, 3010) -and $healthState -ne 'Unknown')
-    $exitText = if ($null -eq $exitCode) { 'No disponible' } else { [string]$exitCode }
+    $exitText = if ($null -eq $exitCode) { Get-AIOString 'common.not_available' } else { [string]$exitCode }
     $level = if (-not $success) { 'ERROR' } elseif ($healthState -eq 'Healthy') { 'INFO' } else { 'WARN' }
     Write-Log -LogLevel $level -Message "LIMPIEZA: DISM /$Mode terminado (ExitCode=$exitText, Estado=$healthState, Tiempo=$($sw.Elapsed.ToString()), Log='$healthLog', Salida='$consoleLog')."
     Write-Host (Get-AIOString 'limpieza.health_summary' $healthState $exitText $healthLog)
@@ -2001,7 +2274,7 @@ function Invoke-AIOComponentStoreAnalysis {
     try { [IO.File]::WriteAllLines($consoleLog, $lines.ToArray(), [Text.Encoding]::UTF8) }
     catch { Write-Log -LogLevel WARN -Message "No se pudo guardar la salida del analisis DISM: $($_.Exception.Message)" }
     $success = (-not $runError -and $null -ne $exitCode -and $exitCode -in @(0, 3010) -and $cleanupRecommended -in @('Yes', 'No'))
-    $exitText = if ($null -eq $exitCode) { 'No disponible' } else { [string]$exitCode }
+    $exitText = if ($null -eq $exitCode) { Get-AIOString 'common.not_available' } else { [string]$exitCode }
     $level = if ($success) { 'INFO' } else { 'ERROR' }
     Write-Log -LogLevel $level -Message "LIMPIEZA: AnalyzeComponentStore (ExitCode=$exitText, Recomendacion=$cleanupRecommended, Error='$runError', Log='$analysisLog', Salida='$consoleLog')."
     Write-Host (Get-AIOString 'limpieza.comp_summary' $cleanupRecommended $exitText $analysisLog)
@@ -2067,10 +2340,10 @@ function Limpieza-Menu {
                             $exitCode = $restoreResult.ExitCode
 
                             if ($exitCode -in @(0, 3010)) {
-                                Write-Host (Get-AIOString 'limpieza.restore_wim_ok') -ForegroundColor Green
+                                Write-AIOWrappedHost (Get-AIOString 'limpieza.restore_wim_ok') -ForegroundColor Green
                                 Write-Log -LogLevel INFO -Message "LIMPIEZA: RestoreHealth exitoso con fuente WIM."
                             } else {
-                                Write-Host (Get-AIOString 'limpieza.restore_wim_err' $exitCode) -ForegroundColor Red
+                                Write-AIOWrappedHost (Get-AIOString 'limpieza.restore_wim_err' $exitCode) -ForegroundColor Red
                                 Write-Log -LogLevel ERROR -Message "LIMPIEZA: RestoreHealth fallo con fuente WIM (Codigo: $exitCode)."
                             }
                         } else {
@@ -2135,7 +2408,10 @@ function Limpieza-Menu {
             $t = ConvertTo-SfcCleanText -Text $Text
 
             if ($t -match '^Cannot repair member file \x27(?<f>[^\x27]+)\x27 of (?<c>[^,]+), version (?<v>[^,]+), arch (?<a>[^,]+),.*hash mismatch') {
-                return @("No se pudo reparar '$($Matches['f'])' (hash distinto en el almacen)", "Componente: $($Matches['c']) v$($Matches['v']) ($($Matches['a']))")
+                return @(
+                    (Get-AIOString 'limpieza.sfc_sr_cannot_repair' $Matches['f']),
+                    (Get-AIOString 'limpieza.sfc_sr_component' $Matches['c'] $Matches['v'] $Matches['a'])
+                )
             }
             if ($t -match '^This component was referenced by \x27(?<p>[^\x27]+)\x27') {
                 $pkgRaw  = $Matches['p']
@@ -2143,16 +2419,20 @@ function Limpieza-Menu {
                 $pkgName = $parts[0]
                 $pkgVer  = ""
                 if ($parts.Count -ge 5 -and $parts[4] -match '^\d+\.\d+\.\d+\.\d+') { $pkgVer = " v$($Matches[0])" }
-                return @("Componente referenciado por el paquete:", "$pkgName$pkgVer")
+                return @((Get-AIOString 'limpieza.sfc_sr_referenced_by'), "$pkgName$pkgVer")
             }
             if ($t -match '^Could not reproject corrupted file (?<p>.+?); source file in store is also corrupted') {
                 $pathShow = ($Matches['p'] -replace '^\\\?\?\\', '') -replace '\\{2,}', '\'
-                return @("No se pudo restaurar el archivo corrupto:", $pathShow, "El origen en el almacen tambien esta corrupto")
+                return @(
+                    (Get-AIOString 'limpieza.sfc_sr_cannot_reproject'),
+                    $pathShow,
+                    (Get-AIOString 'limpieza.sfc_sr_store_corrupted')
+                )
             }
             return @($t)
         }
 
-        # Imprime uno o varios segmentos con ajuste de linea por palabras y sangria (cada segmento inicia en linea nueva)
+        # Imprime uno o varios segmentos con ajuste de linea por palabras y sangria (delegando en Write-AIOWrappedHost)
         function Write-SfcWrapped {
             param(
                 [string[]]$Text,
@@ -2160,29 +2440,7 @@ function Limpieza-Menu {
                 [string]$NextPrefix  = "       ",
                 [string]$Color = "Gray"
             )
-            $avail = $wrapWidth - $FirstPrefix.Length
-            if ($avail -lt 20) { $avail = 20 }
-            $isFirst = $true
-            foreach ($segment in $Text) {
-                $wrapped = New-Object System.Collections.Generic.List[string]
-                $cur = ""
-                foreach ($word in ($segment -split ' ')) {
-                    while ($word.Length -gt $avail) {
-                        if ($cur.Length -gt 0) { $wrapped.Add($cur); $cur = "" }
-                        $wrapped.Add($word.Substring(0, $avail))
-                        $word = $word.Substring($avail)
-                    }
-                    if ($cur.Length -eq 0) { $cur = $word }
-                    elseif (($cur.Length + 1 + $word.Length) -le $avail) { $cur += " " + $word }
-                    else { $wrapped.Add($cur); $cur = $word }
-                }
-                if ($cur.Length -gt 0) { $wrapped.Add($cur) }
-                foreach ($wl in $wrapped) {
-                    $pfx = if ($isFirst) { $FirstPrefix } else { $NextPrefix }
-                    Write-Host ($pfx + $wl) -ForegroundColor $Color
-                    $isFirst = $false
-                }
-            }
+            Write-AIOWrappedHost -Text $Text -FirstPrefix $FirstPrefix -NextPrefix $NextPrefix -MaxWidth $wrapWidth -ForegroundColor $Color
         }
 
         # Borra la linea del indicador de actividad (sin dejar restos) antes de imprimir un evento
@@ -2251,6 +2509,7 @@ function Limpieza-Menu {
         try {
             # Process.Start conserva el handle del hijo hasta leer ExitCode.
             # Evita depender del objeto devuelto por Start-Process sin -Wait.
+            if ([string]::IsNullOrWhiteSpace($env:SystemRoot)) { throw (Get-AIOString 'errors.e595') }
             $sfcProc = New-Object System.Diagnostics.Process
             $systemFolder = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { 'Sysnative' } else { 'System32' }
             $sfcProc.StartInfo.FileName = Join-Path $env:SystemRoot "$systemFolder\sfc.exe"
@@ -2302,17 +2561,18 @@ function Limpieza-Menu {
                                             $liveComponents += [int]$Matches[1]
                                         }
                                         elseif ($nl -match '\[SR\]\s+(Repairing corrupted file|Cannot repair member file|Repaired file)\b(.*)$') {
-                                            $liveEvt = @(Format-SfcSrText -Text ($Matches[1] + $Matches[2]))
+                                            $rawSrEvent = $Matches[1] + $Matches[2]
+                                            $liveEvt = @(Format-SfcSrText -Text $rawSrEvent)
                                             # SFC repite el mismo evento varias veces: mostrar cada uno una sola vez
                                             if ($liveSeen.Add("SR|" + ($liveEvt -join ' '))) {
-                                                $liveCol = if ($liveEvt[0] -match '^No se pudo') { 'Red' } else { 'Cyan' }
+                                                $liveCol = if ($rawSrEvent -match '^(?:Cannot repair|Could not reproject)') { 'Red' } else { 'Cyan' }
                                                 Write-SfcLiveEvent -Tag "SFC-SR" -Text $liveEvt -Color $liveCol
                                             }
                                         }
                                         elseif ($nl -match 'Hashes for file member\s+(.*)\s+do not match') {
                                             $liveHash = (ConvertTo-SfcCleanText -Text $Matches[1]).Trim("'")
                                             if ($liveSeen.Add("HASH|$liveHash")) {
-                                                Write-SfcLiveEvent -Tag "SFC-HASH" -Text "Hash distinto detectado: $liveHash" -Color "Yellow"
+                                                Write-SfcLiveEvent -Tag "SFC-HASH" -Text (Get-AIOString 'limpieza.sfc_hash_detected' $liveHash) -Color "Yellow"
                                             }
                                         }
                                     }
@@ -2373,7 +2633,6 @@ function Limpieza-Menu {
         $srRepairEntries = New-Object System.Collections.Generic.List[string]
         $hashMismatchEntries = New-Object System.Collections.Generic.List[string]
         $overlapEntries = New-Object System.Collections.Generic.List[string]
-        $allSrLines = New-Object System.Collections.Generic.List[string]
 
         if (Test-Path -LiteralPath $sfcLogPath -PathType Leaf) {
             try {
@@ -2386,7 +2645,6 @@ function Limpieza-Menu {
 
                     if ($line -match '\[SR\]\s*(.*)$') {
                         $srBody = $Matches[1].Trim()
-                        [void]$allSrLines.Add($srBody)
 
                         if ($srBody -match '^Verifying\s+(\d+)\b') {
                             $totalBatches++
@@ -2427,13 +2685,14 @@ function Limpieza-Menu {
         }
 
         $failureCount = @($srRepairEntries | Where-Object { $_ -match 'Cannot repair|Could not reproject|also corrupted|Repair failed' }).Count
-        $changeCount = $srRepairEntries.Count + $hashMismatchEntries.Count + $overlapEntries.Count
+        # Warning: Overlap es habitual en imagenes Windows sanas; solo cuenta como cambio si hay reparaciones o hash mismatch reales.
+        $changeCount = $srRepairEntries.Count + $hashMismatchEntries.Count
         if ($null -ne $repairQueueCount -and $repairQueueCount -gt 0) { $changeCount += $repairQueueCount }
         $sfcAssessment = Get-AIOSfcAssessment -ExitCode $sfcExit -LogReadSucceeded $sfcLogReadSucceeded `
             -Batches $totalBatches -CompletedBatches $completedBatches -FailureCount $failureCount `
             -ChangeCount $changeCount -ExecutionError $sfcExecutionError
-        $repairQueueText = if ($null -eq $repairQueueCount) { 'No reportada' } else { [string]$repairQueueCount }
-        $sfcExitText = if ($null -eq $sfcExit) { 'No disponible' } else { [string]$sfcExit }
+        $repairQueueText = if ($null -eq $repairQueueCount) { Get-AIOString 'common.not_reported' } else { [string]$repairQueueCount }
+        $sfcExitText = if ($null -eq $sfcExit) { Get-AIOString 'common.not_available' } else { [string]$sfcExit }
 
         $totalElapsed = $sw.Elapsed.ToString("mm\:ss")
         Write-Host "`n   =======================================================" -ForegroundColor DarkCyan
@@ -2443,7 +2702,7 @@ function Limpieza-Menu {
             Write-Host (Get-AIOString 'limpieza.sfc_wcp' $wcpVersion) -ForegroundColor Gray
         }
         Write-Host (Get-AIOString 'limpieza.sfc_elapsed' $totalElapsed) -ForegroundColor Gray
-        $batchTxt = if ($totalBatches -ne $totalComponents) { " (en $totalBatches lotes CSI)" } else { "" }
+        $batchTxt = if ($totalBatches -ne $totalComponents) { Get-AIOString 'limpieza.sfc_batches_suffix' $totalBatches } else { "" }
         Write-Host (Get-AIOString 'limpieza.sfc_components' $totalComponents $batchTxt) -ForegroundColor Gray
         Write-Host (Get-AIOString 'limpieza.sfc_exit_code' $sfcExitText) -ForegroundColor Gray
         Write-Host (Get-AIOString 'limpieza.sfc_queue' $repairQueueText) -ForegroundColor Gray
@@ -2471,7 +2730,7 @@ function Limpieza-Menu {
         elseif ($null -ne $repairQueueCount -and $repairQueueCount -eq 0) {
             Write-Host (Get-AIOString 'limpieza.sfc_sr_zero') -ForegroundColor Gray
             if ($overlapEntries.Count -gt 0) {
-                Write-Host (Get-AIOString 'limpieza.sfc_csi_overlap' $overlapEntries.Count) -ForegroundColor Yellow
+                Write-AIOWrappedHost (Get-AIOString 'limpieza.sfc_csi_overlap' $overlapEntries.Count) -ForegroundColor Yellow
                 foreach ($ovItem in ($overlapEntries | Select-Object -First 8)) {
                     Write-SfcWrapped -Text (ConvertTo-SfcCleanText -Text $ovItem) -FirstPrefix "     * " -NextPrefix "       " -Color "Gray"
                     Write-Log -LogLevel INFO -Message "SFC_OFFLINE_OVERLAP: $ovItem"
@@ -2517,15 +2776,23 @@ function Limpieza-Menu {
         Write-Host (Get-AIOString 'limpieza.menu_title') -ForegroundColor Cyan
         Write-Host "=======================================================" -ForegroundColor Cyan
         Write-Host ""
-        $limpItems = @(
-            @{ Value = '1'; Label = (Get-AIOString 'limpieza.opt1'); Color = 'White'; Suffix = ' (DISM /CheckHealth)'; SuffixColor = 'Gray' }
-            @{ Value = '2'; Label = (Get-AIOString 'limpieza.opt2'); Color = 'White'; Suffix = ' (DISM /ScanHealth)'; SuffixColor = 'Gray' }
-            @{ Value = '3'; Label = (Get-AIOString 'limpieza.opt3'); Color = 'White'; Suffix = '           (DISM /RestoreHealth)'; SuffixColor = 'Gray' }
-            @{ Value = '4'; Label = (Get-AIOString 'limpieza.opt4'); Color = 'White'; Suffix = ' (SFC /Scannow /OffWindir)'; SuffixColor = 'Gray' }
-            @{ Value = '5'; Label = (Get-AIOString 'limpieza.opt5'); Color = 'White'; Suffix = '   (DISM /AnalyzeComponentStore)'; SuffixColor = 'Gray' }
-            @{ Value = '6'; Label = (Get-AIOString 'limpieza.opt6'); Color = 'White'; Suffix = '    (DISM /StartComponentCleanup)'; SuffixColor = 'Gray'; SpaceAfter = $true }
-            @{ Value = '7'; Label = (Get-AIOString 'limpieza.opt7'); Color = 'Yellow'; SpaceAfter = $true }
+        $limpSpecs = @(
+            @{ Value = '1'; Label = ([string](Get-AIOString 'limpieza.opt1')).TrimEnd(); Tag = '(DISM /CheckHealth)'; SpaceAfter = $false }
+            @{ Value = '2'; Label = ([string](Get-AIOString 'limpieza.opt2')).TrimEnd(); Tag = '(DISM /ScanHealth)'; SpaceAfter = $false }
+            @{ Value = '3'; Label = ([string](Get-AIOString 'limpieza.opt3')).TrimEnd(); Tag = '(DISM /RestoreHealth)'; SpaceAfter = $false }
+            @{ Value = '4'; Label = ([string](Get-AIOString 'limpieza.opt4')).TrimEnd(); Tag = '(SFC /Scannow /OffWindir)'; SpaceAfter = $false }
+            @{ Value = '5'; Label = ([string](Get-AIOString 'limpieza.opt5')).TrimEnd(); Tag = '(DISM /AnalyzeComponentStore)'; SpaceAfter = $false }
+            @{ Value = '6'; Label = ([string](Get-AIOString 'limpieza.opt6')).TrimEnd(); Tag = '(DISM /StartComponentCleanup)'; SpaceAfter = $true }
         )
+        $maxLimpLabel = 0
+        foreach ($s in $limpSpecs) { if ($s.Label.Length -gt $maxLimpLabel) { $maxLimpLabel = $s.Label.Length } }
+        $limpList = New-Object System.Collections.Generic.List[hashtable]
+        foreach ($s in $limpSpecs) {
+            $pad = ' ' * ([math]::Max(1, ($maxLimpLabel - $s.Label.Length) + 2))
+            [void]$limpList.Add(@{ Value = $s.Value; Label = $s.Label; Color = 'White'; Suffix = "$pad$($s.Tag)"; SuffixColor = 'Gray'; SpaceAfter = $s.SpaceAfter })
+        }
+        [void]$limpList.Add(@{ Value = '7'; Label = (Get-AIOString 'limpieza.opt7'); Color = 'Yellow'; SpaceAfter = $true })
+        $limpItems = $limpList.ToArray()
         $opcionL = [string](Show-AIOConsoleMenu -Items $limpItems -AllowBack -BackValue 'V')
         Write-Log -LogLevel INFO -Message "MENU_LIMPIEZA: Usuario selecciono '$opcionL'."
 
@@ -2554,7 +2821,7 @@ function Limpieza-Menu {
                 Write-Log -LogLevel ACTION -Message "LIMPIEZA: DISM /AnalyzeComponentStore..."
                 $analysisResult = Invoke-AIOComponentStoreAnalysis -MountDir $Script:MOUNT_DIR
                 if ($analysisResult.Success) {
-                    $recommendationText = if ($analysisResult.CleanupRecommended -eq 'Yes') { 'Si' } else { 'No' }
+                    $recommendationText = if ($analysisResult.CleanupRecommended -eq 'Yes') { Get-AIOString 'common.yes' } else { Get-AIOString 'common.no' }
                     Write-Host (Get-AIOString 'limpieza.analyze_done' $recommendationText) -ForegroundColor Green
                     if ($analysisResult.ExitCode -eq 3010) {
                         Write-Warning (Get-AIOString 'limpieza.dism_3010_warn')
@@ -2622,19 +2889,19 @@ function Limpieza-Menu {
                 # --- LOGICA DE DECISION (PASO 3) ---
                 if ($imageState -eq "NonRepairable") {
                     Write-Host (Get-AIOString 'limpieza.seq_sec_alert') -ForegroundColor Red
-                    Write-Warning (Get-AIOString 'limpieza.seq_nonrepairable_warn')
+                    Write-AIOWrappedWarning (Get-AIOString 'limpieza.seq_nonrepairable_warn')
                     [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'limpieza.seq_nonrepairable_msg'), (Get-AIOString 'limpieza.fatal_error_title'), 'OK', 'Error')
                     Pause; continue
                 }
                 elseif ($imageState -eq "Healthy") {
                     Write-Host (Get-AIOString 'limpieza.seq_step3') -ForegroundColor DarkGray
-                    Write-Host (Get-AIOString 'limpieza.seq_step3_skip') -ForegroundColor Green
+                    Write-AIOWrappedHost (Get-AIOString 'limpieza.seq_step3_skip') -ForegroundColor Green
                 }
                 else {
                     Write-Host (Get-AIOString 'limpieza.seq_step3') -ForegroundColor Yellow
                     $restoreResult = Invoke-RestoreHealthWithFallback -MountDir $Script:MOUNT_DIR -IsSequence
                     if (-not $restoreResult.Success) {
-                        Write-Warning (Get-AIOString 'limpieza.seq_step3_stop')
+                        Write-AIOWrappedWarning (Get-AIOString 'limpieza.seq_step3_stop')
                         Write-Log -LogLevel ERROR -Message 'LIMPIEZA: Secuencia detenida por reparacion fallida o cancelada.'
                         Pause; continue
                     }
@@ -2645,7 +2912,7 @@ function Limpieza-Menu {
                 Write-Host (Get-AIOString 'limpieza.seq_step4') -ForegroundColor Yellow
                 $sfcOk = Invoke-AIOOfflineSfcScan -MountDir $Script:MOUNT_DIR
                 if (-not $sfcOk) {
-                    Write-Warning (Get-AIOString 'limpieza.seq_step4_stop')
+                    Write-AIOWrappedWarning (Get-AIOString 'limpieza.seq_step4_stop')
                     Pause; continue
                 }
 
@@ -2653,7 +2920,7 @@ function Limpieza-Menu {
                 Write-Host (Get-AIOString 'limpieza.seq_step5') -ForegroundColor Yellow
                 $analysisResult = Invoke-AIOComponentStoreAnalysis -MountDir $Script:MOUNT_DIR
                 if (-not $analysisResult.Success) {
-                    Write-Warning (Get-AIOString 'limpieza.seq_step5_stop')
+                    Write-AIOWrappedWarning (Get-AIOString 'limpieza.seq_step5_stop')
                     Pause; continue
                 }
                 $cleanupRecommended = $analysisResult.CleanupRecommended
@@ -2661,7 +2928,7 @@ function Limpieza-Menu {
 
                 # ScanHealth ya detiene la secuencia si el estado es Unknown.
                 if ($cleanupRecommended -eq "Yes") {
-                    Write-Host (Get-AIOString 'limpieza.seq_cleanup_go') -ForegroundColor Cyan;
+                    Write-AIOWrappedHost (Get-AIOString 'limpieza.seq_cleanup_go') -ForegroundColor Cyan;
                     
                     $cleanupArgs = @("/Image:$Script:MOUNT_DIR", '/Cleanup-Image', '/StartComponentCleanup', "/ScratchDir:$Script:Scratch_DIR")
                     # Se conserva la decision existente sobre cuando aplicar /ResetBase.
@@ -2679,12 +2946,12 @@ function Limpieza-Menu {
                         Write-Log -LogLevel INFO -Message "LIMPIEZA: StartComponentCleanup completado (ExitCode=$($cleanupResult.ExitCode))."
                         $sequenceRestartRequired = $sequenceRestartRequired -or ($cleanupResult.ExitCode -eq 3010)
                     } catch {
-                        Write-Warning (Get-AIOString 'limpieza.seq_cleanup_err' $_.Exception.Message)
+                        Write-AIOWrappedWarning (Get-AIOString 'limpieza.seq_cleanup_err' $_.Exception.Message)
                         Write-Log -LogLevel ERROR -Message "LIMPIEZA: Secuencia detenida por error en StartComponentCleanup: $($_.Exception.Message)"
                         Pause; continue
                     }
                 } else {
-                    Write-Host (Get-AIOString 'limpieza.seq_cleanup_skip') -ForegroundColor Green;
+                    Write-AIOWrappedHost (Get-AIOString 'limpieza.seq_cleanup_skip') -ForegroundColor Green;
                 }
                 
                 Write-Host (Get-AIOString 'limpieza.seq_done') -ForegroundColor Green
@@ -2712,13 +2979,21 @@ function Import-OfflineReg {
         [Parameter(Mandatory=$true, ParameterSetName='Content')]
         [string]$RegContent,
 
-        [switch]$PassThru
+        [switch]$PassThru,
+
+        [switch]$SkipGC
     )
 
     $logSource = if ($PSCmdlet.ParameterSetName -eq 'Content') { '[Payload en memoria]' } else { $FilePath }
     Write-Log -LogLevel INFO -Message "Procesando Registro (Motor Agrupado .NET): $logSource"
 
     # ── Helpers privados ──────────────────────────────────────────────────────
+    $hive = [Microsoft.Win32.Registry]::LocalMachine
+    $mountedRootHives = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($rkName in $hive.GetSubKeyNames()) {
+        [void]$mountedRootHives.Add($rkName)
+    }
+
     function Get-OfflineSubPath {
         param([string]$Raw, [string]$CS)
         if     ($Raw -match '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\TK_CLASSES(?:\\|$)') { return $Raw -replace '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\TK_CLASSES', 'OfflineSoftware\Classes' }
@@ -2727,14 +3002,28 @@ function Import-OfflineReg {
         elseif ($Raw -match '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\(?:SYSTEM|TK_SYSTEM)(?:\\|$)') { return $Raw -replace '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\(?:SYSTEM|TK_SYSTEM)', 'OfflineSystem' }
         elseif ($Raw -match '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\(?:SOFTWARE|TK_SOFTWARE)(?:\\|$)') { return $Raw -replace '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\(?:SOFTWARE|TK_SOFTWARE)', 'OfflineSoftware' }
         elseif ($Raw -match '(?i)^(?:HKEY_USERS|HKU)\\\.DEFAULT(?:\\|$)') { return $Raw -replace '(?i)^(?:HKEY_USERS|HKU)\\\.DEFAULT', 'OfflineDefaultUser' }
-        elseif ($Raw -match '(?i)^(?:HKEY_CURRENT_USER|HKCU)\\(?:Software|TK_SOFTWARE)\\Classes(?:\\|$)') { return $Raw -replace '(?i)^(?:HKEY_CURRENT_USER|HKCU)\\(?:Software|TK_SOFTWARE)\\Classes', 'OfflineUserClasses' }
+        elseif ($Raw -match '(?i)^(?:HKEY_CURRENT_USER|HKCU)\\(?:Software|TK_SOFTWARE)\\Classes(?:\\|$)') {
+            if ($mountedRootHives.Contains('OfflineUserClasses')) {
+                return $Raw -replace '(?i)^(?:HKEY_CURRENT_USER|HKCU)\\(?:Software|TK_SOFTWARE)\\Classes', 'OfflineUserClasses'
+            }
+            return $Raw -replace '(?i)^(?:HKEY_CURRENT_USER|HKCU)\\(?:Software|TK_SOFTWARE)\\Classes', 'OfflineSoftware\Classes'
+        }
         elseif ($Raw -match '(?i)^(?:HKEY_CURRENT_USER|HKCU)(?:\\|$)') { return $Raw -replace '(?i)^(?:HKEY_CURRENT_USER|HKCU)', 'OfflineUser' }
-        elseif ($Raw -match '(?i)^HKEY_LOCAL_MACHINE\\TK_USER(?:\\|$)') { return $Raw -replace '(?i)^HKEY_LOCAL_MACHINE\\TK_USER', 'OfflineUser' }
+        elseif ($Raw -match '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\TK_USER(?:\\|$)') { return $Raw -replace '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\TK_USER', 'OfflineUser' }
         return $null
+    }
+
+    function Resolve-RegHexTypeCode {
+        param([string]$TypeCode)
+        if ([string]::IsNullOrEmpty($TypeCode)) { return '' }
+        $normalized = $TypeCode.TrimStart('0').ToLowerInvariant()
+        if ($normalized -eq '') { return '0' }
+        return $normalized
     }
 
     function ConvertFrom-RegHexData {
         param([string]$HexData, [string]$TypeCode)
+        $normType = Resolve-RegHexTypeCode -TypeCode $TypeCode
         $hexClean = $HexData.Trim() -replace '\s', ''
         if ($hexClean -notmatch '^(?:[0-9a-fA-F]{1,2}(?:,[0-9a-fA-F]{1,2})*,?)?$') {
             throw (Get-AIOString 'errors.e054')
@@ -2744,45 +3033,47 @@ function Import-OfflineReg {
             foreach ($seg in ($hexClean -split ',')) { if ($seg -ne '') { $byteList.Add([Convert]::ToByte($seg, 16)) } }
         }
         $bytes = $byteList.ToArray()
-        if ($TypeCode -in @('1', '2', '7') -and ($bytes.Length % 2) -ne 0) {
+        if ($normType -in @('1', '2', '7') -and ($bytes.Length % 2) -ne 0) {
             throw (Get-AIOString 'errors.e012')
         }
-        if (($TypeCode -eq '4' -and $bytes.Length -ne 4) -or
-            ($TypeCode -eq 'b' -and $bytes.Length -ne 8)) {
-            throw (Get-AIOString 'errors.e375' -FormatArgs @($TypeCode, ($bytes.Length)))
+        if (($normType -eq '4' -and $bytes.Length -ne 4) -or
+            ($normType -eq 'b' -and $bytes.Length -ne 8)) {
+            throw (Get-AIOString 'errors.e375' -FormatArgs @($normType, ($bytes.Length)))
         }
         return ,$bytes
     }
 
     function Write-RegHexValue {
-        param([Microsoft.Win32.RegistryKey]$Key, [string]$Name, [string]$TypeCode, [string]$HexData)
-        $bytes = ConvertFrom-RegHexData -HexData $HexData -TypeCode $TypeCode
-
-        $targetKind = switch ($TypeCode) {
-            '2' { [Microsoft.Win32.RegistryValueKind]::ExpandString }
-            '7' { [Microsoft.Win32.RegistryValueKind]::MultiString  }
-            'b' { [Microsoft.Win32.RegistryValueKind]::QWord        }
-            '4' { [Microsoft.Win32.RegistryValueKind]::DWord        }
-            '1' { [Microsoft.Win32.RegistryValueKind]::String       }
-           default { [Microsoft.Win32.RegistryValueKind]::Binary       }
+        param(
+            [Microsoft.Win32.RegistryKey]$Key,
+            [string]$Name,
+            [string]$TypeCode,
+            [string]$HexData,
+            [AllowNull()][byte[]]$PreParsedBytes = $null,
+            [string]$PreNormType = ''
+        )
+        $normType = if ($PreNormType -ne '' -or $null -ne $PreParsedBytes) { $PreNormType } else { Resolve-RegHexTypeCode -TypeCode $TypeCode }
+        # Evitar `$bytes = if (...) { $PreParsedBytes }`: en PowerShell una expresion `if` desenrolla
+        # `byte[0]` a `$null`, `byte[1]` a escalar `[byte]` y `byte[N]` a `[object[]]`.
+        [byte[]]$bytes = $null
+        if ($null -ne $PreParsedBytes) {
+            $bytes = $PreParsedBytes
+        } else {
+            $bytes = ConvertFrom-RegHexData -HexData $HexData -TypeCode $normType
         }
+        if ($null -eq $bytes) { $bytes = [byte[]]@() }
 
-        $needsDelete = $false
-        try {
-            $existingKind = $Key.GetValueKind($Name)
-            $needsDelete  = ($existingKind -ne $targetKind)
-        } catch [System.IO.IOException] { $needsDelete = $true } 
-          catch { $needsDelete = $false }
-
-        if ($needsDelete) { try { $Key.DeleteValue($Name, $false) } catch { } }
-        
-        switch ($TypeCode) {
+        # RegSetValueExW / RegistryKey.SetValue reemplaza tipo y datos atomicamente sin requerir GetValueKind/DeleteValue previos.
+        switch ($normType) {
+            '0' { $Key.SetValue($Name, $bytes, [Microsoft.Win32.RegistryValueKind]::None) }
             '2' { $v = if ($bytes.Length -gt 0) { [System.Text.Encoding]::Unicode.GetString($bytes).TrimEnd([char]0) } else { '' }; $Key.SetValue($Name, $v, [Microsoft.Win32.RegistryValueKind]::ExpandString) }
             '7' {
                 $strList = [System.Collections.Generic.List[string]]::new()
-                if ($bytes.Length -gt 2) {
+                if ($bytes.Length -ge 2) {
                     $raw = [System.Text.Encoding]::Unicode.GetString($bytes).TrimEnd([char]0)
-                    foreach ($s in ($raw -split [char]0)) { if ($s -ne '') { $strList.Add($s) } }
+                    if ($raw -ne '') {
+                        foreach ($s in ($raw -split [char]0)) { if ($s -ne '') { $strList.Add($s) } }
+                    }
                 }
                 $Key.SetValue($Name, $strList.ToArray(), [Microsoft.Win32.RegistryValueKind]::MultiString)
             }
@@ -2800,9 +3091,9 @@ function Import-OfflineReg {
     $rxHexFragment = [regex]::new('^(?:[0-9a-f]{1,2}\s*(?:,\s*[0-9a-f]{1,2}\s*)*,?\s*)?$', 'Compiled,IgnoreCase')
 
     $controlSet = Get-OfflineControlSet
-    $hive       = [Microsoft.Win32.Registry]::LocalMachine
 
-    $groupedOps        = [System.Collections.Specialized.OrderedDictionary]::new()
+    $opSegments        = [System.Collections.Generic.List[object]]::new()
+    $groupedOps        = [System.Collections.Specialized.OrderedDictionary]::new([System.StringComparer]::OrdinalIgnoreCase)
     $currentKeyPath    = $null
     $skipSection       = $false
     $hexPending        = $null
@@ -2823,12 +3114,14 @@ function Import-OfflineReg {
             $memStream = [System.IO.MemoryStream]::new($srcBytes, $false)
             $reader    = [System.IO.StreamReader]::new($memStream, [System.Text.Encoding]::Unicode)
         } else {
-            $bom = [System.IO.File]::ReadAllBytes($FilePath)
-            $srcEncoding = if ($bom.Length -ge 2 -and $bom[0] -eq 0xFF -and $bom[1] -eq 0xFE) { [System.Text.Encoding]::Unicode }
-                elseif ($bom.Length -ge 3 -and $bom[0] -eq 0xEF -and $bom[1] -eq 0xBB -and $bom[2] -eq 0xBF) { [System.Text.Encoding]::UTF8 }
-                elseif ($bom.Length -ge 2 -and $bom[0] -eq 0xFE -and $bom[1] -eq 0xFF) { [System.Text.Encoding]::BigEndianUnicode }
+            $bom = New-Object byte[] 3
+            $bomRead = 0
+            $bomStream = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            try { $bomRead = $bomStream.Read($bom, 0, 3) } finally { $bomStream.Dispose() }
+            $srcEncoding = if ($bomRead -ge 2 -and $bom[0] -eq 0xFF -and $bom[1] -eq 0xFE) { [System.Text.Encoding]::Unicode }
+                elseif ($bomRead -ge 3 -and $bom[0] -eq 0xEF -and $bom[1] -eq 0xBB -and $bom[2] -eq 0xBF) { [System.Text.Encoding]::UTF8 }
+                elseif ($bomRead -ge 2 -and $bom[0] -eq 0xFE -and $bom[1] -eq 0xFF) { [System.Text.Encoding]::BigEndianUnicode }
                 else { [System.Text.Encoding]::Default }
-            $bom    = $null
             $reader = [System.IO.StreamReader]::new($FilePath, $srcEncoding)
         }
 
@@ -2861,7 +3154,7 @@ function Import-OfflineReg {
                     $hexPending.Data += $fragment
                     if ($hasContinuation) { continue }
 
-                    $groupedOps[$currentKeyPath].Add([PSCustomObject]@{ Action = 'SetHex'; Name = $hexPending.Name; TypeCode = $hexPending.TypeCode; Data = $hexPending.Data; LineNumber = $hexPending.LineNumber })
+                    $groupedOps[$currentKeyPath].Add([PSCustomObject]@{ Action = 'SetHex'; Name = $hexPending.Name; TypeCode = $hexPending.TypeCode; Data = $hexPending.Data; LineNumber = $hexPending.LineNumber; NormType = ''; ParsedBytes = $null })
                     $hexPending = $null
                     continue
                 }
@@ -2881,17 +3174,26 @@ function Import-OfflineReg {
 
                 $subPath = Get-OfflineSubPath -Raw $rawPath -CS $controlSet
                 if ($null -eq $subPath) { $skipSection = $true; continue }
-                
-                $currentKeyPath = $subPath
-                $skipSection = $false
-
-                if (-not $groupedOps.Contains($currentKeyPath)) {
-                    $groupedOps[$currentKeyPath] = [System.Collections.Generic.List[psobject]]::new()
-                }
 
                 if ($isDelete) {
-                    $groupedOps[$currentKeyPath].Add([PSCustomObject]@{ Action = 'DeleteKey' })
+                    # Preservar el orden cronologico de [-Key] respecto a claves padre/hija previas y posteriores.
+                    if ($groupedOps.Count -gt 0) {
+                        $opSegments.Add($groupedOps)
+                        $groupedOps = [System.Collections.Specialized.OrderedDictionary]::new([System.StringComparer]::OrdinalIgnoreCase)
+                    }
+                    $delDict = [System.Collections.Specialized.OrderedDictionary]::new([System.StringComparer]::OrdinalIgnoreCase)
+                    $delList = [System.Collections.Generic.List[psobject]]::new()
+                    $delList.Add([PSCustomObject]@{ Action = 'DeleteKey' })
+                    $delDict[$subPath] = $delList
+                    $opSegments.Add($delDict)
+                    $currentKeyPath = $null
+                    $skipSection = $true
                 } else {
+                    $currentKeyPath = $subPath
+                    $skipSection = $false
+                    if (-not $groupedOps.Contains($currentKeyPath)) {
+                        $groupedOps[$currentKeyPath] = [System.Collections.Generic.List[psobject]]::new()
+                    }
                     $groupedOps[$currentKeyPath].Add([PSCustomObject]@{ Action = 'CreateKey' })
                 }
                 continue
@@ -2927,7 +3229,7 @@ function Import-OfflineReg {
                         $hexPending = [PSCustomObject]@{ Name = $valueName; TypeCode = $typeCode; Data = $hexFrag; LineNumber = $lineCount }
                     }
                 } else {
-                    $groupedOps[$currentKeyPath].Add([PSCustomObject]@{ Action = 'SetHex'; Name = $valueName; TypeCode = $typeCode; Data = $hexFrag; LineNumber = $lineCount })
+                    $groupedOps[$currentKeyPath].Add([PSCustomObject]@{ Action = 'SetHex'; Name = $valueName; TypeCode = $typeCode; Data = $hexFrag; LineNumber = $lineCount; NormType = ''; ParsedBytes = $null })
                 }
             }
         }
@@ -2937,16 +3239,25 @@ function Import-OfflineReg {
             $parseErrors++
         }
 
-        # Validar todos los bytes antes de desbloquear claves o modificar el registro.
-        # Un archivo malformado se rechaza completo; no queda importado parcialmente.
-        foreach ($kp in $groupedOps.Keys) {
-            foreach ($op in $groupedOps[$kp]) {
-                if ($op.Action -ne 'SetHex') { continue }
-                try {
-                    ConvertFrom-RegHexData -HexData $op.Data -TypeCode $op.TypeCode | Out-Null
-                } catch {
-                    Write-Log -LogLevel WARN -Message "Import-OfflineReg: Linea $($op.LineNumber), valor '$($op.Name)' en '$kp': $($_.Exception.Message)"
-                    $parseErrors++
+        if ($groupedOps.Count -gt 0) {
+            $opSegments.Add($groupedOps)
+        }
+
+        # Validar todos los bytes antes de desbloquear claves o modificar el registro
+        # y almacenar el resultado ya decodificado para no parsearlo dos veces en Fase 2.
+        foreach ($seg in $opSegments) {
+            foreach ($kp in $seg.Keys) {
+                foreach ($op in $seg[$kp]) {
+                    if ($op.Action -ne 'SetHex') { continue }
+                    try {
+                        $op.NormType = Resolve-RegHexTypeCode -TypeCode $op.TypeCode
+                        [byte[]]$decodedBytes = ConvertFrom-RegHexData -HexData $op.Data -TypeCode $op.NormType
+                        if ($null -eq $decodedBytes) { $decodedBytes = [byte[]]@() }
+                        $op.ParsedBytes = $decodedBytes
+                    } catch {
+                        Write-Log -LogLevel WARN -Message "Import-OfflineReg: Linea $($op.LineNumber), valor '$($op.Name)' en '$kp': $($_.Exception.Message)"
+                        $parseErrors++
+                    }
                 }
             }
         }
@@ -2961,89 +3272,132 @@ function Import-OfflineReg {
         if ($null -ne $memStream) { $memStream.Dispose() }
     }
 
-    # ── FASE 2: Ejecución Agrupada ────────────────────────────────────────────
+    # ── FASE 2: Ejecución Agrupada (Fast-path .NET sin desbloqueo innecesario) ──
     $currentKey = $null
-    
-    # NUEVO: Aseguramos privilegios críticos de forma segura antes del procesamiento masivo
+    $dashboardKey = 'OfflineSoftware\Microsoft\Windows NT\CurrentVersion'
+    $hasDashboardHook = [bool](Get-Command Test-AIODashboardRegistryMutationAffectsMetadata -ErrorAction SilentlyContinue)
+
+    # Asegurar privilegios críticos una sola vez antes del procesamiento masivo
     Enable-Privileges
 
     try {
         $keyProcessCount = 0
-        
-        foreach ($kp in $groupedOps.Keys) {
-            $keyProcessCount++
-            if ($keyProcessCount % 25 -eq 0) { [System.Windows.Forms.Application]::DoEvents() }
 
-            $actions = $groupedOps[$kp]
+        foreach ($seg in $opSegments) {
+            foreach ($kp in $seg.Keys) {
+                $keyProcessCount++
+                if ($keyProcessCount % 25 -eq 0) { [System.Windows.Forms.Application]::DoEvents() }
 
-            # Desbloqueo pre-escritura simplificado
-            Unlock-OfflineKey -KeyPath "HKLM:\$kp"
+                $actions = $seg[$kp]
 
-            $keyCreated = $false
-            foreach ($op in $actions) {
-                try {
-                    switch ($op.Action) {
-                        'DeleteKey' {
-                            if ($null -ne $currentKey) { $currentKey.Dispose(); $currentKey = $null; $keyCreated = $false }
-                            if ($kp -notmatch '\\') { continue } # Proteger raíz
-                            $parentSub = $kp -replace '\\[^\\]+$', ''
-                            $leafName  = $kp -replace '^.*\\', ''
-                            
-                            $parentKey = $hive.OpenSubKey($parentSub, $true)
-                            if ($null -ne $parentKey) {
-                                try { $parentKey.DeleteSubKeyTree($leafName, $false) }
-                                finally { $parentKey.Dispose() }
+                $rootHiveName = ($kp -split '\\', 2)[0]
+                if (-not $mountedRootHives.Contains($rootHiveName)) {
+                    Write-Log -LogLevel WARN -Message "Import-OfflineReg: La colmena destino '$rootHiveName' no esta montada; se omiten $($actions.Count) operaciones en '$kp'."
+                    $errors++
+                    continue
+                }
+
+                $kpIsDashboard = [string]::Equals($kp, $dashboardKey, [System.StringComparison]::OrdinalIgnoreCase)
+                $kpIsDashAncestor = (-not $kpIsDashboard) -and $dashboardKey.StartsWith($kp + '\', [System.StringComparison]::OrdinalIgnoreCase)
+
+                $keyCreated = $false
+                foreach ($op in $actions) {
+                    try {
+                        switch ($op.Action) {
+                            'DeleteKey' {
+                                if ($null -ne $currentKey) { $currentKey.Dispose(); $currentKey = $null; $keyCreated = $false }
+                                if ($kp -notmatch '\\') { continue } # Proteger raíz
+                                $parentSub = $kp -replace '\\[^\\]+$', ''
+                                $leafName  = $kp -replace '^.*\\', ''
+
+                                $parentKey = $null
+                                $deletedOk = $false
+                                try {
+                                    $parentKey = $hive.OpenSubKey($parentSub, $true)
+                                    if ($null -ne $parentKey) {
+                                        $parentKey.DeleteSubKeyTree($leafName, $false)
+                                        $deletedOk = $true
+                                    }
+                                } catch [System.UnauthorizedAccessException], [System.Security.SecurityException] {
+                                    if ($null -ne $parentKey) { $parentKey.Dispose(); $parentKey = $null }
+                                    Unlock-OfflineKey -KeyPath "HKLM:\$parentSub"
+                                    Unlock-OfflineKey -KeyPath "HKLM:\$kp"
+                                    $parentKey = $hive.OpenSubKey($parentSub, $true)
+                                    if ($null -ne $parentKey) {
+                                        $parentKey.DeleteSubKeyTree($leafName, $false)
+                                        $deletedOk = $true
+                                    }
+                                } finally {
+                                    if ($null -ne $parentKey) { $parentKey.Dispose() }
+                                }
+                                if ($deletedOk -and $null -ne $Script:SDDL_Backups -and $Script:SDDL_Backups.Count -gt 0) {
+                                    $kpPrefix = $kp + '\'
+                                    foreach ($bk in @($Script:SDDL_Backups.Keys)) {
+                                        if ($bk -ieq $kp -or $bk.StartsWith($kpPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                                            $Script:SDDL_Backups.Remove($bk)
+                                        }
+                                    }
+                                }
                             }
-                        }
-                        'CreateKey' {
-                            if (-not $keyCreated) {
-                                $currentKey = $hive.CreateSubKey($kp, $true)
-                                $keyCreated = $true; $keysWritten++
+                            'CreateKey' {
+                                if (-not $keyCreated) {
+                                    try {
+                                        $currentKey = $hive.CreateSubKey($kp, $true)
+                                    } catch [System.UnauthorizedAccessException], [System.Security.SecurityException] {
+                                        Unlock-OfflineKey -KeyPath "HKLM:\$kp"
+                                        $currentKey = $hive.CreateSubKey($kp, $true)
+                                    }
+                                    $keyCreated = $true; $keysWritten++
+                                }
                             }
-                        }
-                        default {
-                            if (-not $keyCreated) {
-                                $currentKey = $hive.CreateSubKey($kp, $true)
-                                $keyCreated = $true; $keysWritten++
-                            }
-                            if ($null -ne $currentKey) {
-                                switch ($op.Action) {
-                                    'DeleteValue' { $currentKey.DeleteValue($op.Name, $false) }
-                                    'SetDWord'    { $uint = [Convert]::ToUInt32($op.Data, 16); $int = [BitConverter]::ToInt32([BitConverter]::GetBytes($uint), 0); $currentKey.SetValue($op.Name, $int, [Microsoft.Win32.RegistryValueKind]::DWord); $valuesWritten++ }
-                                    'SetQWord'    { $u64 = [Convert]::ToUInt64($op.Data, 16); $i64 = [BitConverter]::ToInt64([BitConverter]::GetBytes($u64), 0); $currentKey.SetValue($op.Name, $i64, [Microsoft.Win32.RegistryValueKind]::QWord); $valuesWritten++ }
-                                    'SetString'   { $currentKey.SetValue($op.Name, $op.Data, [Microsoft.Win32.RegistryValueKind]::String); $valuesWritten++ }
-                                    'SetHex'      { Write-RegHexValue $currentKey $op.Name $op.TypeCode $op.Data; $valuesWritten++ }
+                            default {
+                                if (-not $keyCreated) {
+                                    try {
+                                        $currentKey = $hive.CreateSubKey($kp, $true)
+                                    } catch [System.UnauthorizedAccessException], [System.Security.SecurityException] {
+                                        Unlock-OfflineKey -KeyPath "HKLM:\$kp"
+                                        $currentKey = $hive.CreateSubKey($kp, $true)
+                                    }
+                                    $keyCreated = $true; $keysWritten++
+                                }
+                                if ($null -ne $currentKey) {
+                                    switch ($op.Action) {
+                                        'DeleteValue' { $currentKey.DeleteValue($op.Name, $false) }
+                                        'SetDWord'    { $uint = [Convert]::ToUInt32($op.Data, 16); $int = [BitConverter]::ToInt32([BitConverter]::GetBytes($uint), 0); $currentKey.SetValue($op.Name, $int, [Microsoft.Win32.RegistryValueKind]::DWord); $valuesWritten++ }
+                                        'SetQWord'    { $u64 = [Convert]::ToUInt64($op.Data, 16); $i64 = [BitConverter]::ToInt64([BitConverter]::GetBytes($u64), 0); $currentKey.SetValue($op.Name, $i64, [Microsoft.Win32.RegistryValueKind]::QWord); $valuesWritten++ }
+                                        'SetString'   { $currentKey.SetValue($op.Name, $op.Data, [Microsoft.Win32.RegistryValueKind]::String); $valuesWritten++ }
+                                        'SetHex'      { Write-RegHexValue $currentKey $op.Name $op.TypeCode $op.Data $op.ParsedBytes $op.NormType; $valuesWritten++ }
+                                    }
                                 }
                             }
                         }
-                    }
-                    # Solo las escrituras en los 12 valores de metadatos del SO leidos por el Dashboard
-                    # invalidan el panel; escribir otros valores (ej. RegisteredOwner) conserva la cache.
-                    if (Get-Command Test-AIODashboardRegistryMutationAffectsMetadata -ErrorAction SilentlyContinue) {
-                        if (Test-AIODashboardRegistryMutationAffectsMetadata -KeyPath $kp -Action $op.Action -ValueName $op.Name) {
-                            $Script:ForceMenuRefresh = $true
+                        # Solo las escrituras en los valores de metadatos del SO leidos por el Dashboard
+                        # invalidan el panel; el filtro previo por clave evita llamadas en el 99.9% de valores.
+                        if ($kpIsDashboard -or ($kpIsDashAncestor -and $op.Action -eq 'DeleteKey')) {
+                            if ($hasDashboardHook) {
+                                if (Test-AIODashboardRegistryMutationAffectsMetadata -KeyPath $kp -Action $op.Action -ValueName $op.Name) {
+                                    $Script:ForceMenuRefresh = $true
+                                }
+                            } elseif (($kpIsDashboard -and $op.Action -ne 'CreateKey') -or ($op.Action -eq 'DeleteKey')) {
+                                $Script:ForceMenuRefresh = $true
+                            }
                         }
-                    } else {
-                        $dashboardKey = 'OfflineSoftware\Microsoft\Windows NT\CurrentVersion'
-                        if (($kp -eq $dashboardKey -and $op.Action -ne 'CreateKey') -or
-                            ($op.Action -eq 'DeleteKey' -and $dashboardKey.StartsWith($kp + '\', [StringComparison]::OrdinalIgnoreCase))) {
-                            $Script:ForceMenuRefresh = $true
-                        }
+                    } catch {
+                        Write-Log -LogLevel WARN -Message "Import-OfflineReg: Fallo '$($op.Action)' -> '$($op.Name)' en '$kp' - $($_.Exception.Message)"
+                        $errors++
                     }
-                } catch {
-                    Write-Log -LogLevel WARN -Message "Import-OfflineReg: Fallo '$($op.Action)' -> '$($op.Name)' en '$kp' - $($_.Exception.Message)"
-                    $errors++
                 }
+                if ($null -ne $currentKey) { $currentKey.Dispose(); $currentKey = $null }
             }
-            if ($null -ne $currentKey) { $currentKey.Dispose(); $currentKey = $null }
         }
     } catch {
         Write-Log -LogLevel ERROR -Message "Import-OfflineReg (Fase 2): Fallo critico inyectando - $($_.Exception.Message)"
         throw
     } finally {
         if ($null -ne $currentKey) { $currentKey.Dispose() }
-		# Colección asíncrona: libera la presión del LOH sin bloquear el hilo de la UI
-        [GC]::Collect()
+        if (-not $SkipGC) {
+            [GC]::Collect()
+        }
     }
 
     if ($componentsBlocked -gt 0) { Write-Log -LogLevel WARN -Message "Import-OfflineReg: $componentsBlocked secciones bloqueadas (COMPONENTS/SECURITY/SAM)." }
@@ -3066,148 +3420,263 @@ function Import-OfflineReg {
     }
 }
 
+$NativeRegDef = @'
+using System;
+using System.Runtime.InteropServices;
+
+public class NativeRegistry
+{
+    // HKEY_LOCAL_MACHINE como IntPtr valido en 32 y 64 bits
+    public static readonly IntPtr HKEY_LOCAL_MACHINE = new IntPtr(unchecked((int)0x80000002));
+
+    [DllImport("advapi32.dll", EntryPoint = "RegLoadKeyW", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    public static extern int RegLoadKey(IntPtr hKey, string lpSubKey, string lpFile);
+
+    [DllImport("advapi32.dll", EntryPoint = "RegUnLoadKeyW", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    public static extern int RegUnLoadKey(IntPtr hKey, string lpSubKey);
+}
+'@
+
+# Cargar la clase solo si no existe en la sesión actual
+if (-not ([System.Management.Automation.PSTypeName]'NativeRegistry').Type) {
+    Add-Type -TypeDefinition $NativeRegDef -PassThru | Out-Null
+}
+
+$Script:AIOOfflineHiveNames = @(
+    'OfflineSystem',
+    'OfflineSoftware',
+    'OfflineComponents',
+    'OfflineDefaultUser',
+    'OfflineUser',
+    'OfflineUserClasses'
+)
+$Script:AIOOfflineMountedHiveRoot = $null
+
+function Get-AIOOfflineMountedHives {
+    # Enumerar subclaves directas de HKLM sin abrir handles sobre las colmenas offline.
+    $loadedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in [Microsoft.Win32.Registry]::LocalMachine.GetSubKeyNames()) {
+        [void]$loadedSet.Add($name)
+    }
+    return @($Script:AIOOfflineHiveNames | Where-Object { $loadedSet.Contains($_) })
+}
+
 function Mount-Hives {
-    Write-Log -LogLevel INFO -Message "HIVES: Iniciando secuencia de montaje inteligente..."
+    param(
+        [ValidateSet('SYSTEM', 'SOFTWARE', 'DEFAULT', 'COMPONENTS', 'USER', 'CLASSES')]
+        [string[]]$Hives = @('SYSTEM', 'SOFTWARE', 'DEFAULT', 'USER', 'CLASSES'),
+
+        [switch]$IncludeComponents
+    )
+
+    $requested = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($h in $Hives) { [void]$requested.Add($h) }
+    if ($IncludeComponents) { [void]$requested.Add('COMPONENTS') }
+
+    $requestedList = ($requested | Sort-Object) -join ', '
+    Write-Log -LogLevel INFO -Message "HIVES: Iniciando montaje selectivo [$requestedList]..."
     $swMount = [System.Diagnostics.Stopwatch]::StartNew()
     $resumenMount = [ordered]@{
-        Cargadas = 0
-        Omitidas = 0
-        Fallidas = @()
+        Cargadas     = 0
+        ViaNativa    = 0
+        ViaFallback  = 0
+        YaMontadas   = 0
+        Omitidas     = 0
+        Fallidas     = @()
     }
-    
+
+    $currentMountNorm = try { [System.IO.Path]::GetFullPath([string]$Script:MOUNT_DIR).TrimEnd('\') } catch { ([string]$Script:MOUNT_DIR).TrimEnd('\') }
+
+    # 0. Guardia de seguridad: impedir editar colmenas WinRE bloqueadas como si fueran la imagen principal.
+    if ($null -ne $Script:AIOWinREPendingContext -and $Script:AIOWinREPendingContext.PSObject.Properties['WinREMount'] -and -not [string]::IsNullOrWhiteSpace([string]$Script:AIOWinREPendingContext.WinREMount)) {
+        $pendingWinRE = try { [System.IO.Path]::GetFullPath([string]$Script:AIOWinREPendingContext.WinREMount).TrimEnd('\') } catch { ([string]$Script:AIOWinREPendingContext.WinREMount).TrimEnd('\') }
+        if ($pendingWinRE -ine $currentMountNorm) {
+            $errCtx = "Se detectaron colmenas WinRE pendientes de descarga en '$pendingWinRE'. Cierre/libere primero el entorno WinRE antes de operar sobre '$($Script:MOUNT_DIR)'."
+            Write-Log -LogLevel ERROR -Message "HIVES: $errCtx"
+            Write-Warning $errCtx
+            if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+                try { [void][System.Windows.Forms.MessageBox]::Show($errCtx, (Get-AIOString 'limpieza.fatal_error_title'), 'OK', 'Error') } catch {}
+            }
+            return $false
+        }
+    }
+
     # 1. Rutas fisicas
     $hiveDir = Join-Path $Script:MOUNT_DIR "Windows\System32\config"
     $userDir = Join-Path $Script:MOUNT_DIR "Users\Default"
-    
+
     $sysHive     = Join-Path $hiveDir "SYSTEM"
     $softHive    = Join-Path $hiveDir "SOFTWARE"
-    $compHive    = Join-Path $hiveDir "COMPONENTS" 
+    $compHive    = Join-Path $hiveDir "COMPONENTS"
     $defaultHive = Join-Path $hiveDir "DEFAULT"
-    $userHive    = Join-Path $userDir "NTUSER.DAT" 
+    $userHive    = Join-Path $userDir "NTUSER.DAT"
     $classHive   = Join-Path $userDir "AppData\Local\Microsoft\Windows\UsrClass.dat"
 
     # 2. Validacion critica (SYSTEM y SOFTWARE son obligatorios incluso en Boot.wim)
-    if (-not (Test-Path $sysHive) -or -not (Test-Path $softHive)) { 
-        [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'hives.missing_critical'), (Get-AIOString 'limpieza.fatal_error_title'), 'OK', 'Error')
-        return $false 
+    if (-not (Test-Path -LiteralPath $sysHive -PathType Leaf) -or -not (Test-Path -LiteralPath $softHive -PathType Leaf)) {
+        if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+            try { [void][System.Windows.Forms.MessageBox]::Show((Get-AIOString 'hives.missing_critical'), (Get-AIOString 'limpieza.fatal_error_title'), 'OK', 'Error') } catch {}
+        }
+        return $false
     }
 
-    # 3. Check preventivo: Si SYSTEM ya esta montado, asumimos que todo esta listo.
-    if ((Test-Path "Registry::HKLM\OfflineSystem") -and (Test-Path "Registry::HKLM\OfflineSoftware")) {
-        Write-Log -LogLevel INFO -Message "HIVES: Detectados hives base ya montados. Omitiendo carga."
+    # 3. Check incremental sin abrir handles sobre las colmenas
+    $loadedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($loadedName in @(Get-AIOOfflineMountedHives)) {
+        [void]$loadedSet.Add($loadedName)
+    }
+
+    if ($loadedSet.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$Script:AIOOfflineMountedHiveRoot)) {
+        $prevMountNorm = try { [System.IO.Path]::GetFullPath([string]$Script:AIOOfflineMountedHiveRoot).TrimEnd('\') } catch { ([string]$Script:AIOOfflineMountedHiveRoot).TrimEnd('\') }
+        if ($prevMountNorm -ine $currentMountNorm) {
+            $errMismatch = "Existen colmenas offline ya montadas desde otro directorio ('$prevMountNorm' != '$currentMountNorm'). Descarguelas antes de continuar."
+            Write-Log -LogLevel ERROR -Message "HIVES: $errMismatch"
+            Write-Warning $errMismatch
+            if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+                try { [void][System.Windows.Forms.MessageBox]::Show($errMismatch, (Get-AIOString 'limpieza.fatal_error_title'), 'OK', 'Error') } catch {}
+            }
+            return $false
+        }
+    }
+
+    $hiveSpecs = @(
+        @{ Id = 'SYSTEM';     SubKey = 'OfflineSystem';      File = $sysHive;     Required = $true;  LabelKey = 'hives.loading_system';       FailKey = 'hives.fail_system';   SkipMsgKey = $null }
+        @{ Id = 'SOFTWARE';   SubKey = 'OfflineSoftware';    File = $softHive;    Required = $true;  LabelKey = 'hives.loading_software';     FailKey = 'hives.fail_software'; SkipMsgKey = $null }
+        @{ Id = 'DEFAULT';    SubKey = 'OfflineDefaultUser'; File = $defaultHive; Required = $false; LabelKey = 'hives.loading_default_user'; FailKey = $null;                 SkipMsgKey = $null }
+        @{ Id = 'COMPONENTS'; SubKey = 'OfflineComponents';  File = $compHive;    Required = $false; LabelKey = 'hives.loading_components';   FailKey = $null;                 SkipMsgKey = $null }
+        @{ Id = 'USER';       SubKey = 'OfflineUser';        File = $userHive;    Required = $false; LabelKey = 'hives.loading_user';         FailKey = $null;                 SkipMsgKey = 'hives.user_skipped_winpe' }
+        @{ Id = 'CLASSES';    SubKey = 'OfflineUserClasses'; File = $classHive;   Required = $false; LabelKey = 'hives.loading_classes';      FailKey = $null;                 SkipMsgKey = $null }
+    )
+
+    # Verificar si todas las colmenas solicitadas y existentes ya estan cargadas
+    $needsWork = $false
+    foreach ($spec in $hiveSpecs) {
+        if (-not $requested.Contains($spec.Id)) { continue }
+        if ($loadedSet.Contains($spec.SubKey)) { continue }
+        if ($spec.Id -eq 'CLASSES') {
+            if ((Test-Path -LiteralPath $classHive -PathType Leaf) -or (Test-Path -LiteralPath $userHive -PathType Leaf)) {
+                $needsWork = $true; break
+            }
+        } elseif ($spec.Required -or (Test-Path -LiteralPath $spec.File -PathType Leaf)) {
+            $needsWork = $true; break
+        }
+    }
+
+    if (-not $needsWork) {
+        $Script:AIOOfflineMountedHiveRoot = $currentMountNorm
+        $swMount.Stop()
+        Write-Log -LogLevel INFO -Message "HIVES: Colmenas solicitadas [$requestedList] ya montadas ($([math]::Round($swMount.Elapsed.TotalMilliseconds, 1))ms). Omitiendo carga."
         return $true
     }
 
+    function Invoke-AIOLoadHive {
+        param(
+            [Parameter(Mandatory = $true)][string]$SubKey,
+            [Parameter(Mandatory = $true)][string]$FilePath
+        )
+        $nativeRc = [NativeRegistry]::RegLoadKey([NativeRegistry]::HKEY_LOCAL_MACHINE, $SubKey, $FilePath)
+        if ($nativeRc -eq 0) {
+            return [pscustomobject]@{ ExitCode = 0; Mode = 'Native' }
+        }
+        $p = Start-Process reg.exe -ArgumentList "load HKLM\$SubKey `"$FilePath`"" -Wait -PassThru -NoNewWindow
+        try { $regRc = $p.ExitCode } finally { $p.Dispose() }
+        if ($regRc -eq 0) {
+            return [pscustomobject]@{ ExitCode = 0; Mode = 'Fallback' }
+        }
+        return [pscustomobject]@{ ExitCode = $nativeRc; Mode = 'Failed' }
+    }
+
     try {
-        # --- CARGA OBLIGATORIA (SYSTEM / SOFTWARE) ---
-        Write-Host (Get-AIOString 'hives.loading_system') -NoNewline
-        $p1 = Start-Process reg.exe -ArgumentList "load HKLM\OfflineSystem `"$sysHive`"" -Wait -PassThru -NoNewWindow
-        $ec1 = $p1.ExitCode; $p1.Dispose()
-        if ($ec1 -ne 0) { throw (Get-AIOString 'hives.fail_system') } else { Write-Host "OK" -ForegroundColor Green; $resumenMount.Cargadas++ }
+        # RegLoadKey requiere SeBackupPrivilege y SeRestorePrivilege en el token actual.
+        Enable-Privileges -Privileges @('SeBackupPrivilege', 'SeRestorePrivilege')
 
-        Write-Host (Get-AIOString 'hives.loading_software') -NoNewline
-        $p2 = Start-Process reg.exe -ArgumentList "load HKLM\OfflineSoftware `"$softHive`"" -Wait -PassThru -NoNewWindow
-        $ec2 = $p2.ExitCode; $p2.Dispose()
-        if ($ec2 -ne 0) { throw (Get-AIOString 'hives.fail_software') } else { Write-Host "OK" -ForegroundColor Green; $resumenMount.Cargadas++ }
+        foreach ($spec in $hiveSpecs) {
+            if (-not $requested.Contains($spec.Id)) { continue }
 
-        # --- Carga del Perfil Default (.DEFAULT) ---
-        if (Test-Path $defaultHive) {
-            Write-Host (Get-AIOString 'hives.loading_default_user') -NoNewline
-            $p = Start-Process reg.exe -ArgumentList "load HKLM\OfflineDefaultUser `"$defaultHive`"" -Wait -PassThru -NoNewWindow
-            if ($p.ExitCode -eq 0) { 
-                Write-Host "OK" -ForegroundColor Green 
-                $resumenMount.Cargadas++
-            } else { 
-                Write-Host (Get-AIOString 'hives.failed_skipped') -ForegroundColor Red 
-                $resumenMount.Fallidas += "DEFAULT"
-                Write-Log -LogLevel WARN -Message "Fallo al cargar DEFAULT (ExitCode: $($p.ExitCode))"
+            if ($loadedSet.Contains($spec.SubKey)) {
+                $resumenMount.YaMontadas++
+                continue
             }
-        }
 
-        # --- CARGA CONDICIONAL (BOOT / REPARACION) ---
+            # Creacion perezosa de UsrClass.dat solo cuando CLASSES fue solicitado y existe NTUSER.DAT
+            if ($spec.Id -eq 'CLASSES' -and -not (Test-Path -LiteralPath $classHive -PathType Leaf) -and (Test-Path -LiteralPath $userHive -PathType Leaf)) {
+                $softwareRoot = $null; $tempKey = $null; $pSave = $null; $softwareRoot2 = $null
+                $tempKeyName = $null; $tempKeyCreated = $false
+                try {
+                    if (-not $loadedSet.Contains('OfflineSoftware')) {
+                        throw (Get-AIOString 'errors.e472')
+                    }
+                    $classDir = Split-Path $classHive -Parent
+                    if (-not (Test-Path -LiteralPath $classDir -PathType Container)) {
+                        New-Item -Path $classDir -ItemType Directory -Force | Out-Null
+                    }
 
-        # COMPONENTS (A veces no existe en WinPE/Boot.wim muy ligeros)
-        if (Test-Path $compHive) {
-            Write-Host (Get-AIOString 'hives.loading_components') -NoNewline
-            $p = Start-Process reg.exe -ArgumentList "load HKLM\OfflineComponents `"$compHive`"" -Wait -PassThru -NoNewWindow
-            if ($p.ExitCode -eq 0) { 
-                Write-Host "OK" -ForegroundColor Green 
-                $resumenMount.Cargadas++
-            } else { 
-                Write-Host (Get-AIOString 'hives.failed_skipped') -ForegroundColor Red 
-                $resumenMount.Fallidas += "COMPONENTS"
-                Write-Log -LogLevel WARN -Message "Fallo al cargar COMPONENTS (ExitCode: $($p.ExitCode))"
-            }
-        }
+                    $tempKeyName = "_TempEmptyHive_$([System.Guid]::NewGuid().ToString('N').Substring(0,8))"
+                    $softwareRoot = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("OfflineSoftware", $true)
+                    if ($null -eq $softwareRoot) { throw (Get-AIOString 'errors.e472') }
+                    $tempKey = $softwareRoot.CreateSubKey($tempKeyName, $true)
+                    $tempKeyCreated = $true
+                    if ($null -ne $tempKey) { $tempKey.Dispose(); $tempKey = $null }
+                    $softwareRoot.Dispose(); $softwareRoot = $null
 
-        # NTUSER.DAT (No existe en Boot.wim)
-        if (Test-Path $userHive) {
-            Write-Host (Get-AIOString 'hives.loading_user') -NoNewline
-            $p = Start-Process reg.exe -ArgumentList "load HKLM\OfflineUser `"$userHive`"" -Wait -PassThru -NoNewWindow
-            if ($p.ExitCode -eq 0) { 
-                Write-Host "OK" -ForegroundColor Green 
-                $resumenMount.Cargadas++
-            } else { 
-                Write-Host (Get-AIOString 'hives.failed_skipped') -ForegroundColor Red 
-                $resumenMount.Fallidas += "USER"
-                Write-Log -LogLevel WARN -Message "Fallo al cargar NTUSER.DAT (ExitCode: $($p.ExitCode))"
-            }
-        } else {
-            Write-Host (Get-AIOString 'hives.user_skipped_winpe') -ForegroundColor DarkGray
-            $resumenMount.Omitidas++
-        }
+                    $pSave = Start-Process reg.exe -ArgumentList "save `"HKLM\OfflineSoftware\$tempKeyName`" `"$classHive`"" -Wait -PassThru -NoNewWindow
+                    $saveExit = $pSave.ExitCode
+                    $pSave.Dispose(); $pSave = $null
 
-        # UsrClass.dat (No existe en Boot.wim ni antes del primer inicio de sesion del perfil)
-        if (-not (Test-Path $classHive) -and (Test-Path $userHive)) {
-            # El perfil Default tiene NTUSER.DAT pero aun no genero UsrClass.dat (nadie ha iniciado
-            # sesion todavia). Lo creamos en blanco -exactamente igual que hace Windows en el primer
-            # logon- para poder provisionar asociaciones HKCU\Software\Classes (ej. handlers de PDF)
-            # antes de que exista un usuario real.
-			try {
-                $classDir = Split-Path $classHive -Parent
-                if (-not (Test-Path $classDir)) { New-Item -Path $classDir -ItemType Directory -Force | Out-Null }
-
-                $tempKeyName = "_TempEmptyHive_$([System.Guid]::NewGuid().ToString('N').Substring(0,8))"
-                $softwareRoot = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("OfflineSoftware", $true)
-                if ($null -eq $softwareRoot) { throw (Get-AIOString 'errors.e472') }
-                $tempKey = $softwareRoot.CreateSubKey($tempKeyName, $true)
-                if ($null -ne $tempKey) { $tempKey.Dispose() }
-                $softwareRoot.Dispose()
-
-                $pSave = Start-Process reg.exe -ArgumentList "save `"HKLM\OfflineSoftware\$tempKeyName`" `"$classHive`"" -Wait -PassThru -NoNewWindow
-
-                $softwareRoot2 = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("OfflineSoftware", $true)
-                if ($null -ne $softwareRoot2) {
-                    $softwareRoot2.DeleteSubKeyTree($tempKeyName, $false)
-                    $softwareRoot2.Dispose()
+                    if ($saveExit -ne 0) { throw (Get-AIOString 'errors.e629' -FormatArgs @($saveExit)) }
+                    Write-Log -LogLevel INFO -Message "HIVES: UsrClass.dat no existia para el perfil Default; se creo un hive vacio (igual que el primer inicio de sesion de Windows)."
+                } catch {
+                    Write-Log -LogLevel WARN -Message "HIVES: No se pudo crear UsrClass.dat vacio para Default -> $($_.Exception.Message)"
+                } finally {
+                    if ($null -ne $tempKey) { $tempKey.Dispose(); $tempKey = $null }
+                    if ($null -ne $softwareRoot) { $softwareRoot.Dispose(); $softwareRoot = $null }
+                    if ($null -ne $pSave) { $pSave.Dispose(); $pSave = $null }
+                    if ($tempKeyCreated -and -not [string]::IsNullOrWhiteSpace($tempKeyName)) {
+                        try {
+                            $softwareRoot2 = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("OfflineSoftware", $true)
+                            if ($null -ne $softwareRoot2) {
+                                $softwareRoot2.DeleteSubKeyTree($tempKeyName, $false)
+                            }
+                        } catch {}
+                        finally {
+                            if ($null -ne $softwareRoot2) { $softwareRoot2.Dispose(); $softwareRoot2 = $null }
+                        }
+                    }
                 }
-
-                if ($pSave.ExitCode -ne 0) { throw (Get-AIOString 'errors.e629' -FormatArgs @(($pSave.ExitCode))) }
-                Write-Log -LogLevel INFO -Message "HIVES: UsrClass.dat no existia para el perfil Default; se creo un hive vacio (igual que el primer inicio de sesion de Windows)."
-            } catch {
-                Write-Log -LogLevel WARN -Message "HIVES: No se pudo crear UsrClass.dat vacio para Default -> $($_.Exception.Message)"
             }
-        }
 
-        if (Test-Path $classHive) {
-            Write-Host (Get-AIOString 'hives.loading_classes') -NoNewline
-            $p = Start-Process reg.exe -ArgumentList "load HKLM\OfflineUserClasses `"$classHive`"" -Wait -PassThru -NoNewWindow
-            if ($p.ExitCode -eq 0) { 
-                Write-Host "OK" -ForegroundColor Green 
+            if (-not $spec.Required -and -not (Test-Path -LiteralPath $spec.File -PathType Leaf)) {
+                if ($spec.SkipMsgKey) {
+                    Write-Host (Get-AIOString $spec.SkipMsgKey) -ForegroundColor DarkGray
+                }
+                $resumenMount.Omitidas++
+                continue
+            }
+
+            Write-Host (Get-AIOString $spec.LabelKey) -NoNewline
+            $loadResult = Invoke-AIOLoadHive -SubKey $spec.SubKey -FilePath $spec.File
+            if ($loadResult.ExitCode -eq 0) {
+                Write-Host "OK" -ForegroundColor Green
+                [void]$loadedSet.Add($spec.SubKey)
                 $resumenMount.Cargadas++
-            } else { 
-                Write-Host (Get-AIOString 'hives.failed_skipped') -ForegroundColor Red 
-                $resumenMount.Fallidas += "CLASSES"
-                Write-Log -LogLevel WARN -Message "Fallo al cargar UsrClass.dat (ExitCode: $($p.ExitCode))"
+                if ($loadResult.Mode -eq 'Native') { $resumenMount.ViaNativa++ } else { $resumenMount.ViaFallback++ }
+            } elseif ($spec.Required) {
+                throw (Get-AIOString $spec.FailKey)
+            } else {
+                Write-Host (Get-AIOString 'hives.failed_skipped') -ForegroundColor Red
+                $resumenMount.Fallidas += $spec.Id
+                Write-Log -LogLevel WARN -Message "Fallo al cargar $($spec.Id) (Codigo: $($loadResult.ExitCode))"
             }
-        } else {
-            $resumenMount.Omitidas++
         }
+
+        $Script:CachedControlSet = $null
+        $Script:OfflineUserClassesPresent = $null
+        $Script:AIOOfflineMountedHiveRoot = $currentMountNorm
 
         $swMount.Stop()
-        Write-Log -LogLevel INFO -Message ("HIVES: [RESUMEN] Cargadas: $($resumenMount.Cargadas) | Omitidas (no aplica en esta imagen): $($resumenMount.Omitidas)" +
+        Write-Log -LogLevel INFO -Message ("HIVES: [RESUMEN] Solicitadas: [$requestedList] | Cargadas: $($resumenMount.Cargadas) (Nativa: $($resumenMount.ViaNativa), Fallback: $($resumenMount.ViaFallback)) | Ya montadas: $($resumenMount.YaMontadas) | Omitidas: $($resumenMount.Omitidas)" +
             $(if ($resumenMount.Fallidas.Count -gt 0) { " | FALLIDAS: $($resumenMount.Fallidas -join ', ')" } else { "" }) +
-            " | Tiempo total: $([math]::Round($swMount.Elapsed.TotalSeconds, 2))s")
+            " | Tiempo total: $([math]::Round($swMount.Elapsed.TotalSeconds, 3))s")
 
         return $true
     } catch {
@@ -3219,149 +3688,121 @@ function Mount-Hives {
     }
 }
 
-$NativeRegDef = @'
-using System;
-using System.Runtime.InteropServices;
-
-public class NativeRegistry
-{
-    // Constante para HKEY_LOCAL_MACHINE
-    public const uint HKEY_LOCAL_MACHINE = 0x80000002;
-
-    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    public static extern int RegUnLoadKey(uint hKey, string lpSubKey);
-}
-'@
-
-# Cargar la clase solo si no existe en la sesión actual
-if (-not ([System.Management.Automation.PSTypeName]'NativeRegistry').Type) {
-    Add-Type -TypeDefinition $NativeRegDef -PassThru | Out-Null
-}
-
 function Unmount-Hives {
-    Write-Host (Get-AIOString 'hives.unloading') -ForegroundColor Yellow
-    Write-Log -LogLevel INFO -Message "UNMOUNT_HIVES: Iniciando proceso de descarga de colmenas de registro."
     $swUnmount = [System.Diagnostics.Stopwatch]::StartNew()
-    $resumen = [ordered]@{
-        Desmontadas   = 0
-        ViaFallback   = 0
-        NoMontadas    = 0
-        Reintentos    = 0
-        Fallidas      = @()
-    }
-    
-	# --- NUEVO: PARACAÍDAS SDDL ---
+
+    # --- PARACAIDAS SDDL (antes de descargar las colmenas) ---
     if ($Script:SDDL_Backups.Count -gt 0) {
         Restore-AllOfflineSDDL
     }
-	
-    # 1. TRUCO DE VETERANO: El "Doble Tap" al Recolector de Basura.
-    # Asegura que las referencias circulares de WinForms y COM se purguen completamente.
-    Write-Log -LogLevel INFO -Message "UNMOUNT_HIVES: Ejecutando recoleccion de basura (GC) agresiva para liberar handles."
+
+    # Fast-path (<1ms): consultar HKLM sin abrir handles sobre colmenas ni lanzar reg.exe.
+    $mountedHives = @(Get-AIOOfflineMountedHives)
+    if ($mountedHives.Count -eq 0) {
+        $Script:CachedControlSet = $null
+        $Script:OfflineUserClassesPresent = $null
+        $Script:AIOOfflineMountedHiveRoot = $null
+        $swUnmount.Stop()
+        Write-Log -LogLevel INFO -Message "UNMOUNT_HIVES: Sin colmenas montadas (fast-path en $([math]::Round($swUnmount.Elapsed.TotalMilliseconds, 1))ms)."
+        return
+    }
+
+    Write-Host (Get-AIOString 'hives.unloading') -ForegroundColor Yellow
+    Write-Log -LogLevel INFO -Message "UNMOUNT_HIVES: Descargando $($mountedHives.Count) colmena(s): $($mountedHives -join ', ')."
+    $resumen = [ordered]@{
+        Desmontadas   = 0
+        ViaNativa     = 0
+        ViaFallback   = 0
+        NoMontadas    = ($Script:AIOOfflineHiveNames.Count - $mountedHives.Count)
+        Reintentos    = 0
+        Fallidas      = @()
+    }
+
+    # 1. Purga agresiva de handles administrados (WinForms / COM / RegistryKey) antes del primer intento.
     [GC]::Collect()
     [GC]::WaitForPendingFinalizers()
-    [GC]::Collect() 
-    
-    # Pausa de seguridad para permitir que el kernel libere los archivos fisicos
-    # FIX: un Start-Sleep puro bloquea el hilo por completo sin bombear el message
-    # loop de Windows. Si esta funcion se invoca con una ventana WinForms todavia
-    # viva (p.ej. desde/antes de resolver FormClosing), ese silencio de 5 segundos
-    # es lo que dispara el "Not Responding"/ghosting de DWM: la ventana deja de
-    # responder a mensajes y queda desdibujada, y cualquier MessageBox pendiente
-    # se atrasa junto con ella. Se sustituye por una espera equivalente que sigue
-    # llamando a Application::DoEvents() en tramos cortos.
-    Write-Host (Get-AIOString 'hives.waiting_handles') -ForegroundColor DarkGray
-    Write-Log -LogLevel INFO -Message "UNMOUNT_HIVES: Pausa de seguridad de 5 segundos para liberar bloqueos del kernel."
-    $waitUntil = (Get-Date).AddSeconds(5)
-    while ((Get-Date) -lt $waitUntil) {
-        [System.Windows.Forms.Application]::DoEvents()
-        Start-Sleep -Milliseconds 50
-    }
-    
-    # Lista ampliada de Hives a descargar
-    $hives = @(
-        "HKLM\OfflineSystem", 
-        "HKLM\OfflineSoftware", 
-        "HKLM\OfflineComponents",
-		"HKLM\OfflineDefaultUser",
-        "HKLM\OfflineUser", 
-        "HKLM\OfflineUserClasses"
-    )
-    
-    foreach ($hive in $hives) {
-        # 2. EVITAMOS Test-Path: Usamos reg query silenciado para evitar que 
-        # el proveedor de PS mantenga un micro-bloqueo sobre la clave.
-        $isMounted = $false
-        reg query $hive 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) { $isMounted = $true }
+    [GC]::Collect()
+    try { [System.Windows.Forms.Application]::DoEvents() } catch {}
 
-        if ($isMounted) {
-            # Write-Log -LogLevel INFO -Message "UNMOUNT_HIVES: Colmena detectada como montada -> $hive. Procediendo a descargar."
-            $retries = 0; $done = $false
-            while ($retries -lt 5 -and -not $done) {
-                
-                # 1. Intentamos el desmontaje nativo estándar
-                reg unload $hive 2>$null | Out-Null
-                
-                if ($LASTEXITCODE -eq 0) { 
-                    $done = $true 
-                    $resumen.Desmontadas++
-                    # Write-Log -LogLevel INFO -Message "UNMOUNT_HIVES: [EXITO] $hive desmontada correctamente en el intento $($retries + 1)."
-                } else { 
-                    # 2. FALLBACK A LA API NATIVA (P/Invoke)
-                    # La API requiere solo el nombre de la subclave (ej: "OfflineSystem")
-                    $subKeyToUnload = $hive -replace "(?i)^HKLM\\", ""
-                    
-                    # RegUnLoadKey requiere solo restauracion y respaldo.
-                    Enable-Privileges -Privileges @('SeBackupPrivilege', 'SeRestorePrivilege')
-                    
-                    $nativeResult = [NativeRegistry]::RegUnLoadKey([NativeRegistry]::HKEY_LOCAL_MACHINE, $subKeyToUnload)
-                    
-                    if ($nativeResult -eq 0) {
-                        $done = $true
-                        $resumen.ViaFallback++
-                        Write-Log -LogLevel ACTION -Message "UNMOUNT_HIVES: [FALLBACK NATIVO] $hive liberada forzosamente usando advapi32.dll en el intento $($retries + 1)."
-                    } else {
-                        $retries++
-                        $resumen.Reintentos++
-                        Write-Host "." -NoNewline -ForegroundColor Yellow
-                        Write-Log -LogLevel WARN -Message "UNMOUNT_HIVES: Intento $retries fallido (reg.exe y API Nativa devolvió código $nativeResult). Reintentando..."
-                        
-                        # 3. RECOLECCIÓN DINÁMICA
-                        [GC]::Collect()
-                        
-                        # Espera incremental entre reintentos (bombeando mensajes, ver FIX arriba)
-                        $retryUntil = (Get-Date).AddMilliseconds(500 * $retries)
-                        while ((Get-Date) -lt $retryUntil) {
-                            [System.Windows.Forms.Application]::DoEvents()
-                            Start-Sleep -Milliseconds 50
-                        }
-                    }
+    # Habilitar privilegios requeridos por RegUnLoadKeyW una sola vez.
+    try { Enable-Privileges -Privileges @('SeBackupPrivilege', 'SeRestorePrivilege') } catch {}
+
+    # Backoff progresivo SOLO si algun handle sigue retenido por el kernel (0ms en el primer intento).
+    $retryDelaysMs = @(150, 300, 600, 1000, 1500, 2000)
+    $waitMsgShown = $false
+
+    foreach ($subKey in $mountedHives) {
+        $hiveRegPath = "HKLM\$subKey"
+        $done = $false
+        $lastNativeCode = 0
+
+        for ($attempt = 0; $attempt -le $retryDelaysMs.Count -and -not $done; $attempt++) {
+            # 1. Via primaria in-process (advapi32.dll!RegUnLoadKeyW): sin crear procesos reg.exe.
+            $lastNativeCode = [NativeRegistry]::RegUnLoadKey([NativeRegistry]::HKEY_LOCAL_MACHINE, $subKey)
+            if ($lastNativeCode -eq 0) {
+                $done = $true
+                $resumen.Desmontadas++
+                $resumen.ViaNativa++
+                break
+            }
+
+            # 2. Fallback a reg.exe unload por si existiera alguna restriccion del token/API.
+            & reg.exe unload $hiveRegPath 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $done = $true
+                $resumen.Desmontadas++
+                $resumen.ViaFallback++
+                Write-Log -LogLevel ACTION -Message "UNMOUNT_HIVES: [FALLBACK reg.exe] $hiveRegPath liberada en el intento $($attempt + 1)."
+                break
+            }
+
+            # Si quedan reintentos, liberar GC y esperar con bombeo de mensajes WinForms (evita ghosting DWM).
+            if ($attempt -lt $retryDelaysMs.Count) {
+                if (-not $waitMsgShown) {
+                    Write-Host (Get-AIOString 'hives.waiting_handles') -ForegroundColor DarkGray
+                    $waitMsgShown = $true
+                }
+                $resumen.Reintentos++
+                $delayMs = $retryDelaysMs[$attempt]
+                Write-Host "." -NoNewline -ForegroundColor Yellow
+                Write-Log -LogLevel WARN -Message "UNMOUNT_HIVES: $hiveRegPath ocupada en intento $($attempt + 1) (Win32=$lastNativeCode). Reintentando en ${delayMs}ms..."
+
+                [GC]::Collect()
+                [GC]::WaitForPendingFinalizers()
+
+                $retryUntil = (Get-Date).AddMilliseconds($delayMs)
+                while ((Get-Date) -lt $retryUntil) {
+                    try { [System.Windows.Forms.Application]::DoEvents() } catch {}
+                    Start-Sleep -Milliseconds 50
                 }
             }
-            if (-not $done) { 
-                $resumen.Fallidas += $hive
-                Write-Log -LogLevel ERROR -Message "UNMOUNT_HIVES: Fallo CRITICO al desmontar $hive tras 5 intentos. Archivo permanentemente bloqueado."
-                
-                # FRENO DE EMERGENCIA: Si no abortamos aquí, DISM corromperá la imagen (CONFIG_INITIALIZATION_FAILED)
-                $errMsg = Get-AIOString 'core.hive_locked_fatal' $hive
-                
-                Add-Type -AssemblyName System.Windows.Forms
-                [System.Windows.Forms.MessageBox]::Show($errMsg, (Get-AIOString 'hives.corruption_danger_title'), 'OK', 'Error')
-                
-                throw $errMsg
+        }
+
+        if (-not $done) {
+            $resumen.Fallidas += $hiveRegPath
+            Write-Log -LogLevel ERROR -Message "UNMOUNT_HIVES: Fallo CRITICO al desmontar $hiveRegPath tras $($retryDelaysMs.Count + 1) intentos (Win32=$lastNativeCode). Archivo permanentemente bloqueado."
+
+            # FRENO DE EMERGENCIA: Si no abortamos aqui, DISM corrompera la imagen (CONFIG_INITIALIZATION_FAILED)
+            $errMsg = Get-AIOString 'core.hive_locked_fatal' $hiveRegPath
+
+            Add-Type -AssemblyName System.Windows.Forms
+            if ([Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+                try { [void][System.Windows.Forms.MessageBox]::Show($errMsg, (Get-AIOString 'hives.corruption_danger_title'), 'OK', 'Error') } catch {}
             }
-        } else {
-            $resumen.NoMontadas++
-            # Write-Log -LogLevel INFO -Message "UNMOUNT_HIVES: La colmena $hive no estaba montada. Se omite."
+
+            throw $errMsg
         }
     }
+
+    $Script:CachedControlSet = $null
+    $Script:OfflineUserClassesPresent = $null
+    $Script:AIOOfflineMountedHiveRoot = $null
     $swUnmount.Stop()
     Write-Host (Get-AIOString 'hives.process_done') -ForegroundColor Green
-    Write-Log -LogLevel INFO -Message ("UNMOUNT_HIVES: [RESUMEN] Desmontadas: $($resumen.Desmontadas) (Fallback nativo: $($resumen.ViaFallback)) | " +
+    Write-Log -LogLevel INFO -Message ("UNMOUNT_HIVES: [RESUMEN] Desmontadas: $($resumen.Desmontadas) (Nativa: $($resumen.ViaNativa), Fallback: $($resumen.ViaFallback)) | " +
         "Ya libres: $($resumen.NoMontadas) | Reintentos totales: $($resumen.Reintentos)" +
         $(if ($resumen.Fallidas.Count -gt 0) { " | FALLIDAS: $($resumen.Fallidas -join ', ')" } else { "" }) +
-        " | Tiempo total: $([math]::Round($swUnmount.Elapsed.TotalSeconds, 2))s")
+        " | Tiempo total: $([math]::Round($swUnmount.Elapsed.TotalSeconds, 3))s")
 }
 
 function Translate-OfflinePath {
@@ -3505,6 +3946,7 @@ function Enable-Privileges {
             'SeBackupPrivilege', 'SeSecurityPrivilege'
         )
     )
+    if ($Script:GlobalPrivilegesEnabled -and -not $PSBoundParameters.ContainsKey('Privileges')) { return }
     if (-not (Get-Variable -Name AIOEnabledPrivileges -Scope Script -ErrorAction SilentlyContinue)) {
         $Script:AIOEnabledPrivileges = @{}
     }
@@ -3592,6 +4034,8 @@ function Unlock-Single-Key {
 
     $sidAdmin = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null)
     $success = $false
+    $ownerChanged = $false
+    $capturedSddl = $null
 
     # --- PASO 1: RESPALDAR SDDL Y TOMAR POSESIÓN ---
     try {
@@ -3599,16 +4043,15 @@ function Unlock-Single-Key {
         $keyOwner = $rootKey.OpenSubKey($SubKeyPath, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $rights)
         
         if ($keyOwner) {
-            if (-not $Script:SDDL_Backups.ContainsKey($SubKeyPath)) {
-                # CORRECCIÓN BUG 1: Solo solicitamos Access y Owner (Evitamos la SACL)
-                $sections = [System.Security.AccessControl.AccessControlSections]::Access -bor [System.Security.AccessControl.AccessControlSections]::Owner
-                $originalAcl = $keyOwner.GetAccessControl($sections)
-                $Script:SDDL_Backups[$SubKeyPath] = $originalAcl.GetSecurityDescriptorSddlForm($sections)
-            }
+            # CORRECCIÓN BUG 1: Solo solicitamos Access y Owner (Evitamos la SACL)
+            $sections = [System.Security.AccessControl.AccessControlSections]::Access -bor [System.Security.AccessControl.AccessControlSections]::Owner
+            $originalAcl = $keyOwner.GetAccessControl($sections)
+            $capturedSddl = $originalAcl.GetSecurityDescriptorSddlForm($sections)
 
             $acl = $keyOwner.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Owner)
             $acl.SetOwner($sidAdmin)
             $keyOwner.SetAccessControl($acl)
+            $ownerChanged = $true
         }
     } catch { 
         Write-Log -LogLevel WARN -Message "Unlock-Single-Key: Fallo al tomar posesión de $SubKeyPath - $($_.Exception.Message)"
@@ -3634,19 +4077,30 @@ function Unlock-Single-Key {
     
     # --- PASO 3: FALLBACK REGINI ---
     if (-not $success) {
+        $reginiProc = $null
         try {
             $kernelPath = "\Registry\Machine\$SubKeyPath"
             $reginiContent = "$kernelPath [1 17]"
             $tempFile = [System.IO.Path]::GetTempFileName()
             Set-Content -Path $tempFile -Value $reginiContent -Encoding Ascii
             $reginiProc = Start-Process regini.exe -ArgumentList "`"$tempFile`"" -PassThru -WindowStyle Hidden -Wait
+            $reginiExit = $reginiProc.ExitCode
             Remove-Item $tempFile -Force -ErrorAction SilentlyContinue
-            if ($reginiProc.ExitCode -ne 0) {
-                Write-Log -LogLevel WARN -Message "Unlock-Single-Key: regini fallo (ExitCode $($reginiProc.ExitCode)) en $SubKeyPath"
+            if ($reginiExit -eq 0) {
+                $success = $true
+            } else {
+                Write-Log -LogLevel WARN -Message "Unlock-Single-Key: regini fallo (ExitCode $reginiExit) en $SubKeyPath"
             }
         } catch {
             Write-Log -LogLevel WARN -Message "Unlock-Single-Key: Fallo fallback regini en $SubKeyPath - $($_.Exception.Message)"
+        } finally {
+            if ($null -ne $reginiProc) { $reginiProc.Dispose() }
         }
+    }
+
+    # Registrar el respaldo SDDL solo si realmente se modifico la propiedad o permisos de la clave.
+    if (($ownerChanged -or $success) -and $null -ne $capturedSddl -and -not $Script:SDDL_Backups.ContainsKey($SubKeyPath)) {
+        $Script:SDDL_Backups[$SubKeyPath] = $capturedSddl
     }
 }
 
@@ -3768,10 +4222,124 @@ function Restore-AllOfflineSDDL {
     
     $stopwatch.Stop()
     $tiempoRestauracion = [math]::Round($stopwatch.Elapsed.TotalSeconds, 2)
+    $noRestauradasViaSddl = $Script:SDDL_Backups.Count
+    $restauradasViaSddl = $totalPendientes - $noRestauradasViaSddl
     
     $Script:SDDL_Backups.Clear()
     
-    Write-Log -LogLevel INFO -Message "Restaurador SDDL: OK — $totalPendientes claves protegidas. (Tiempo: $tiempoRestauracion segundos)"
+    if ($noRestauradasViaSddl -gt 0) {
+        Write-Log -LogLevel WARN -Message "Restaurador SDDL: $restauradasViaSddl/$totalPendientes claves restauradas via SDDL; $noRestauradasViaSddl requirieron fallback o fallaron. (Tiempo: $tiempoRestauracion segundos)"
+    } else {
+        Write-Log -LogLevel INFO -Message "Restaurador SDDL: OK — $totalPendientes claves protegidas. (Tiempo: $tiempoRestauracion segundos)"
+    }
+}
+
+function Open-AIOOfflineRegistryKey {
+    param(
+        [Parameter(Mandatory = $true)][string]$SubPath,
+        [switch]$CreateIfMissing,
+        [Microsoft.Win32.RegistryKey]$RootHive = [Microsoft.Win32.Registry]::LocalMachine
+    )
+    $cleanSub = $SubPath -replace '^(?:Registry::)?(?:HKEY_LOCAL_MACHINE|HKLM)[:\\]+', ''
+    try {
+        if ($CreateIfMissing) { return $RootHive.CreateSubKey($cleanSub, $true) }
+        return $RootHive.OpenSubKey($cleanSub, $true)
+    } catch [System.UnauthorizedAccessException], [System.Security.SecurityException] {
+        Unlock-OfflineKey -KeyPath "HKLM:\$cleanSub"
+        if ($CreateIfMissing) { return $RootHive.CreateSubKey($cleanSub, $true) }
+        return $RootHive.OpenSubKey($cleanSub, $true)
+    }
+}
+
+function Set-AIOOfflineRegistryValues {
+    param(
+        [Parameter(Mandatory = $true)][string]$SubPath,
+        [Parameter(Mandatory = $true)][hashtable]$Values,
+        [Microsoft.Win32.RegistryValueKind]$DefaultType = [Microsoft.Win32.RegistryValueKind]::DWord,
+        [switch]$DeferRestore
+    )
+    $cleanSub = $SubPath -replace '^(?:Registry::)?(?:HKEY_LOCAL_MACHINE|HKLM)[:\\]+', ''
+    $beforeTracked = if ($DeferRestore) { $null } else { @($Script:SDDL_Backups.Keys) }
+    $keyObj = $null
+    try {
+        $keyObj = Open-AIOOfflineRegistryKey -SubPath $cleanSub -CreateIfMissing
+        if ($null -eq $keyObj) {
+            throw (Get-AIOString 'errors.e027' -FormatArgs @($cleanSub))
+        }
+        foreach ($kv in $Values.GetEnumerator()) {
+            $name = [string]$kv.Key
+            $entry = $kv.Value
+            $val = $entry
+            $kind = $DefaultType
+            if ($entry -is [hashtable] -and $entry.ContainsKey('Value')) {
+                $val = $entry['Value']
+                if ($entry.ContainsKey('Type') -and $null -ne $entry['Type']) {
+                    $kind = if ($entry['Type'] -is [Microsoft.Win32.RegistryValueKind]) {
+                        $entry['Type']
+                    } else {
+                        switch ([string]$entry['Type']) {
+                            'String'       { [Microsoft.Win32.RegistryValueKind]::String }
+                            'ExpandString' { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+                            'Binary'       { [Microsoft.Win32.RegistryValueKind]::Binary }
+                            'DWord'        { [Microsoft.Win32.RegistryValueKind]::DWord }
+                            'MultiString'  { [Microsoft.Win32.RegistryValueKind]::MultiString }
+                            'QWord'        { [Microsoft.Win32.RegistryValueKind]::QWord }
+                            default        { $DefaultType }
+                        }
+                    }
+                }
+            }
+            if ($kind -eq [Microsoft.Win32.RegistryValueKind]::DWord) {
+                if ($val -is [string] -and $val -match '^(?i)0x') {
+                    $uintVal = [Convert]::ToUInt32($val, 16)
+                    $val = [BitConverter]::ToInt32([BitConverter]::GetBytes($uintVal), 0)
+                } elseif ($val -is [int64] -and $val -lt 0) {
+                    $val = [int32]$val
+                } elseif ($val -is [int32]) {
+                    $val = [int32]$val
+                } elseif ($val -is [string] -and $val.Trim() -match '^-\d+$') {
+                    $val = [int32]$val.Trim()
+                } else {
+                    $uintVal = [uint32]$val
+                    $val = [BitConverter]::ToInt32([BitConverter]::GetBytes($uintVal), 0)
+                }
+            } elseif ($kind -eq [Microsoft.Win32.RegistryValueKind]::QWord) {
+                if ($val -is [string] -and $val -match '^(?i)0x') {
+                    $u64Val = [Convert]::ToUInt64($val, 16)
+                    $val = [BitConverter]::ToInt64([BitConverter]::GetBytes($u64Val), 0)
+                } elseif ($val -is [int64] -or $val -is [int32]) {
+                    $val = [int64]$val
+                } elseif ($val -is [string] -and $val.Trim() -match '^-\d+$') {
+                    $val = [int64]$val.Trim()
+                } else {
+                    $u64Val = [uint64]$val
+                    $val = [BitConverter]::ToInt64([BitConverter]::GetBytes($u64Val), 0)
+                }
+            } elseif ($kind -eq [Microsoft.Win32.RegistryValueKind]::String -or $kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+                $val = if ($null -eq $val) { '' } else { [string]$val }
+            } elseif ($kind -eq [Microsoft.Win32.RegistryValueKind]::MultiString) {
+                [string[]]$msArr = @()
+                if ($null -ne $val) { $msArr = [string[]]@($val) }
+                $val = $msArr
+            } elseif ($kind -eq [Microsoft.Win32.RegistryValueKind]::Binary) {
+                [byte[]]$binArr = @()
+                if ($null -ne $val) { $binArr = [byte[]]$val }
+                $val = $binArr
+            }
+            $keyObj.SetValue($name, $val, $kind)
+        }
+    } finally {
+        if ($null -ne $keyObj) { $keyObj.Dispose(); $keyObj = $null }
+        if (-not $DeferRestore) {
+            $toRestore = @($Script:SDDL_Backups.Keys | Where-Object { $_ -notin $beforeTracked })
+            if ($Script:SDDL_Backups.ContainsKey($cleanSub) -and $toRestore -notcontains $cleanSub) {
+                $toRestore += $cleanSub
+            }
+            foreach ($rk in $toRestore) {
+                Restore-KeyOwner -KeyPath "HKLM:\$rk"
+            }
+        }
+    }
 }
 
 function Unlock-Single-File {
@@ -3808,6 +4376,7 @@ function Unlock-Single-File {
     }
 
     # --- PASO 2: TOMAR POSESIÓN Y CONTROL TOTAL ---
+    $p1 = $null; $p2 = $null
     try {
         $p1 = Start-Process "takeown.exe" -ArgumentList "/F `"$FilePath`" /A" -Wait -PassThru -WindowStyle Hidden
         # [Fix 1] Uso de notación SID universal para el grupo de Administradores
@@ -3827,6 +4396,9 @@ function Unlock-Single-File {
         }
     } catch {
         Write-Log -LogLevel ERROR -Message "FileUnlocker: Falla critica intentando tomar control del archivo '$FilePath' - $($_.Exception.Message)"
+    } finally {
+        if ($null -ne $p1) { $p1.Dispose() }
+        if ($null -ne $p2) { $p2.Dispose() }
     }
 }
 
@@ -3871,6 +4443,7 @@ function Restore-FileOwner {
     # =========================================================
     # RESTAURACIÓN DE EMERGENCIA (Fallback a TrustedInstaller)
     # =========================================================
+    $p1 = $null; $p2 = $null; $p3 = $null
     try {
         # [Fix 5] Captura y validación de Exit Codes de los subprocesos
         $p1 = Start-Process "icacls.exe" -ArgumentList "`"$FilePath`" /setowner `"NT SERVICE\TrustedInstaller`" /Q" -Wait -PassThru -WindowStyle Hidden
@@ -3886,6 +4459,10 @@ function Restore-FileOwner {
         Write-Log -LogLevel ACTION -Message "FileRestorer: Propiedad de emergencia devuelta a TrustedInstaller."
     } catch {
         Write-Log -LogLevel ERROR -Message "FileRestorer: Error en Fallback de icacls - $($_.Exception.Message)"
+    } finally {
+        if ($null -ne $p1) { $p1.Dispose() }
+        if ($null -ne $p2) { $p2.Dispose() }
+        if ($null -ne $p3) { $p3.Dispose() }
     }
 }
 
@@ -3963,7 +4540,7 @@ function Check-And-Repair-Mounts {
             return
         }
         if ($remountCode -ne 0) {
-            Write-Warning (Get-AIOString 'mounts_repair.remount_failed_code' $remountCode)
+            Write-AIOWrappedWarning (Get-AIOString 'mounts_repair.remount_failed_code' $remountCode)
             Write-Log -LogLevel ERROR -Message "MountRepair: Remount-Image fallo en '$Script:MOUNT_DIR': $remountCode"
             return
         }
@@ -3997,6 +4574,7 @@ function Check-And-Repair-Mounts {
         $Script:WIM_FILE_PATH = $updated.ImageFile
         $Script:MOUNTED_INDEX = $updated.ImageIndex
         $Script:CachedControlSet = $null
+        $Script:OfflineUserClassesPresent = $null
         $Script:AIODashboardCache = $null
         $Script:ForceMenuRefresh = $false
         Write-Host (Get-AIOString 'mounts_repair.recovered_ok') -ForegroundColor Green
@@ -4080,7 +4658,11 @@ function Main-Menu {
     $Host.UI.RawUI.WindowTitle = "AdminImagenOffline v$($script:Version) by SOFTMAXTER"
 
     # --- Constantes de presentacion (calculadas una sola vez, fuera del bucle) ---
-    $width        = 80
+    $width = 78
+    try {
+        $winW = [Console]::WindowWidth
+        if ($winW -gt 20) { $width = [Math]::Min(80, [Math]::Max(20, $winW - 2)) }
+    } catch {}
     $separator    = "=" * $width
     $separatorMid = "-" * $width
     $verStr       = "v$($script:Version)"
@@ -4097,9 +4679,9 @@ function Main-Menu {
         # [FIX] Todos los separadores usan ahora $separator / $separatorMid (antes dos de ellos eran literales hardcodeados)
         Clear-Host
         Write-Host $separator -ForegroundColor Cyan
-        Write-Host (" " * [math]::Floor(($width - $title.Length)  / 2) + $title)  -ForegroundColor Cyan
-        Write-Host (" " * [math]::Floor(($width - $verStr.Length) / 2) + $verStr) -ForegroundColor Gray
-        Write-Host (" " * [math]::Floor(($width - $auth.Length)   / 2) + $auth)   -ForegroundColor White
+        Write-Host (" " * [math]::Max(0, [math]::Floor(($width - $title.Length)  / 2)) + $title)  -ForegroundColor Cyan
+        Write-Host (" " * [math]::Max(0, [math]::Floor(($width - $verStr.Length) / 2)) + $verStr) -ForegroundColor Gray
+        Write-Host (" " * [math]::Max(0, [math]::Floor(($width - $auth.Length)   / 2)) + $auth)   -ForegroundColor White
         Write-Host $separator -ForegroundColor Cyan
         
         # Panel de Estado
@@ -4127,8 +4709,8 @@ function Main-Menu {
         Write-Host ""
 
         if ($Script:AIOHostWinREAttentionRequired) {
-            Write-Host (Get-AIOString 'startup.winre_notice_line1') -ForegroundColor Yellow
-            Write-Host (Get-AIOString 'startup.winre_notice_line2') -ForegroundColor Gray
+            Write-AIOWrappedHost (Get-AIOString 'startup.winre_notice_line1') -ForegroundColor Yellow
+            Write-AIOWrappedHost (Get-AIOString 'startup.winre_notice_line2') -ForegroundColor Gray
             Write-Host ''
         }
 
@@ -4170,9 +4752,9 @@ function Main-Menu {
             "10" { Invoke-IfMounted "Cambio-Edicion-Menu" { Cambio-Edicion-Menu } }
             "C"  { Write-Log -LogLevel INFO -Message "MenuMain: Accediendo a 'Show-ConfigMenu'"; Show-ConfigMenu }
             "L" {
-                if ($null -ne $script:logFile -and (Test-Path $script:logFile)) {
+                if ($null -ne $script:logFile -and (Test-Path -LiteralPath $script:logFile)) {
                     Write-Log -LogLevel INFO -Message "MenuMain: El usuario abrio el archivo de Log principal."
-                    Start-Process notepad.exe -ArgumentList $script:logFile
+                    Start-Process notepad.exe -ArgumentList "`"$($script:logFile)`""
                 } else {
                     Write-Log -LogLevel ERROR -Message "MenuMain: Intento de abrir el log fallido. El archivo no existe aun."
                     [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'menu.main.log_missing'), (Get-AIOString 'common.error_title'), 'OK', 'Error')
@@ -4196,13 +4778,13 @@ function Main-Menu {
                         if ($Script:IMAGE_MOUNTED -eq 0) { exit }
                         else {
                             Write-Log -LogLevel WARN -Message "MenuExit: Abortando salida. El desmontaje fracasó."
-                            Write-Warning (Get-AIOString 'menu.main.exit_dism_failed')
+                            Write-AIOWrappedWarning (Get-AIOString 'menu.main.exit_dism_failed')
                             Start-Sleep -Seconds 3
                         }
                     }
                     elseif (Test-AIONoResponse $confirmExit) {
                         Write-Log -LogLevel ERROR -Message "MenuExit: ALERTA - El usuario forzo la salida dejando una imagen montada (Huerfana)."
-                        Write-Warning (Get-AIOString 'menu.main.exit_orphan_warn')
+                        Write-AIOWrappedWarning (Get-AIOString 'menu.main.exit_orphan_warn')
                         Start-Sleep -Seconds 2
                         exit
                     }
@@ -4539,7 +5121,7 @@ function Dismount-AIOHostWinREBeforeMenu {
     } catch {
         $Script:AIOHostWinRECheckFailed = $true
         $Script:AIOHostWinREAttentionRequired = $true
-        Write-Warning (Get-AIOString 'host_winre.verify_failed_warn' $_.Exception.Message)
+        Write-AIOWrappedWarning (Get-AIOString 'host_winre.verify_failed_warn' $_.Exception.Message)
         Write-Log -LogLevel WARN -Message "HostWinRECheck: Comprobacion incompleta; montajes intactos. $($_.Exception.Message)"
         return
     }
@@ -4552,16 +5134,16 @@ function Dismount-AIOHostWinREBeforeMenu {
             $Script:AIOHostWinREProtectedMounts += $match.MountPath
             if (-not $match.Confirmed) {
                 $Script:AIOHostWinREAttentionRequired = $true
-                Write-Warning (Get-AIOString 'host_winre.unconfirmed_host_warn' $mount.ImageFile $mount.MountDir)
+                Write-AIOWrappedWarning (Get-AIOString 'host_winre.unconfirmed_host_warn' $mount.ImageFile $mount.MountDir)
                 Write-Log -LogLevel WARN -Message "HostWinRECheck: Origen no confirmado; se conserva '$($mount.MountDir)' ($($mount.ImageFile))."
                 continue
             }
-            Write-Host (Get-AIOString 'host_winre.confirmed_hdr') -ForegroundColor Yellow
-            Write-Host (Get-AIOString 'host_winre.lbl_file' $mount.ImageFile) -ForegroundColor Gray
-            Write-Host (Get-AIOString 'host_winre.lbl_mount' $mount.MountDir $mount.ImageIndex $mount.Status) -ForegroundColor Gray
+            Write-AIOWrappedHost (Get-AIOString 'host_winre.confirmed_hdr') -ForegroundColor Yellow
+            Write-AIOWrappedHost (Get-AIOString 'host_winre.lbl_file' $mount.ImageFile) -ForegroundColor Gray
+            Write-AIOWrappedHost (Get-AIOString 'host_winre.lbl_mount' $mount.MountDir $mount.ImageIndex $mount.Status) -ForegroundColor Gray
             if ($mount.Status -ne 'OK' -or $mount.ReadWrite -notin @('Yes','No') -or $mount.ImageIndex -lt 1) {
                 $Script:AIOHostWinREAttentionRequired = $true
-                Write-Warning (Get-AIOString 'host_winre.manual_review_warn')
+                Write-AIOWrappedWarning (Get-AIOString 'host_winre.manual_review_warn')
                 Write-Log -LogLevel WARN -Message "HostWinRECheck: Se conserva '$($mount.MountDir)'; estado/permisos/indice no aptos para desmontaje."
                 continue
             }
@@ -4617,7 +5199,7 @@ function Dismount-AIOHostWinREBeforeMenu {
             # imagenes cuyo estado/origen no se pudo comprobar en esta sesion.
             $Script:AIOHostWinRECheckFailed = $true
             $Script:AIOHostWinREAttentionRequired = $true
-            Write-Warning (Get-AIOString 'host_winre.unmount_unconfirmed' $mount.MountDir $_.Exception.Message)
+            Write-AIOWrappedWarning (Get-AIOString 'host_winre.unmount_unconfirmed' $mount.MountDir $_.Exception.Message)
             Write-Log -LogLevel ERROR -Message "HostWinRECheck: Se suspende la recuperacion automatica. $($_.Exception.Message)"
             return
         }
@@ -4626,8 +5208,14 @@ function Dismount-AIOHostWinREBeforeMenu {
 
 
 # =================================================================
-#  Verificacion de Montaje Existente
+#  Preparacion de Directorios y Verificacion de Montaje Existente
 # =================================================================
+# 1. Verificar/crear directorios de trabajo antes de inspeccionar montajes previos
+Ensure-WorkingDirectories
+
+# 2. Asegurar Scratch_DIR sin borrar montajes pendientes
+Initialize-ScratchSpace
+
 $Script:IMAGE_MOUNTED = 0; $Script:WIM_FILE_PATH = $null; $Script:MOUNTED_INDEX = $null
 
 Write-Host (Get-AIOString 'core.checking_mounted') -ForegroundColor Gray
@@ -4672,12 +5260,6 @@ if ($Script:IMAGE_MOUNTED -eq 0) {
     [GC]::Collect()
 }
 
-# 1. Cargar configuracion y definir rutas
-Ensure-WorkingDirectories 
-
-# 2. Limpieza preventiva
-Initialize-ScratchSpace
-
 # 3. Verificar estado de montajes anteriores
 Check-And-Repair-Mounts
 
@@ -4687,15 +5269,18 @@ Check-And-Repair-Mounts
 # EVENTO DE SALIDA CONTROLADA POR POWERSHELL.
 # No se dispara al cerrar la ventana con "X". La limpieza normal esta en finally.
 $OnExitScript = {
-    # Solo intentamos desmontar si detectamos que se quedaron montados
-    if (Test-Path "Registry::HKLM\OfflineSystem") {
-        Write-Host (Get-AIOString 'startup.exit_event_hives') -ForegroundColor Red
-        # Invocamos la logica de desmontaje directamente (sin llamar a la funcion para evitar conflictos de scope)
-        $hives = @("HKLM\OfflineSystem", "HKLM\OfflineSoftware", "HKLM\OfflineComponents", "HKLM\OfflineDefaultUser", "HKLM\OfflineUser", "HKLM\OfflineUserClasses")
-        foreach ($h in $hives) { 
-            if (Test-Path "Registry::$h") { reg unload $h 2>$null }
+    # Consultar nombres bajo HKLM sin abrir handles sobre cada colmena antes de reg unload.
+    $offlineNames = @('OfflineSystem', 'OfflineSoftware', 'OfflineComponents', 'OfflineDefaultUser', 'OfflineUser', 'OfflineUserClasses')
+    try {
+        $loaded = [Microsoft.Win32.Registry]::LocalMachine.GetSubKeyNames()
+        $pending = @($offlineNames | Where-Object { $loaded -icontains $_ })
+        if ($pending.Count -gt 0) {
+            Write-Host (Get-AIOString 'startup.exit_event_hives') -ForegroundColor Red
+            foreach ($name in $pending) {
+                reg unload "HKLM\$name" 2>$null | Out-Null
+            }
         }
-    }
+    } catch {}
 }
 Register-EngineEvent -SourceIdentifier PowerShell.Exiting -SupportEvent -Action $OnExitScript | Out-Null
 
@@ -4757,8 +5342,8 @@ $stack
     Write-Log -LogLevel ERROR -Message $logPayload
 
     # 4. Opción de recuperación
-    Write-Host (Get-AIOString 'crash.forensic_saved') -ForegroundColor Gray
-    Write-Warning (Get-AIOString 'crash.auto_cleanup_warn')
+    Write-AIOWrappedHost (Get-AIOString 'crash.forensic_saved') -ForegroundColor Gray
+    Write-AIOWrappedWarning (Get-AIOString 'crash.auto_cleanup_warn')
     Pause
 }
 

@@ -437,7 +437,7 @@ function Set-AIOBootSetupMode {
     Assert-AIOBootSetupConfiguration -MountPath $MountPath -Expected $expected
     $launchDescription = if ($Mode -eq 'Legacy') { 'Lanzador: %SYSTEMDRIVE%\setup.exe, /legacy.' } else { 'Inicio original recuperado.' }
     Write-Log -LogLevel INFO -Message "BootWimManager: Configuracion Setup verificada en el montaje. Modo: $Mode. $launchDescription"
-    Write-Host (Get-AIOString 'bootsetup.ok_prepared') -ForegroundColor Green
+    Write-AIOWrappedHost (Get-AIOString 'bootsetup.ok_prepared') -ForegroundColor Green
     return $expected
 }
 
@@ -460,7 +460,9 @@ function Get-AIOBootBackgroundBackup {
     $owner = if ($Media) { 'AdminImagenOffline.SetupMediaBackground' } else { 'AdminImagenOffline.SetupBackground' }
     $seen = @{}
     if ($backup.Schema -ne 3) {
-        throw (Get-AIOString 'errors.e557')
+        $ex = [System.InvalidOperationException]::new((Get-AIOString 'errors.e557'))
+        $ex.Data['AIOIncompatibleBackup'] = $true
+        throw $ex
     }
     if ($backup.Owner -cne $owner -or
         @($backup.Files).Count -eq 0 -or @($backup.Files).Count -gt $allowed.Count) {
@@ -518,7 +520,19 @@ function Get-AIOBootBackgroundStatus {
         }
         return [pscustomobject]@{ Label = (Get-AIOString 'bootsetup.badge_customized'); Color = 'Green' }
     } catch {
-        if ($_.Exception.Message -like 'Respaldo de fondo incompatible:*') {
+        $isIncompatible = ($null -ne $_.Exception.Data -and [bool]$_.Exception.Data['AIOIncompatibleBackup'])
+        if (-not $isIncompatible) {
+            $incompatTemplate = [string](Get-AIOString 'errors.e557')
+            $incompatPrefix = ($incompatTemplate -split ':', 2)[0]
+            $msg = [string]$_.Exception.Message
+            if ($msg -ceq $incompatTemplate -or
+                (-not [string]::IsNullOrWhiteSpace($incompatPrefix) -and $msg -like "$incompatPrefix`:*") -or
+                $msg -like 'Respaldo de fondo incompatible:*' -or
+                $msg -like 'Incompatible background backup:*') {
+                $isIncompatible = $true
+            }
+        }
+        if ($isIncompatible) {
             return [pscustomobject]@{ Label = (Get-AIOString 'bootsetup.badge_incompat_backup'); Color = 'Yellow' }
         }
         return [pscustomobject]@{ Label = (Get-AIOString 'bootsetup.badge_unverifiable'); Color = 'Red' }
@@ -712,7 +726,7 @@ function ConvertTo-AIOBootWizardBackgroundState {
         }
         if (@($probes | Where-Object { $_.Result.MissingError -eq 0 }).Count -eq 0) {
             Write-Log -LogLevel WARN -Message "BootBackground: $origin no contiene BITMAP/517 ni IMAGE/517 reconocidos. DLL conservada sin escribir; personalizacion parcial del asistente."
-            Write-Warning (Get-AIOString 'bootsetup.warn_keep_origin' $origin)
+            Write-AIOWrappedWarning (Get-AIOString 'bootsetup.warn_keep_origin' $origin)
             return [pscustomobject]@{ RelativePath = $Entry.RelativePath; State = $Entry.State; SkipReason = 'MissingBackground517' }
         }
         $plans = @()
@@ -776,7 +790,18 @@ function ConvertTo-AIOBootWizardBackgroundState {
     } catch {
         $origin = if ($Entry.PSObject.Properties['SourcePath']) { $Entry.SourcePath } else { $Entry.RelativePath }
         throw (Get-AIOString 'errors.e506' -FormatArgs @($origin, ($_.Exception.GetBaseException().Message)))
-    } finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction Stop }
+    } finally {
+        if ($temp -and (Test-Path -LiteralPath $temp)) {
+            try {
+                Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+                if (Test-Path -LiteralPath $temp) {
+                    Write-Log -LogLevel WARN -Message "BootBackground: No se pudo eliminar completamente la carpeta temporal '$temp'."
+                }
+            } catch {
+                Write-Log -LogLevel WARN -Message "BootBackground: Error al limpiar carpeta temporal '$temp': $($_.Exception.Message)"
+            }
+        }
+    }
 }
 
 # Las conversiones sin omision no necesitan indicar un motivo.
@@ -1014,9 +1039,9 @@ function Set-AIOBootBackground {
     $prepared = @($desired | Where-Object { -not (Get-AIOBootBackgroundSkipReason $_) })
     Write-Log -LogLevel INFO -Message "BootWimManager: Recursos de fondo $Mode verificados; preparados=$($prepared.Count), DLL sin modificar=$($skipped.Count). Preparados: $($prepared.RelativePath -join ', '). Validacion visual pendiente de arranque."
     if ($skipped.Count -gt 0) {
-        Write-Warning (Get-AIOString 'bootsetup.warn_partial_bg')
+        Write-AIOWrappedWarning (Get-AIOString 'bootsetup.warn_partial_bg')
     }
-    Write-Host (Get-AIOString 'bootsetup.ok_compat_prepared') -ForegroundColor Green
+    Write-AIOWrappedHost (Get-AIOString 'bootsetup.ok_compat_prepared') -ForegroundColor Green
     return $expected
 }
 
@@ -1054,6 +1079,7 @@ function Get-AIOBootMediaFileState {
 
 function Set-AIOBootMediaFileState {
     param([Parameter(Mandatory=$true)][string]$Path, [Parameter(Mandatory=$true)]$State, [switch]$CreateNew)
+    $mask = Get-AIOBootEditableAttributeMask
     $before = Get-AIOBootMediaFileState $Path
     $bytes = if ($State.Exists) { [Convert]::FromBase64String($State.Base64) } else { $null }
     $created = $false
@@ -1069,7 +1095,9 @@ function Set-AIOBootMediaFileState {
             try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
         } else {
             if ($before.Exists) {
-                [IO.File]::SetAttributes($Path, ([IO.FileAttributes]$before.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)))
+                $writableAttrs = ([int]$before.Attributes -band $mask) -band (-bnot [int][IO.FileAttributes]::ReadOnly)
+                if ($writableAttrs -eq 0) { $writableAttrs = [int][IO.FileAttributes]::Normal }
+                [IO.File]::SetAttributes($Path, [IO.FileAttributes]$writableAttrs)
             }
             if ($State.Exists) { [IO.File]::WriteAllBytes($Path, [byte[]]$bytes) }
             elseif ($before.Exists) { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop }
@@ -1077,12 +1105,16 @@ function Set-AIOBootMediaFileState {
     } finally {
         if ((-not $CreateNew -or $created) -and (Test-Path -LiteralPath $Path -PathType Leaf)) {
             $metadata = if ($State.Exists) { $State } else { $before }
-            if ($metadata.Exists) { [IO.File]::SetAttributes($Path, [IO.FileAttributes]$metadata.Attributes) }
+            if ($metadata.Exists) {
+                $targetAttrs = [int]$metadata.Attributes -band $mask
+                if ($targetAttrs -eq 0) { $targetAttrs = [int][IO.FileAttributes]::Normal }
+                [IO.File]::SetAttributes($Path, [IO.FileAttributes]$targetAttrs)
+            }
         }
     }
     $after = Get-AIOBootMediaFileState $Path
     if ($after.Exists -ne $State.Exists -or ($State.Exists -and
-        ($after.Hash -ne $State.Hash -or $after.Attributes -ne $State.Attributes))) {
+        ($after.Hash -ne $State.Hash -or (($after.Attributes -band $mask) -ne ($State.Attributes -band $mask))))) {
         throw (Get-AIOString 'errors.e528' -FormatArgs @($Path))
     }
 }
@@ -1149,13 +1181,14 @@ function New-AIOBootMediaBackgroundPlan {
 
 function Assert-AIOBootMediaBackgroundPlan {
     param([Parameter(Mandatory=$true)]$Plan)
+    $mask = Get-AIOBootEditableAttributeMask
     $inventory = @(Get-AIOBootBackgroundPaths -Media | Where-Object { Test-Path -LiteralPath (Join-Path $Plan.SourcesPath $_) -PathType Leaf })
     if (Compare-Object $inventory $Plan.Inventory) { throw (Get-AIOString 'errors.e020') }
     $entries = @($Plan.Before) + @([pscustomobject]@{ RelativePath = $Plan.BackupName; State = $Plan.BackupBefore })
     foreach ($entry in $entries) {
         $current = Get-AIOBootMediaFileState (Join-Path $Plan.SourcesPath $entry.RelativePath)
         if ($current.Exists -ne $entry.State.Exists -or ($current.Exists -and
-            ($current.Hash -ne $entry.State.Hash -or $current.Attributes -ne $entry.State.Attributes))) {
+            ($current.Hash -ne $entry.State.Hash -or (($current.Attributes -band $mask) -ne ($entry.State.Attributes -band $mask))))) {
             throw (Get-AIOString 'errors.e101' -FormatArgs @(($entry.RelativePath)))
         }
     }
@@ -1385,9 +1418,21 @@ function Invoke-AIOBootWin10Plan {
             $path = Join-Path $Plan.SourcesPath $manifestName
             $bytes = [Convert]::FromBase64String($Plan.Desired[$manifestName].Base64)
             $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-            $Plan.ManifestCreated = $true
-            try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
-            Set-AIOBootEditableAttributes -Path $path -Attributes $Plan.Desired[$manifestName].Attributes
+            try {
+                try {
+                    $stream.Write($bytes, 0, $bytes.Length)
+                    $stream.Flush($true)
+                } finally {
+                    $stream.Dispose()
+                }
+                Set-AIOBootEditableAttributes -Path $path -Attributes $Plan.Desired[$manifestName].Attributes
+                $Plan.ManifestCreated = $true
+            } catch {
+                if (-not $Plan.ManifestCreated -and (Test-Path -LiteralPath $path -PathType Leaf)) {
+                    try { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue } catch { }
+                }
+                throw
+            }
         }
         $from = if ($Plan.Before[$Plan.Names[0]].Exists) { $Plan.Names[0] } else { $Plan.Names[1] }
         $to = if ($Plan.Mode -eq 'Classic') { $Plan.Names[1] } else { $Plan.Names[0] }
@@ -1526,7 +1571,16 @@ function Invoke-AIOBootBypassHive {
             $null = & $reg unload "HKLM\$keyName" 2>&1
             $loaded = $LASTEXITCODE -ne 0
         }
-        if (-not $loaded) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction Stop }
+        if (-not $loaded) {
+            try {
+                Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+                if (Test-Path -LiteralPath $temp) {
+                    Write-Log -LogLevel WARN -Message "LabConfig: No se pudo eliminar completamente la carpeta temporal '$temp'."
+                }
+            } catch {
+                Write-Log -LogLevel WARN -Message "LabConfig: Error al limpiar carpeta temporal '$temp': $($_.Exception.Message)"
+            }
+        }
         else { Write-Log -LogLevel ERROR -Message "LabConfig: hive temporal retenido HKLM\$keyName ($path). La imagen no se reemplaza." }
     }
 }

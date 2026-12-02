@@ -40,6 +40,9 @@
 function Show-Unattend-GUI {
     param()
 
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+
     # ------------------------------------------------------------------
     # 1. Validacion de imagen montada
     # ------------------------------------------------------------------
@@ -49,9 +52,6 @@ function Show-Unattend-GUI {
         return
     }
 
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -AssemblyName System.Drawing
-
     # ------------------------------------------------------------------
     # 2. Deteccion de arquitectura de la imagen montada
     # ------------------------------------------------------------------
@@ -60,11 +60,11 @@ function Show-Unattend-GUI {
         $sysDir = Join-Path $Script:MOUNT_DIR "Windows"
         
         # Detección infalible por estructura de carpetas nativa
-        if (Test-Path (Join-Path $sysDir "SysArm32")) {
+        if (Test-Path -LiteralPath (Join-Path $sysDir "SysArm32")) {
             $detectedArch = "arm64"
-        } elseif (Test-Path (Join-Path $sysDir "SysWOW64")) {
+        } elseif (Test-Path -LiteralPath (Join-Path $sysDir "SysWOW64")) {
             $detectedArch = "amd64"
-        } elseif (Test-Path (Join-Path $sysDir "System32")) {
+        } elseif (Test-Path -LiteralPath (Join-Path $sysDir "System32")) {
             $detectedArch = "x86"
         }
         Write-Log -LogLevel INFO -Message "Unattend-GUI: Arquitectura detectada para XML -> $detectedArch"
@@ -75,6 +75,7 @@ function Show-Unattend-GUI {
     # ------------------------------------------------------------------
     # 3. Construccion del formulario
     # ------------------------------------------------------------------
+    $script:UnattendCompletedClose = $false
     $form                 = New-Object System.Windows.Forms.Form
     $form.Text            = Get-AIOString 'unattend.form_title' $detectedArch
     $form.Size            = New-Object System.Drawing.Size(980, 650)
@@ -167,7 +168,7 @@ function Show-Unattend-GUI {
     $chkPassExpire.AutoSize = $true
     $chkPassExpire.Checked  = $true
     $chkPassExpire.ForeColor = [System.Drawing.Color]::Cyan
-    $chkPassExpire.Enabled  = $true
+    $chkPassExpire.Enabled  = -not $chkInteractiveUser.Checked
     $grpUser.Controls.Add($chkPassExpire)
 
     $chkInteractiveUser.Add_CheckedChanged({
@@ -397,8 +398,8 @@ function Show-Unattend-GUI {
     # Boton Generar
     $btnGen           = New-Object System.Windows.Forms.Button
     $btnGen.Text      = Get-AIOString 'unattend.btn_generate'
-    $btnGen.Location  = "320, 515" 
-    $btnGen.Size      = "300, 20"
+    $btnGen.Location  = "320, 505"
+    $btnGen.Size      = "300, 45"
     $btnGen.BackColor = [System.Drawing.Color]::SeaGreen
     $btnGen.ForeColor = [System.Drawing.Color]::White
     $btnGen.FlatStyle = "Flat"
@@ -482,7 +483,7 @@ function Show-Unattend-GUI {
         param($Content, $Desc)
 
         $pantherDir = Join-Path $Script:MOUNT_DIR "Windows\Panther"
-        if (-not (Test-Path $pantherDir)) {
+        if (-not (Test-Path -LiteralPath $pantherDir)) {
             New-Item -Path $pantherDir -ItemType Directory -Force | Out-Null
         }
         $destFile = Join-Path $pantherDir "unattend.xml"
@@ -496,18 +497,23 @@ function Show-Unattend-GUI {
             $res = [System.Windows.Forms.MessageBox]::Show($msg, (Get-AIOString 'unattend.inject_ok_title'), 'YesNo', 'Information')
 
             if ($res -eq 'Yes') {
-                $sfd          = New-Object System.Windows.Forms.SaveFileDialog
-                $sfd.Filter   = Get-AIOString 'unattend.xml_filter'
-                $sfd.FileName = "autounattend.xml"
-                $sfd.Title    = Get-AIOString 'unattend.sfd_title'
+                $sfd = New-Object System.Windows.Forms.SaveFileDialog
+                try {
+                    $sfd.Filter   = Get-AIOString 'unattend.xml_filter'
+                    $sfd.FileName = "autounattend.xml"
+                    $sfd.Title    = Get-AIOString 'unattend.sfd_title'
 
-                if ($sfd.ShowDialog() -eq 'OK') {
-                    [System.IO.File]::WriteAllText($sfd.FileName, $Content, $utf8NoBom)
-                    [System.Windows.Forms.MessageBox]::Show(
-                        (Get-AIOString 'unattend.copy_saved' $sfd.FileName),
-                        (Get-AIOString 'features.success_title'), 'OK', 'Information')
+                    if ($sfd.ShowDialog() -eq 'OK') {
+                        [System.IO.File]::WriteAllText($sfd.FileName, $Content, $utf8NoBom)
+                        [System.Windows.Forms.MessageBox]::Show(
+                            (Get-AIOString 'unattend.copy_saved' $sfd.FileName),
+                            (Get-AIOString 'features.success_title'), 'OK', 'Information')
+                    }
+                } finally {
+                    $sfd.Dispose()
                 }
             }
+            $script:UnattendCompletedClose = $true
             $form.Close()
         } catch {
             [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'metadata.msg_error' $_), (Get-AIOString 'common.error_title'), 'OK', 'Error')
@@ -519,14 +525,16 @@ function Show-Unattend-GUI {
     # ==================================================================
     $btnGen.Add_Click({
 
-        # --- FIX DE SEGURIDAD: Escapar caracteres especiales para XML ---
-        $safeUser   = [System.Security.SecurityElement]::Escape($txtUser.Text.Trim())
+        # --- FIX DE SEGURIDAD: Escapar caracteres especiales para XML y PowerShell ---
+        $rawUser    = $txtUser.Text.Trim()
+        $safeUser   = [System.Security.SecurityElement]::Escape($rawUser)
+        $safePsUser = [System.Security.SecurityElement]::Escape(($rawUser -replace "'", "''"))
         $safePass   = [System.Security.SecurityElement]::Escape($txtPass.Text)
         $safePCName = [System.Security.SecurityElement]::Escape($txtPCName.Text.Trim())
 
         $isInteractive = $chkInteractiveUser.Checked -or [string]::IsNullOrWhiteSpace($safeUser)
 
-        # Nombre de equip
+        # Nombre de equipo (se inyecta en specialize\Microsoft-Windows-Shell-Setup)
         if ([string]::IsNullOrWhiteSpace($safePCName)) { $safePCName = "*" }
         $computerNameBlock = "<ComputerName>$safePCName</ComputerName>"
 		
@@ -551,7 +559,7 @@ function Show-Unattend-GUI {
                 $($wpeRunSync -join "`n                ")
             </RunSynchronous>
             <UserData>
-                <ProductKey><Key>00000-00000-00000-00000-00000</Key><WillShowUI>OnError</WillShowUI></ProductKey>
+                <ProductKey><Key></Key><WillShowUI>OnError</WillShowUI></ProductKey>
                 <AcceptEula>true</AcceptEula>
             </UserData>
         </component>
@@ -587,11 +595,10 @@ $wpeSetupBlock
 "@
         }
 
-        # ── Fase specialize: BypassNRO ────────────────────────────────
-        $specializeBlock = ""
+        # ── Fase specialize: ComputerName (Shell-Setup) y BypassNRO ───
+        $specializeDeployBlock = ""
         if ($chkNRO.Checked) {
-            $specializeBlock = @"
-    <settings pass="specialize">
+            $specializeDeployBlock = @"
         <component name="Microsoft-Windows-Deployment" processorArchitecture="$detectedArch" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
             <RunSynchronous>
                 <RunSynchronousCommand wcm:action="add">
@@ -600,9 +607,16 @@ $wpeSetupBlock
                 </RunSynchronousCommand>
             </RunSynchronous>
         </component>
-    </settings>
 "@
         }
+        $specializeBlock = @"
+    <settings pass="specialize">
+        <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="$detectedArch" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+            $computerNameBlock
+        </component>
+$specializeDeployBlock
+    </settings>
+"@
 
         # ── Fase oobeSystem: FirstLogonCommands ───────────────────────
         $cmds     = New-Object System.Collections.Generic.List[string]
@@ -631,7 +645,7 @@ $wpeSetupBlock
             $order++
             $cmds.Add("<SynchronousCommand wcm:action=""add""><Order>$order</Order><CommandLine>reg.exe add ""HKLM\SOFTWARE\Policies\Microsoft\FVE"" /v EnableBDEWithNoTPM /t REG_DWORD /d 0 /f</CommandLine></SynchronousCommand>")
             $order++
-            $cmds.Add("<SynchronousCommand wcm:action=""add""><Order>$order</Order><CommandLine>reg.exe add ""HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\DeviceAccess\Default"" /v Value /t REG_SZ /d Deny /f</CommandLine></SynchronousCommand>")
+            $cmds.Add("<SynchronousCommand wcm:action=""add""><Order>$order</Order><CommandLine>reg.exe add ""HKLM\SYSTEM\CurrentControlSet\Control\BitLocker"" /v PreventDeviceEncryption /t REG_DWORD /d 1 /f</CommandLine></SynchronousCommand>")
             $order++
         }
 
@@ -716,7 +730,7 @@ $wpeSetupBlock
         if (-not $isInteractive -and $chkPassExpire.Checked) {
             $cmds.Add("<SynchronousCommand wcm:action=""add""><Order>$order</Order><CommandLine>net accounts /maxpwage:unlimited</CommandLine></SynchronousCommand>")
             $order++
-            $cmds.Add("<SynchronousCommand wcm:action=""add""><Order>$order</Order><CommandLine>$psPrefix `"Set-LocalUser -Name '$safeUser' -PasswordNeverExpires `$true`"</CommandLine></SynchronousCommand>")
+            $cmds.Add("<SynchronousCommand wcm:action=""add""><Order>$order</Order><CommandLine>$psPrefix `"Set-LocalUser -Name '$safePsUser' -PasswordNeverExpires `$true`"</CommandLine></SynchronousCommand>")
             $order++
         }
 
@@ -728,6 +742,7 @@ $wpeSetupBlock
         # Cuentas de usuario
         $userAccountsBlock = ""
         $hideWifiXmlVal    = if ($chkHideWifi.Checked) { "true" } else { "false" }
+        $hideNetXmlVal     = if ($chkNet.Checked) { "true" } else { "false" }
 
         if ($isInteractive) {
             $hideLocal = "false"
@@ -783,12 +798,11 @@ $wpeSetupBlock
     <settings pass="oobeSystem">
         $oobeIntlBlock
         <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="$detectedArch" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-            $computerNameBlock
             $userAccountsBlock
             <OOBE>
-                <HideEULAPage>true</HideEULAPage>
+                <HideEULAPage>$hideNetXmlVal</HideEULAPage>
                 <HideLocalAccountScreen>$hideLocal</HideLocalAccountScreen>
-                <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+                <HideOnlineAccountScreens>$hideNetXmlVal</HideOnlineAccountScreens>
                 <HideWirelessSetupInOOBE>$hideWifiXmlVal</HideWirelessSetupInOOBE>
                 <ProtectYourPC>3</ProtectYourPC>
             </OOBE>
@@ -803,6 +817,12 @@ $wpeSetupBlock
     # ==================================================================
     # EVENTOS DE LA PESTANA IMPORTAR
     # ==================================================================
+    $txtImpPath.Add_TextChanged({
+        $btnInjectImp.Enabled = $false
+        $lblValid.Text        = Get-AIOString 'unattend.lbl_valid_wait'
+        $lblValid.ForeColor   = [System.Drawing.Color]::Silver
+    })
+
     $lnkWeb.Add_Click({
         Start-Process "https://schneegans.de/windows/unattend-generator/"
     })
@@ -821,32 +841,53 @@ $wpeSetupBlock
     })
 
     $btnBrowse.Add_Click({
-        $ofd        = New-Object System.Windows.Forms.OpenFileDialog
-        $ofd.Filter = "XML (*.xml)|*.xml"
-        if ($ofd.ShowDialog() -eq 'OK') {
-            $txtImpPath.Text = $ofd.FileName
-            try {
-                $check = [xml](Get-Content $ofd.FileName)
-                if ($check.unattend) {
-                    $lblValid.Text        = Get-AIOString 'unattend.xml_valid'
-                    $lblValid.ForeColor   = [System.Drawing.Color]::LightGreen
-                    $btnInjectImp.Enabled = $true
-                } else { throw (Get-AIOString 'errors.e530') }
-            } catch {
-                $lblValid.Text        = Get-AIOString 'unattend.xml_invalid'
-                $lblValid.ForeColor   = [System.Drawing.Color]::Salmon
-                $btnInjectImp.Enabled = $false
+        $ofd = New-Object System.Windows.Forms.OpenFileDialog
+        try {
+            $ofd.Filter = "XML (*.xml)|*.xml"
+            if ($ofd.ShowDialog() -eq 'OK') {
+                $txtImpPath.Text = $ofd.FileName
+                try {
+                    $xmlText = [System.IO.File]::ReadAllText($ofd.FileName, [System.Text.Encoding]::UTF8)
+                    $xmlSettings = New-Object System.Xml.XmlReaderSettings
+                    $xmlSettings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+                    $xmlSettings.XmlResolver   = $null
+                    $sr = New-Object System.IO.StringReader($xmlText)
+                    $xr = $null
+                    try {
+                        $xr = [System.Xml.XmlReader]::Create($sr, $xmlSettings)
+                        $check = New-Object System.Xml.XmlDocument
+                        $check.XmlResolver = $null
+                        $check.Load($xr)
+                    } finally {
+                        if ($null -ne $xr) { $xr.Dispose() }
+                        if ($null -ne $sr) { $sr.Dispose() }
+                    }
+
+                    if ($check.DocumentElement -and $check.DocumentElement.LocalName -eq 'unattend') {
+                        $lblValid.Text        = Get-AIOString 'unattend.xml_valid'
+                        $lblValid.ForeColor   = [System.Drawing.Color]::LightGreen
+                        $btnInjectImp.Enabled = $true
+                    } else { throw (Get-AIOString 'errors.e530') }
+                } catch {
+                    $lblValid.Text        = Get-AIOString 'unattend.xml_invalid'
+                    $lblValid.ForeColor   = [System.Drawing.Color]::Salmon
+                    $btnInjectImp.Enabled = $false
+                }
             }
+        } finally {
+            $ofd.Dispose()
         }
     })
 
     $btnInjectImp.Add_Click({
-        if (Test-Path $txtImpPath.Text) {
-            & $InjectXmlLogic -Content (Get-Content $txtImpPath.Text -Raw) -Desc "XML Importado"
+        $impPath = $txtImpPath.Text
+        if (-not [string]::IsNullOrWhiteSpace($impPath) -and (Test-Path -LiteralPath $impPath -PathType Leaf)) {
+            & $InjectXmlLogic -Content ([System.IO.File]::ReadAllText($impPath, [System.Text.Encoding]::UTF8)) -Desc "XML Importado"
         }
     })
 
-    $form.Add_FormClosing({ 
+    $form.Add_FormClosing({
+        if ($script:UnattendCompletedClose) { return }
         $confirm = [System.Windows.Forms.MessageBox]::Show(
             (Get-AIOString 'metadata.confirm_exit_body'),
             (Get-AIOString 'metadata.confirm_exit_title'), 
@@ -856,7 +897,6 @@ $wpeSetupBlock
 
         if ($confirm -eq 'No') {
             $_.Cancel = $true
-        } else {
         }
     })
 
@@ -864,5 +904,6 @@ $wpeSetupBlock
     # Mostrar y limpiar
     # ------------------------------------------------------------------
     $form.ShowDialog() | Out-Null
+    $script:UnattendCompletedClose = $false
     $form.Dispose()
 }

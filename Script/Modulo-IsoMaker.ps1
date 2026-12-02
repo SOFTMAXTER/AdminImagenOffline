@@ -54,6 +54,258 @@
 # Please contact softmaxter@hotmail.com for commercial licensing inquiries.
 # ==============================================================================
 
+function Get-IsoMakerWimHeader {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $stream = $null
+    try {
+        $stream = [System.IO.File]::Open(
+            $Path,
+            [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read,
+            [System.IO.FileShare]::ReadWrite
+        )
+        if ($stream.Length -lt 208) {
+            return [pscustomobject]@{
+                Valid = $false; HeaderSize = 0; Guid = [Guid]::Empty
+                PartNumber = 0; TotalParts = 0; ImageCount = 0
+                Error = "Tamano insuficiente para encabezado WIM ($($stream.Length) bytes)."
+            }
+        }
+        $buf = New-Object byte[] 208
+        $offset = 0
+        while ($offset -lt 208) {
+            $read = $stream.Read($buf, $offset, 208 - $offset)
+            if ($read -le 0) { break }
+            $offset += $read
+        }
+        if ($offset -lt 208) {
+            return [pscustomobject]@{
+                Valid = $false; HeaderSize = 0; Guid = [Guid]::Empty
+                PartNumber = 0; TotalParts = 0; ImageCount = 0
+                Error = "Lectura incompleta del encabezado WIM ($offset/208 bytes)."
+            }
+        }
+        $magic = [byte[]]@(0x4D, 0x53, 0x57, 0x49, 0x4D, 0x00, 0x00, 0x00) # "MSWIM\0\0\0"
+        for ($i = 0; $i -lt 8; $i++) {
+            if ($buf[$i] -ne $magic[$i]) {
+                return [pscustomobject]@{
+                    Valid = $false; HeaderSize = 0; Guid = [Guid]::Empty
+                    PartNumber = 0; TotalParts = 0; ImageCount = 0
+                    Error = 'Firma binaria WIM (MSWIM) no valida.'
+                }
+            }
+        }
+        $headerSize = [int][BitConverter]::ToUInt32($buf, 8)
+        if ($headerSize -lt 208) {
+            return [pscustomobject]@{
+                Valid = $false; HeaderSize = $headerSize; Guid = [Guid]::Empty
+                PartNumber = 0; TotalParts = 0; ImageCount = 0
+                Error = "Tamano de encabezado WIM no valido ($headerSize bytes)."
+            }
+        }
+        $guidBytes = New-Object byte[] 16
+        [Array]::Copy($buf, 24, $guidBytes, 0, 16)
+        $guid = [Guid]::new($guidBytes)
+        $partNumber = [int][BitConverter]::ToUInt16($buf, 40)
+        $totalParts = [int][BitConverter]::ToUInt16($buf, 42)
+        $imageCount = [int][BitConverter]::ToUInt32($buf, 44)
+        return [pscustomobject]@{
+            Valid      = $true
+            HeaderSize = $headerSize
+            Guid       = $guid
+            PartNumber = $partNumber
+            TotalParts = $totalParts
+            ImageCount = $imageCount
+            Error      = $null
+        }
+    } catch {
+        return [pscustomobject]@{
+            Valid = $false; HeaderSize = 0; Guid = [Guid]::Empty
+            PartNumber = 0; TotalParts = 0; ImageCount = 0
+            Error = $_.Exception.Message
+        }
+    } finally {
+        if ($null -ne $stream) { $stream.Dispose() }
+    }
+}
+
+function Get-IsoMakerSwmSetValidation {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourcePath,
+        [bool]$ValidateWithDism = $false
+    )
+
+    $getStr = {
+        param([string]$Key, [object[]]$Fmt)
+        if (Get-Command Get-AIOString -ErrorAction SilentlyContinue) {
+            if ($Fmt -and $Fmt.Count -gt 0) { return Get-AIOString $Key -FormatArgs $Fmt }
+            return Get-AIOString $Key
+        }
+        if ($Fmt -and $Fmt.Count -gt 0) { return "$Key ($($Fmt -join ', '))" }
+        return $Key
+    }
+
+    $result = [ordered]@{
+        Exists       = $false
+        Valid        = $false
+        PartCount    = 0
+        TotalParts   = 0
+        TotalBytes   = 0L
+        ImageCount   = 0
+        BasePath     = $null
+        Pattern      = $null
+        Parts        = @()
+        MissingParts = @()
+        Errors       = @()
+        Summary      = (& $getStr 'isomaker.swm_not_found' @())
+    }
+
+    try {
+        $sourcesDir = Join-Path $SourcePath 'sources'
+        if (-not (Test-Path -LiteralPath $sourcesDir -PathType Container)) { return [pscustomobject]$result }
+
+        $allCandidates = @(Get-ChildItem -LiteralPath $sourcesDir -Filter 'install*.swm' -File -ErrorAction SilentlyContinue)
+        if ($allCandidates.Count -eq 0) { return [pscustomobject]$result }
+        $result.Exists = $true
+
+        $numbered = @{}
+        foreach ($file in $allCandidates) {
+            if ($file.Name -notmatch '^install(?<n>\d*)\.swm$') {
+                $result.Errors += "Nombre SWM no valido: $($file.Name)"
+                continue
+            }
+            $part = if ([string]::IsNullOrWhiteSpace($matches['n'])) { 1 } else { [int]$matches['n'] }
+            if ($part -lt 1) {
+                $result.Errors += "Numero de parte SWM no valido: $($file.Name)"
+                continue
+            }
+            if ($part -eq 1 -and $file.Name -ine 'install.swm') {
+                $result.Errors += "La primera parte debe llamarse install.swm (encontrado: $($file.Name))."
+                continue
+            }
+            if ($numbered.ContainsKey($part)) {
+                $result.Errors += "Parte SWM duplicada: $part"
+                continue
+            }
+            if ($file.Length -le 0) { $result.Errors += "Parte SWM vacia: $($file.Name)" }
+            $numbered[$part] = $file
+            $result.TotalBytes += [long]$file.Length
+        }
+
+        if (-not $numbered.ContainsKey(1) -or $numbered[1].Name -ine 'install.swm') {
+            $result.Errors += 'Falta sources\install.swm, que debe ser la primera parte del conjunto.'
+        }
+
+        if ($numbered.Count -gt 0) {
+            $result.Parts = @($numbered.GetEnumerator() | Sort-Object Key | ForEach-Object { $_.Value.FullName })
+            $result.PartCount = $result.Parts.Count
+            $result.BasePath = if ($numbered.ContainsKey(1)) { $numbered[1].FullName } else { $null }
+            $result.Pattern = Join-Path $sourcesDir 'install*.swm'
+
+            # Validacion estructural del encabezado binario WIM de cada parte install*.swm:
+            # verifica firma MSWIM, GUID identico en todas las partes, PartNumber == 1..TotalParts
+            # y coincidencia exacta con TotalParts (detecta partes finales faltantes o conjuntos mezclados).
+            $headersByPart = @{}
+            foreach ($partNum in ($numbered.Keys | Sort-Object)) {
+                $partFile = $numbered[$partNum]
+                $hdr = Get-IsoMakerWimHeader -Path $partFile.FullName
+                if (-not $hdr.Valid) {
+                    $result.Errors += "Encabezado WIM no valido en $($partFile.Name): $($hdr.Error)"
+                } else {
+                    $headersByPart[$partNum] = $hdr
+                }
+            }
+
+            $expectedTotal = 0
+            $baseGuid = $null
+            if ($headersByPart.ContainsKey(1)) {
+                $baseHdr = $headersByPart[1]
+                $baseGuid = $baseHdr.Guid
+                $expectedTotal = [int]$baseHdr.TotalParts
+                $result.TotalParts = $expectedTotal
+                if ($baseHdr.PartNumber -ne 1) {
+                    $result.Errors += "install.swm indica PartNumber=$($baseHdr.PartNumber) en lugar de 1."
+                }
+                if ($expectedTotal -lt 1) {
+                    $result.Errors += "install.swm indica TotalParts no valido ($expectedTotal)."
+                }
+                if ($baseHdr.ImageCount -lt 1) {
+                    $result.Errors += "install.swm no declara ningun indice de imagen (ImageCount=$($baseHdr.ImageCount))."
+                }
+            }
+
+            foreach ($partNum in ($headersByPart.Keys | Sort-Object)) {
+                $hdr = $headersByPart[$partNum]
+                $partName = $numbered[$partNum].Name
+                if ($hdr.PartNumber -ne $partNum) {
+                    $result.Errors += "La parte $partName declara PartNumber=$($hdr.PartNumber), se esperaba $partNum."
+                }
+                if ($null -ne $baseGuid -and $hdr.Guid -ne $baseGuid) {
+                    $result.Errors += "La parte $partName no pertenece al mismo conjunto SWM (GUID distinto)."
+                }
+                if ($expectedTotal -gt 0 -and $hdr.TotalParts -ne $expectedTotal) {
+                    $result.Errors += "La parte $partName declara TotalParts=$($hdr.TotalParts), se esperaba $expectedTotal."
+                }
+            }
+
+            $maxPart = [int](($numbered.Keys | Measure-Object -Maximum).Maximum)
+            $upperBound = if ($expectedTotal -gt 0) { [Math]::Max($expectedTotal, $maxPart) } else { $maxPart }
+            for ($n = 1; $n -le $upperBound; $n++) {
+                if (-not $numbered.ContainsKey($n)) { $result.MissingParts += $n }
+            }
+            if ($result.MissingParts.Count -gt 0) {
+                $result.Errors += "Faltan partes SWM: $($result.MissingParts -join ', ')"
+            }
+            if ($expectedTotal -gt 0 -and $maxPart -gt $expectedTotal) {
+                $result.Errors += "Existen partes SWM excedentes (maximo encontrado: $maxPart, TotalParts declarado: $expectedTotal)."
+            }
+            if ($expectedTotal -gt 0 -and $numbered.Count -ne $expectedTotal -and $result.MissingParts.Count -eq 0) {
+                $result.Errors += "Cantidad de partes SWM ($($numbered.Count)) no coincide con TotalParts ($expectedTotal)."
+            }
+        }
+
+        if ($result.Errors.Count -eq 0 -and $ValidateWithDism -and $result.BasePath) {
+            # DISM /Get-ImageInfo no acepta /SWMFile (devuelve Error 87).
+            # Se valida install.swm con /Get-ImageInfo /ImageFile:<base> y todas las
+            # partes restantes ya fueron verificadas estructuralmente mediante sus cabeceras WIM.
+            $readable = $false
+            $dismCmd = Get-Command dism.exe -ErrorAction SilentlyContinue
+            if ($dismCmd) {
+                $dismOutput = @(& $dismCmd.Source '/English' '/Get-ImageInfo' "/ImageFile:$($result.BasePath)" 2>&1)
+                $dismExitCode = $LASTEXITCODE
+                if ($dismExitCode -eq 0) {
+                    $result.ImageCount = @($dismOutput | Where-Object { [string]$_ -match '^\s*Index\s*:' }).Count
+                    $readable = ($result.ImageCount -gt 0)
+                    if (-not $readable) {
+                        $result.Errors += 'DISM proceso install.swm, pero no devolvio ningun indice.'
+                    }
+                } else {
+                    $detail = @($dismOutput | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 6) -join ' | '
+                    $result.Errors += ("DISM no pudo leer install.swm (codigo $dismExitCode). $detail").Trim()
+                }
+            } else {
+                $result.Errors += 'No se encontro dism.exe para validar el conjunto SWM completo.'
+            }
+            if (-not $readable -and $result.Errors.Count -eq 0) {
+                $result.Errors += 'DISM no devolvio indices para el conjunto SWM.'
+            }
+        }
+
+        $result.Valid = ($result.Errors.Count -eq 0)
+        if ($result.Valid) {
+            $imagesText = if ($result.ImageCount -gt 0) { " | $($result.ImageCount) indices" } else { '' }
+            $result.Summary = & $getStr 'isomaker.swm_valid_fmt' @($result.PartCount, $imagesText)
+        } else {
+            $result.Summary = & $getStr 'isomaker.swm_invalid_fmt' @(($result.Errors -join ' | '))
+        }
+    } catch {
+        $result.Errors += $_.Exception.Message
+        $result.Valid = $false
+        $result.Summary = & $getStr 'isomaker.swm_validate_err' @($_.Exception.Message)
+    }
+    return [pscustomobject]$result
+}
+
 function Show-IsoMaker-GUI {
 
     # Adaptador de registro: utiliza Write-Log del nucleo y mantiene un respaldo
@@ -86,7 +338,7 @@ function Show-IsoMaker-GUI {
                 $script:IsoMaker_fallbackLog = Join-Path $fallbackRoot 'Registro.log'
             }
             $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
-            "[$stamp] [$LogLevel] - $Message" | Out-File -FilePath $script:IsoMaker_fallbackLog -Append -Encoding utf8
+            "[$stamp] [$LogLevel] - $Message" | Out-File -LiteralPath $script:IsoMaker_fallbackLog -Append -Encoding utf8
         } catch {
             Write-Warning (Get-AIOString 'isomaker.warn_log_event' $Message)
         }
@@ -159,7 +411,7 @@ function Show-IsoMaker-GUI {
         'oscdimgExe','outQueue','outputTransactionStarted','pollTimer',
         'previousHashBackup','previousIsoBackup','reparsePointCount','rxPercent',
         'sizeHandle','sizePS','sizeQueue','sizeRS','sizeTimer','sourceBytes',
-        'stderrHandler','stdoutHandler','sourceSnapshot','expectedIsoFiles','requireInstallImage','verificationResult','buildBootProfile'
+        'stderrHandler','stdoutHandler','sourceSnapshot','expectedIsoFiles','expectedVolumeLabel','requireInstallImage','verificationResult','buildBootProfile'
     )
     foreach ($stateName in $isoMakerRuntimeState) {
         Set-Variable -Name ("IsoMaker_" + $stateName) -Scope Script -Value $null -Force
@@ -215,12 +467,16 @@ function Show-IsoMaker-GUI {
         if ($res -eq 'Yes') {
             $ofd        = New-Object System.Windows.Forms.OpenFileDialog
             $ofd.Filter = "Oscdimg (oscdimg.exe)|oscdimg.exe"
-            if ($ofd.ShowDialog() -eq 'OK') {
-                $oscdimgExe = $ofd.FileName
-                Write-IsoMakerLog -LogLevel INFO -Message "ISO_Maker: oscdimg.exe localizado manualmente por el usuario en: $oscdimgExe"
-            } else {
-                Write-IsoMakerLog -LogLevel WARN -Message "ISO_Maker: El usuario cancelo el cuadro de dialogo de busqueda manual. Saliendo."
-                return
+            try {
+                if ($ofd.ShowDialog() -eq 'OK') {
+                    $oscdimgExe = $ofd.FileName
+                    Write-IsoMakerLog -LogLevel INFO -Message "ISO_Maker: oscdimg.exe localizado manualmente por el usuario en: $oscdimgExe"
+                } else {
+                    Write-IsoMakerLog -LogLevel WARN -Message "ISO_Maker: El usuario cancelo el cuadro de dialogo de busqueda manual. Saliendo."
+                    return
+                }
+            } finally {
+                $ofd.Dispose()
             }
         } else {
             Write-IsoMakerLog -LogLevel ERROR -Message "ISO_Maker: Dependencia faltante. El usuario declino buscar oscdimg.exe. Saliendo."
@@ -774,7 +1030,7 @@ namespace IsoMaker
     # los botones de compilacion a su estado de reposo.
     # Usado por los paths de exito, error, cancelacion y excepcion.
     $script:IsoMaker_RestoreCompileUI = {
-        if ($null -ne $cdTimer -and -not $cdTimer.IsDisposed) { try { $cdTimer.Stop() } catch {} }
+        if ($null -ne $cdTimer) { try { $cdTimer.Stop() } catch {} }
         if ($null -ne $picCD   -and -not $picCD.IsDisposed)   { $picCD.Visible = $false }
         if ($null -ne $btnCancel -and -not $btnCancel.IsDisposed) { $btnCancel.Visible = $false }
         if ($null -ne $btnMake   -and -not $btnMake.IsDisposed)   { $btnMake.Size = "590, 40" }
@@ -1096,106 +1352,7 @@ $script:IsoMaker_GetSwmSetInfo = {
         [Parameter(Mandatory=$true)][string]$SourcePath,
         [bool]$ValidateWithDism = $false
     )
-
-    $result = [ordered]@{
-        Exists       = $false
-        Valid        = $false
-        PartCount    = 0
-        TotalBytes   = 0L
-        ImageCount   = 0
-        BasePath     = $null
-        Pattern      = $null
-        Parts        = @()
-        MissingParts = @()
-        Errors       = @()
-        Summary      = (Get-AIOString 'isomaker.swm_not_found')
-    }
-
-    try {
-        $sourcesDir = Join-Path $SourcePath 'sources'
-        if (-not (Test-Path -LiteralPath $sourcesDir -PathType Container)) { return [pscustomobject]$result }
-
-        $allCandidates = @(Get-ChildItem -LiteralPath $sourcesDir -Filter 'install*.swm' -File -ErrorAction SilentlyContinue)
-        if ($allCandidates.Count -eq 0) { return [pscustomobject]$result }
-        $result.Exists = $true
-
-        $numbered = @{}
-        foreach ($file in $allCandidates) {
-            if ($file.Name -notmatch '^install(?<n>\d*)\.swm$') {
-                $result.Errors += "Nombre SWM no valido: $($file.Name)"
-                continue
-            }
-            $part = if ([string]::IsNullOrWhiteSpace($matches['n'])) { 1 } else { [int]$matches['n'] }
-            if ($part -lt 1) {
-                $result.Errors += "Numero de parte SWM no valido: $($file.Name)"
-                continue
-            }
-            if ($numbered.ContainsKey($part)) {
-                $result.Errors += "Parte SWM duplicada: $part"
-                continue
-            }
-            if ($file.Length -le 0) { $result.Errors += "Parte SWM vacia: $($file.Name)" }
-            $numbered[$part] = $file
-            $result.TotalBytes += [long]$file.Length
-        }
-
-        if (-not $numbered.ContainsKey(1) -or $numbered[1].Name -ine 'install.swm') {
-            $result.Errors += 'Falta sources\install.swm, que debe ser la primera parte del conjunto.'
-        }
-
-        if ($numbered.Count -gt 0) {
-            $maxPart = [int](($numbered.Keys | Measure-Object -Maximum).Maximum)
-            for ($n = 1; $n -le $maxPart; $n++) {
-                if (-not $numbered.ContainsKey($n)) { $result.MissingParts += $n }
-            }
-            if ($result.MissingParts.Count -gt 0) {
-                $result.Errors += "Faltan partes SWM: $($result.MissingParts -join ', ')"
-            }
-            $result.Parts = @($numbered.GetEnumerator() | Sort-Object Key | ForEach-Object { $_.Value.FullName })
-            $result.PartCount = $result.Parts.Count
-            $result.BasePath = if ($numbered.ContainsKey(1)) { $numbered[1].FullName } else { $null }
-            $result.Pattern = Join-Path $sourcesDir 'install*.swm'
-        }
-
-        if ($result.Errors.Count -eq 0 -and $ValidateWithDism -and $result.BasePath) {
-            # Validar siempre el conjunto completo mediante /SWMFile:<patron>.
-            # Leer solo install.swm no garantiza que DISM haya abierto todas las partes.
-            $readable = $false
-            $dismCmd = Get-Command dism.exe -ErrorAction SilentlyContinue
-            if ($dismCmd) {
-                $dismOutput = @(& $dismCmd.Source '/English' '/Get-ImageInfo' "/ImageFile:$($result.BasePath)" "/SWMFile:$($result.Pattern)" 2>&1)
-                $dismExitCode = $LASTEXITCODE
-                if ($dismExitCode -eq 0) {
-                    $result.ImageCount = @($dismOutput | Where-Object { [string]$_ -match '^\s*Index\s*:' }).Count
-                    $readable = ($result.ImageCount -gt 0)
-                    if (-not $readable) {
-                        $result.Errors += 'DISM proceso el conjunto SWM, pero no devolvio ningun indice.'
-                    }
-                } else {
-                    $detail = @($dismOutput | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 6) -join ' | '
-                    $result.Errors += ("DISM no pudo leer el conjunto SWM (codigo $dismExitCode). $detail").Trim()
-                }
-            } else {
-                $result.Errors += 'No se encontro dism.exe para validar el conjunto SWM completo.'
-            }
-            if (-not $readable -and $result.Errors.Count -eq 0) {
-                $result.Errors += 'DISM no devolvio indices para el conjunto SWM.'
-            }
-        }
-
-        $result.Valid = ($result.Errors.Count -eq 0)
-        if ($result.Valid) {
-            $imagesText = if ($result.ImageCount -gt 0) { " | $($result.ImageCount) indices" } else { '' }
-            $result.Summary = Get-AIOString 'isomaker.swm_valid_fmt' $result.PartCount $imagesText
-        } else {
-            $result.Summary = Get-AIOString 'isomaker.swm_invalid_fmt' ($result.Errors -join ' | ')
-        }
-    } catch {
-        $result.Errors += $_.Exception.Message
-        $result.Valid = $false
-        $result.Summary = Get-AIOString 'isomaker.swm_validate_err' $_.Exception.Message
-    }
-    return [pscustomobject]$result
+    return Get-IsoMakerSwmSetValidation -SourcePath $SourcePath -ValidateWithDism $ValidateWithDism
 }
 
 $script:IsoMaker_NormalizeDirectoryPath = {
@@ -2080,25 +2237,37 @@ $script:IsoMaker_TestIsoImage = {
     $btnSrc.Add_Click({
         $fbd             = New-Object System.Windows.Forms.FolderBrowserDialog
         $fbd.Description = Get-AIOString 'isomaker.fbd_desc'
-        if ($fbd.ShowDialog() -eq 'OK') { & $script:IsoMaker_AnalyzeSrc $fbd.SelectedPath }
+        try {
+            if ($fbd.ShowDialog() -eq 'OK') { & $script:IsoMaker_AnalyzeSrc $fbd.SelectedPath }
+        } finally {
+            $fbd.Dispose()
+        }
     })
 
     $btnDst.Add_Click({
         $sfd        = New-Object System.Windows.Forms.SaveFileDialog
         $sfd.Filter = Get-AIOString 'isomaker.iso_filter'
-        if ($sfd.ShowDialog() -eq 'OK') {
-            $txtDst.Text = $sfd.FileName
-            Write-IsoMakerLog -LogLevel INFO -Message "ISO_Maker: Archivo de destino configurado: $($txtDst.Text)"
-            & $script:IsoMaker_UpdateDiskSpace $txtSrc.Text $txtDst.Text
+        try {
+            if ($sfd.ShowDialog() -eq 'OK') {
+                $txtDst.Text = $sfd.FileName
+                Write-IsoMakerLog -LogLevel INFO -Message "ISO_Maker: Archivo de destino configurado: $($txtDst.Text)"
+                & $script:IsoMaker_UpdateDiskSpace $txtSrc.Text $txtDst.Text
+            }
+        } finally {
+            $sfd.Dispose()
         }
     })
 
     $btnUnattend.Add_Click({
         $ofd        = New-Object System.Windows.Forms.OpenFileDialog
         $ofd.Filter = "XML Files (*.xml)|*.xml"
-        if ($ofd.ShowDialog() -eq 'OK') {
-            $txtUnattend.Text = $ofd.FileName
-            Write-IsoMakerLog -LogLevel INFO -Message "ISO_Maker: Archivo Unattend.xml configurado: $($txtUnattend.Text)"
+        try {
+            if ($ofd.ShowDialog() -eq 'OK') {
+                $txtUnattend.Text = $ofd.FileName
+                Write-IsoMakerLog -LogLevel INFO -Message "ISO_Maker: Archivo Unattend.xml configurado: $($txtUnattend.Text)"
+            }
+        } finally {
+            $ofd.Dispose()
         }
     })
 
@@ -2279,12 +2448,21 @@ $script:IsoMaker_TestIsoImage = {
         try {
             & $script:IsoMaker_SetPhase "Revalidando contenido de la fuente..." ($uiCyan)
             $currentSnapshot = & $script:IsoMaker_GetSourceSnapshot $src
+            $normalizedSrc   = & $script:IsoMaker_NormalizeDirectoryPath $src
             $previousSnapshot = $script:IsoMaker_sourceSnapshot
             $hasDeepFingerprint = ($null -ne $previousSnapshot) -and
                                   ($null -ne $previousSnapshot.PSObject.Properties['MetadataFingerprint']) -and
                                   (-not [string]::IsNullOrWhiteSpace([string]$previousSnapshot.MetadataFingerprint))
-            $snapshotChanged = (-not $hasDeepFingerprint) -or
+            $snapshotChanged = (-not $sourceMatchesAnalysis) -or
+                               (-not $hasDeepFingerprint) -or
                                ($previousSnapshot.FullFingerprint -ne $currentSnapshot.FullFingerprint)
+            # Sincronizar siempre analyzedSource, sourceBytes y reparsePointCount con el preflight
+            # para que UpdateDiskSpace y la advertencia de reparse-points funcionen aunque la ruta
+            # se haya pegado directamente sin pasar por AnalyzeSrc.
+            $script:IsoMaker_analyzedSource    = $normalizedSrc
+            $script:IsoMaker_sourceBytes       = [long]$currentSnapshot.Bytes
+            $script:IsoMaker_reparsePointCount = [int]$currentSnapshot.ReparsePointCount
+            $sourceMatchesAnalysis = $true
             if ($snapshotChanged) {
                 $quickChanged = ($null -eq $previousSnapshot) -or
                                 ($previousSnapshot.QuickFingerprint -ne $currentSnapshot.QuickFingerprint)
@@ -2294,8 +2472,6 @@ $script:IsoMaker_TestIsoImage = {
                     & Write-IsoMakerLog -LogLevel INFO -Message "ISO_Maker: Huella profunda inicial completada durante preflight."
                 }
                 $script:IsoMaker_sourceSnapshot = $currentSnapshot
-                $script:IsoMaker_sourceBytes = [long]$currentSnapshot.Bytes
-                $script:IsoMaker_reparsePointCount = [int]$currentSnapshot.ReparsePointCount
                 $detectedArch = if ($quickChanged) {
                     & $script:IsoMaker_ResolveArchitecture $null $src
                 } else {
@@ -2594,6 +2770,7 @@ $script:IsoMaker_TestIsoImage = {
         $label = ($txtLabel.Text -replace '[^A-Za-z0-9_\-]', '_').ToUpper().Trim('_')
         if ($label.Length -eq 0)  { $label = "WINDOWS_CUSTOM" }
         if ($label.Length -gt 32) { $label = $label.Substring(0, 32) }
+        $script:IsoMaker_expectedVolumeLabel = $label
         if ($label -ne $txtLabel.Text.ToUpper()) {
             Write-IsoMakerLog -LogLevel INFO -Message "ISO_Maker: Etiqueta sanitizada (ISO 9660/UDF): '$($txtLabel.Text)' -> '$label'."
         } else {
@@ -2719,6 +2896,10 @@ $script:IsoMaker_TestIsoImage = {
             $script:IsoMaker_errQueue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
             $script:IsoMaker_errLogBuilder = New-Object System.Text.StringBuilder
             $script:IsoMaker_attemptOutLogBuilder = New-Object System.Text.StringBuilder
+            if ($null -ne $script:IsoMaker_buildDone) {
+                try { $script:IsoMaker_buildDone.Dispose() } catch {}
+                $script:IsoMaker_buildDone = $null
+            }
             $script:IsoMaker_buildDone = [System.Threading.ManualResetEventSlim]::new($false)
 
             $script:IsoMaker_cleanLogBuilder.AppendLine("") | Out-Null
@@ -2743,7 +2924,13 @@ $script:IsoMaker_TestIsoImage = {
             $script:IsoMaker_isoProc.add_OutputDataReceived($script:IsoMaker_stdoutHandler)
             $script:IsoMaker_isoProc.add_ErrorDataReceived($script:IsoMaker_stderrHandler)
 
-            if (-not $script:IsoMaker_isoProc.Start()) { throw (Get-AIOString 'errors.e410') }
+            if (-not $script:IsoMaker_isoProc.Start()) {
+                if ($null -ne $script:IsoMaker_buildDone) {
+                    try { $script:IsoMaker_buildDone.Dispose() } catch {}
+                    $script:IsoMaker_buildDone = $null
+                }
+                throw (Get-AIOString 'errors.e410')
+            }
             $script:IsoMaker_isoProc.BeginOutputReadLine()
             $script:IsoMaker_isoProc.BeginErrorReadLine()
 
@@ -2938,7 +3125,8 @@ $script:IsoMaker_TestIsoImage = {
                         $script:IsoMaker_cleanLogBuilder.AppendLine("RESULTADO: CORRECTO EN PERFIL $($successfulAttempt.Name)") | Out-Null
                         Write-IsoMakerLog -LogLevel INFO -Message "ISO_Maker: Compilacion completada correctamente con el perfil $($successfulAttempt.Name)."
 
-                        & $script:IsoMaker_FinalizeIsoOutput $true
+                        # Diferir la eliminacion de respaldos previos hasta despues de completar
+                        # el calculo SHA-256 y la validacion post-build (TestIsoImage).
                         & $script:IsoMaker_CleanupInjectedFiles
                         $btnCancel.Visible = $false
                         $btnMake.Size      = "590, 40"
@@ -2972,170 +3160,213 @@ $script:IsoMaker_TestIsoImage = {
                             if (-not $script:IsoMaker_hashHandle.IsCompleted) { return }
 
                             try {
-                                if ($null -ne $script:IsoMaker_hashTimer) {
-                                    $script:IsoMaker_hashTimer.Stop()
-                                    $script:IsoMaker_hashTimer.Dispose()
-                                    $script:IsoMaker_hashTimer = $null
+                                try {
+                                    if ($null -ne $script:IsoMaker_hashTimer) {
+                                        $script:IsoMaker_hashTimer.Stop()
+                                        $script:IsoMaker_hashTimer.Dispose()
+                                        $script:IsoMaker_hashTimer = $null
+                                    }
+
+                                    # EndInvoke puede fallar si el formulario se cierra o el runspace se interrumpe.
+                                    # Convertir cualquier excepcion en un resultado visible y continuar con el resumen.
+                                    $script:IsoMaker_lastBuildHash = [string]($script:IsoMaker_hashPS.EndInvoke($script:IsoMaker_hashHandle) | Select-Object -First 1)
+                                    if ([string]::IsNullOrWhiteSpace($script:IsoMaker_lastBuildHash)) {
+                                        $script:IsoMaker_lastBuildHash = 'ERROR: El calculo SHA-256 no devolvio ningun resultado.'
+                                    }
+                                } catch {
+                                    $script:IsoMaker_lastBuildHash = "ERROR: $($_.Exception.Message)"
+                                } finally {
+                                    if ($null -ne $script:IsoMaker_hashPS) { try { $script:IsoMaker_hashPS.Dispose() } catch {} }
+                                    if ($null -ne $script:IsoMaker_hashRS) { try { $script:IsoMaker_hashRS.Close(); $script:IsoMaker_hashRS.Dispose() } catch {} }
+                                    $script:IsoMaker_hashPS = $null; $script:IsoMaker_hashRS = $null; $script:IsoMaker_hashHandle = $null
                                 }
 
-                                # EndInvoke puede fallar si el formulario se cierra o el runspace se interrumpe.
-                                # Convertir cualquier excepcion en un resultado visible y continuar con el resumen.
-                                $script:IsoMaker_lastBuildHash = [string]($script:IsoMaker_hashPS.EndInvoke($script:IsoMaker_hashHandle) | Select-Object -First 1)
-                                if ([string]::IsNullOrWhiteSpace($script:IsoMaker_lastBuildHash)) {
-                                    $script:IsoMaker_lastBuildHash = 'ERROR: El calculo SHA-256 no devolvio ningun resultado.'
+                                $hashOk = (-not [string]::IsNullOrWhiteSpace($script:IsoMaker_lastBuildHash)) -and ($script:IsoMaker_lastBuildHash -notmatch '^ERROR')
+                                if ($hashOk) {
+                                    Write-IsoMakerLog -LogLevel ACTION -Message "ISO_Maker: SHA-256 calculado: $script:IsoMaker_lastBuildHash"
+                                } else {
+                                    Write-IsoMakerLog -LogLevel WARN -Message "ISO_Maker: Fallo el calculo del hash SHA-256: $script:IsoMaker_lastBuildHash"
                                 }
+
+                                & $script:IsoMaker_SetPhase 'Verificando estructura de la ISO generada...' ($uiCyan)
+                                $script:IsoMaker_verificationResult = & $script:IsoMaker_TestIsoImage `
+                                    -IsoPath $script:IsoMaker_iso `
+                                    -BootProfile $script:IsoMaker_buildBootProfile `
+                                    -RequireInstallImage ([bool]$script:IsoMaker_requireInstallImage) `
+                                    -ExpectedFiles @($script:IsoMaker_expectedIsoFiles) `
+                                    -ExpectedVolumeLabel $script:IsoMaker_expectedVolumeLabel
+                                $script:IsoMaker_cleanLogBuilder.AppendLine('') | Out-Null
+                                $script:IsoMaker_cleanLogBuilder.AppendLine('VALIDACION POST-BUILD:') | Out-Null
+                                foreach($check in @($script:IsoMaker_verificationResult.Checks)) {
+                                    $script:IsoMaker_cleanLogBuilder.AppendLine(" - $($check.Item): $(if($check.Present){'CORRECTO'}else{'FALTA'})") | Out-Null
+                                }
+                                if ($script:IsoMaker_verificationResult.Errors.Count -gt 0) {
+                                    foreach($verifyError in $script:IsoMaker_verificationResult.Errors) { $script:IsoMaker_cleanLogBuilder.AppendLine(" - ERROR: $verifyError") | Out-Null }
+                                }
+                                if ($script:IsoMaker_verificationResult.Warnings.Count -gt 0) {
+                                    foreach($verifyWarning in $script:IsoMaker_verificationResult.Warnings) { $script:IsoMaker_cleanLogBuilder.AppendLine(" - ADVERTENCIA: $verifyWarning") | Out-Null }
+                                }
+
+                                $hadBackup = (-not [string]::IsNullOrWhiteSpace([string]$script:IsoMaker_previousIsoBackup)) -or
+                                             (-not [string]::IsNullOrWhiteSpace([string]$script:IsoMaker_previousHashBackup))
+                                $backupRestored = $false
+                                if ($script:IsoMaker_verificationResult.Valid -and $hashOk) {
+                                    # Tanto el hash SHA-256 como la verificacion post-build fueron exitosos: eliminar respaldos previos.
+                                    & $script:IsoMaker_FinalizeIsoOutput $true
+                                    Write-IsoMakerLog -LogLevel ACTION -Message 'ISO_Maker: Validacion post-build completada correctamente.'
+                                } elseif ($hadBackup) {
+                                    # Si existia una ISO/hash previa y la verificacion o el hash fallaron, restaurar el respaldo.
+                                    Write-IsoMakerLog -LogLevel ERROR -Message "ISO_Maker: Fallo la validacion post-build o el calculo SHA-256; restaurando respaldo previo."
+                                    & $script:IsoMaker_FinalizeIsoOutput $false
+                                    $backupRestored = $true
+                                    & $script:IsoMaker_SetPhase 'Fallo la validacion post-build; se restauro la ISO anterior.' ([System.Drawing.Color]::Orange)
+                                } else {
+                                    # Sin respaldo previo: conservar la ISO para diagnostico y cerrar la transaccion para que FormClosing no la borre.
+                                    $script:IsoMaker_outputTransactionStarted = $false
+                                    if (-not $script:IsoMaker_verificationResult.Valid) {
+                                        Write-IsoMakerLog -LogLevel ERROR -Message "ISO_Maker: La ISO se creo, pero fallo la validacion post-build: $($script:IsoMaker_verificationResult.Errors -join ' | ')"
+                                        & $script:IsoMaker_SetPhase 'ISO creada con advertencias: fallo la validacion post-build.' ([System.Drawing.Color]::Orange)
+                                    } else {
+                                        Write-IsoMakerLog -LogLevel WARN -Message 'ISO_Maker: Validacion post-build correcta, pero fallo el calculo SHA-256.'
+                                    }
+                                }
+
+                                $fullLogText = $script:IsoMaker_cleanLogBuilder.ToString()
+
+                                # ==============================================================================
+                                # LIMPIEZA DE LOG (OSCDIMG)
+                                # ==============================================================================
+                                # 1. Agrupar la cabecera: Unir "Premastering Utility" con "Copyright"
+                                $fullLogText = $fullLogText -replace "(?im)(Premastering Utility)\s+(Copyright)", "`$1`r`n`$2"
+
+                                # 2. Agrupar las líneas de "Scanning source tree" (absorbiendo espacios invisibles finales)
+                                $fullLogText = [regex]::Replace($fullLogText, '(?im)(Scanning source tree[^\r\n]*)\r?\n\s*(Scanning source tree complete)', "`$1`r`n`$2")
+
+                                # 3. Agrupar las líneas de "Computing directory information"
+                                $fullLogText = [regex]::Replace($fullLogText, '(?im)(Computing directory information[^\r\n]*)\r?\n\s*(Computing directory information complete)', "`$1`r`n`$2")
+
+                                # 4. Fijar estrictamente el espaciado alrededor del porcentaje.
+                                $fullLogText = [regex]::Replace($fullLogText, '(?im)\s*(100% complete)\s+', "`r`n`r`n`$1`r`n`r`n")
+
+                                # 5. Reducir cualquier exceso de saltos de línea (3 o más) a exactamente una línea en blanco (\r\n\r\n) en el resto del documento
+                                $fullLogText = [regex]::Replace($fullLogText, '(\r?\n){3,}', "`r`n`r`n")
+
+                                # 6. (Opcional) Restaurar un salto doble para separar el comando de la cabecera oscdimg
+                                $fullLogText = $fullLogText -replace "----------------\r?\nOSCDIMG", "----------------`r`n`r`nOSCDIMG"
+
+                                $script:IsoMaker_lastBuildLog = $fullLogText
+
+                                try {
+                                    $timestamp   = Get-Date -Format "yyyyMMdd_HHmmss"
+                                    $logFileName = "ISO_Build_$timestamp.log"
+                                    if ($null -ne $script:IsoMaker_logDir) {
+                                        $logPath = Join-Path $script:IsoMaker_logDir $logFileName
+                                        $fullLogText | Out-File -LiteralPath $logPath -Encoding utf8 -Force
+                                        Write-IsoMakerLog -LogLevel ACTION -Message "ISO_Maker: Log de compilacion guardado en: $logPath"
+                                    }
+                                } catch {}
+
+                                $rxOptsCI  = [System.Text.RegularExpressions.RegexOptions]::Compiled -bor
+                                             [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+                                $mScanFull = [regex]::Match($fullLogText, 'Scanning source tree complete \((\d+) files in (\d+) directories\)', $rxOptsCI)
+                                $mImgBefor = [regex]::Match($fullLogText, 'Image file is (\d+) bytes',                                          $rxOptsCI)
+                                $mOptSaved = [regex]::Match($fullLogText, '(Storage optimization saved [^\r\n]+)',                               $rxOptsCI)
+                                $mImgAfter = [regex]::Match($fullLogText, 'After optimization, image file is (\d+) bytes',                      $rxOptsCI)
+                                $mSpcSaved = [regex]::Match($fullLogText, 'Space saved.*?=\s*(\d+)',                                             $rxOptsCI)
+
+                                $cFiles  = if ($mScanFull.Success) { $mScanFull.Groups[1].Value } else { "0" }
+                                $cDirs   = if ($mScanFull.Success) { $mScanFull.Groups[2].Value } else { "0" }
+                                $bBefore = if ($mImgBefor.Success) { [long]$mImgBefor.Groups[1].Value } else { 0 }
+                                $bAfter  = if ($mImgAfter.Success) { [long]$mImgAfter.Groups[1].Value } else { 0 }
+                                $bSaved  = if ($mSpcSaved.Success) { [long]$mSpcSaved.Groups[1].Value } else { 0 }
+
+                                $fmt = { param($b) if ($b -ge 1GB) { "$([math]::Round($b/1GB,2)) GB" } elseif ($b -ge 1MB) { "$([math]::Round($b/1MB,2)) MB" } else { "$b bytes" } }
+                                $strBefore = & $fmt $bBefore
+                                $strAfter  = & $fmt $bAfter
+                                $strSaved  = & $fmt $bSaved
+
+                                $btnExportLog.Enabled   = $true
+                                $btnExportLog.ForeColor = [System.Drawing.Color]::Silver
+                                if ($script:IsoMaker_verificationResult.Valid -and $hashOk) {
+                                    & $script:IsoMaker_SetPhase "ISO creada y verificada correctamente en: $script:IsoMaker_iso" ($uiGreen)
+                                } elseif ($backupRestored) {
+                                    & $script:IsoMaker_SetPhase "Fallo la verificacion; se restauro la ISO previa en: $script:IsoMaker_iso" ([System.Drawing.Color]::Orange)
+                                } else {
+                                    & $script:IsoMaker_SetPhase "ISO creada, pero con errores de verificacion: $script:IsoMaker_iso" ([System.Drawing.Color]::Orange)
+                                }
+                                $btnOpenFolder.Visible = $true
+
+                                $lblFileInfo.Text = if ($mOptSaved.Success) {
+                                    "$cFiles archivos | $cDirs directorios | Optimizacion: $($mOptSaved.Groups[1].Value.Replace('Storage optimization saved ',''))"
+                                } else {
+                                    "$cFiles archivos | $cDirs directorios"
+                                }
+                                if ($bAfter -gt 0) { $lblSizeInfo.Text = Get-AIOString 'isomaker.size_final_fmt' $strAfter $bAfter }
+
+                                if ($hashOk) {
+                                    $lblHashInfo.Text      = "SHA-256:`n$script:IsoMaker_lastBuildHash"
+                                    $lblHashInfo.ForeColor = $uiGreen
+                                } else {
+                                    $lblHashInfo.Text      = Get-AIOString 'isomaker.sha256_err'
+                                    $lblHashInfo.ForeColor = [System.Drawing.Color]::Orange
+                                }
+
+                                $form.Refresh()
+
+                                if ($script:IsoMaker_verificationResult.Valid -and $hashOk) {
+                                    Write-IsoMakerLog -LogLevel ACTION -Message "ISO_Maker: ISO generada y verificada correctamente. Archivos: $cFiles | Tamaño final: $strAfter | Espacio ahorrado: $strSaved | Destino: $script:IsoMaker_iso"
+                                    $msgSummary = Get-AIOString 'isomaker.summary_ok_hdr'
+                                } else {
+                                    Write-IsoMakerLog -LogLevel WARN -Message "ISO_Maker: ISO generada, pero con errores de verificacion o SHA-256. Destino: $script:IsoMaker_iso"
+                                    $msgSummary = Get-AIOString 'isomaker.summary_err_hdr'
+                                }
+                                $postBuildStatus = if ($script:IsoMaker_verificationResult.Valid) { Get-AIOString 'isomaker.postbuild_ok' } else { Get-AIOString 'isomaker.postbuild_err' }
+                                $msgSummary += Get-AIOString 'isomaker.summary_stats' $cFiles $cDirs $strBefore $strAfter $strSaved $script:IsoMaker_iso $postBuildStatus
+                                if (-not $script:IsoMaker_verificationResult.Valid) {
+                                    $msgSummary += "`n" + (($script:IsoMaker_verificationResult.Errors | ForEach-Object { " - $_" }) -join "`n")
+                                }
+                                if ($backupRestored) {
+                                    $msgSummary += "`n`nSe restauro la version anterior de la ISO porque fallo la verificacion post-build o el calculo SHA-256."
+                                }
+                                if ($script:IsoMaker_verificationResult.Warnings.Count -gt 0) {
+                                    $msgSummary += (Get-AIOString 'isomaker.summary_warnings_hdr') + (($script:IsoMaker_verificationResult.Warnings | ForEach-Object { " - $_" }) -join "`n")
+                                }
+                                if ($hashOk) {
+                                    $msgSummary += "`n`nSHA-256:`n$script:IsoMaker_lastBuildHash"
+                                }
+                                $summaryTitle = if ($script:IsoMaker_verificationResult.Valid -and $hashOk) { Get-AIOString 'isomaker.summary_title_ok' } else { Get-AIOString 'isomaker.summary_title_warn' }
+                                $summaryIcon  = if ($script:IsoMaker_verificationResult.Valid -and $hashOk) { 'Information' } else { 'Warning' }
+                                [System.Windows.Forms.MessageBox]::Show($msgSummary, $summaryTitle, 'OK', $summaryIcon)
                             } catch {
-                                $script:IsoMaker_lastBuildHash = "ERROR: $($_.Exception.Message)"
-                            } finally {
-                                if ($null -ne $script:IsoMaker_hashPS) { try { $script:IsoMaker_hashPS.Dispose() } catch {} }
-                                if ($null -ne $script:IsoMaker_hashRS) { try { $script:IsoMaker_hashRS.Close(); $script:IsoMaker_hashRS.Dispose() } catch {} }
-                                $script:IsoMaker_hashPS = $null; $script:IsoMaker_hashRS = $null; $script:IsoMaker_hashHandle = $null
-                            }
-
-                            if ($script:IsoMaker_lastBuildHash -and $script:IsoMaker_lastBuildHash -notmatch '^ERROR') {
-                                Write-IsoMakerLog -LogLevel ACTION -Message "ISO_Maker: SHA-256 calculado: $script:IsoMaker_lastBuildHash"
-                            } else {
-                                Write-IsoMakerLog -LogLevel WARN -Message "ISO_Maker: Fallo el calculo del hash SHA-256: $script:IsoMaker_lastBuildHash"
-                            }
-
-& $script:IsoMaker_SetPhase 'Verificando estructura de la ISO generada...' ($uiCyan)
-$script:IsoMaker_verificationResult = & $script:IsoMaker_TestIsoImage `
-    -IsoPath $script:IsoMaker_iso `
-    -BootProfile $script:IsoMaker_buildBootProfile `
-    -RequireInstallImage ([bool]$script:IsoMaker_requireInstallImage) `
-    -ExpectedFiles @($script:IsoMaker_expectedIsoFiles) `
-    -ExpectedVolumeLabel $label
-$script:IsoMaker_cleanLogBuilder.AppendLine('') | Out-Null
-$script:IsoMaker_cleanLogBuilder.AppendLine('VALIDACION POST-BUILD:') | Out-Null
-foreach($check in @($script:IsoMaker_verificationResult.Checks)) {
-    $script:IsoMaker_cleanLogBuilder.AppendLine(" - $($check.Item): $(if($check.Present){'CORRECTO'}else{'FALTA'})") | Out-Null
-}
-if ($script:IsoMaker_verificationResult.Errors.Count -gt 0) {
-    foreach($verifyError in $script:IsoMaker_verificationResult.Errors) { $script:IsoMaker_cleanLogBuilder.AppendLine(" - ERROR: $verifyError") | Out-Null }
-}
-if ($script:IsoMaker_verificationResult.Warnings.Count -gt 0) {
-    foreach($verifyWarning in $script:IsoMaker_verificationResult.Warnings) { $script:IsoMaker_cleanLogBuilder.AppendLine(" - ADVERTENCIA: $verifyWarning") | Out-Null }
-}
-if (-not $script:IsoMaker_verificationResult.Valid) {
-    Write-IsoMakerLog -LogLevel ERROR -Message "ISO_Maker: La ISO se creo, pero fallo la validacion post-build: $($script:IsoMaker_verificationResult.Errors -join ' | ')"
-    & $script:IsoMaker_SetPhase 'ISO creada con advertencias: fallo la validacion post-build.' ([System.Drawing.Color]::Orange)
-} else {
-    Write-IsoMakerLog -LogLevel ACTION -Message 'ISO_Maker: Validacion post-build completada correctamente.'
-}
-
-                            $fullLogText = $script:IsoMaker_cleanLogBuilder.ToString()
-
-                            # ==============================================================================
-                            # LIMPIEZA DE LOG (OSCDIMG)
-                            # ==============================================================================
-                            # 1. Agrupar la cabecera: Unir "Premastering Utility" con "Copyright"
-                            $fullLogText = $fullLogText -replace "(?im)(Premastering Utility)\s+(Copyright)", "`$1`r`n`$2"
-
-                            # 2. Agrupar las líneas de "Scanning source tree" (absorbiendo espacios invisibles finales)
-                            $fullLogText = [regex]::Replace($fullLogText, '(?im)(Scanning source tree[^\r\n]*)\r?\n\s*(Scanning source tree complete)', "`$1`r`n`$2")
-
-                            # 3. Agrupar las líneas de "Computing directory information"
-                            $fullLogText = [regex]::Replace($fullLogText, '(?im)(Computing directory information[^\r\n]*)\r?\n\s*(Computing directory information complete)', "`$1`r`n`$2")
-							
-                            # 4. Fijar estrictamente el espaciado alrededor del porcentaje.
-                            $fullLogText = [regex]::Replace($fullLogText, '(?im)\s*(100% complete)\s+', "`r`n`r`n`$1`r`n`r`n")
-
-                            # 5. Reducir cualquier exceso de saltos de línea (3 o más) a exactamente una línea en blanco (\r\n\r\n) en el resto del documento
-                            $fullLogText = [regex]::Replace($fullLogText, '(\r?\n){3,}', "`r`n`r`n")
-
-                            # 6. (Opcional) Restaurar un salto doble para separar el comando de la cabecera oscdimg
-                            $fullLogText = $fullLogText -replace "----------------\r?\nOSCDIMG", "----------------`r`n`r`nOSCDIMG"
-
-                            $script:IsoMaker_lastBuildLog = $fullLogText
-
-                            try {
-                                $timestamp   = Get-Date -Format "yyyyMMdd_HHmmss"
-                                $logFileName = "ISO_Build_$timestamp.log"
-                                if ($null -ne $script:IsoMaker_logDir) {
-                                    $logPath = Join-Path $script:IsoMaker_logDir $logFileName
-                                    $fullLogText | Out-File -FilePath $logPath -Encoding utf8 -Force
-                                    Write-IsoMakerLog -LogLevel ACTION -Message "ISO_Maker: Log de compilacion guardado en: $logPath"
+                                $hashTickErr = $_.Exception.Message
+                                Write-IsoMakerLog -LogLevel ERROR -Message "ISO_Maker: Error critico durante el cierre post-build (hash/verificacion): $hashTickErr"
+                                if ($script:IsoMaker_outputTransactionStarted) {
+                                    & $script:IsoMaker_FinalizeIsoOutput $false
                                 }
-                            } catch {}
-
-                            $rxOptsCI  = [System.Text.RegularExpressions.RegexOptions]::Compiled -bor
-                                         [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
-                            $mScanFull = [regex]::Match($fullLogText, 'Scanning source tree complete \((\d+) files in (\d+) directories\)', $rxOptsCI)
-                            $mImgBefor = [regex]::Match($fullLogText, 'Image file is (\d+) bytes',                                          $rxOptsCI)
-                            $mOptSaved = [regex]::Match($fullLogText, '(Storage optimization saved [^\r\n]+)',                               $rxOptsCI)
-                            $mImgAfter = [regex]::Match($fullLogText, 'After optimization, image file is (\d+) bytes',                      $rxOptsCI)
-                            $mSpcSaved = [regex]::Match($fullLogText, 'Space saved.*?=\s*(\d+)',                                             $rxOptsCI)
-
-                            $cFiles  = if ($mScanFull.Success) { $mScanFull.Groups[1].Value } else { "0" }
-                            $cDirs   = if ($mScanFull.Success) { $mScanFull.Groups[2].Value } else { "0" }
-                            $bBefore = if ($mImgBefor.Success) { [long]$mImgBefor.Groups[1].Value } else { 0 }
-                            $bAfter  = if ($mImgAfter.Success) { [long]$mImgAfter.Groups[1].Value } else { 0 }
-                            $bSaved  = if ($mSpcSaved.Success) { [long]$mSpcSaved.Groups[1].Value } else { 0 }
-
-                            $fmt = { param($b) if ($b -ge 1GB) { "$([math]::Round($b/1GB,2)) GB" } elseif ($b -ge 1MB) { "$([math]::Round($b/1MB,2)) MB" } else { "$b bytes" } }
-                            $strBefore = & $fmt $bBefore
-                            $strAfter  = & $fmt $bAfter
-                            $strSaved  = & $fmt $bSaved
-
-                            $btnExportLog.Enabled   = $true
-                            $btnExportLog.ForeColor = [System.Drawing.Color]::Silver
-                            if ($script:IsoMaker_verificationResult.Valid) {
-                                & $script:IsoMaker_SetPhase "ISO creada y verificada correctamente en: $script:IsoMaker_iso" ($uiGreen)
-                            } else {
-                                & $script:IsoMaker_SetPhase "ISO creada, pero con errores de verificacion: $script:IsoMaker_iso" ([System.Drawing.Color]::Orange)
+                                try {
+                                    & $script:IsoMaker_SetPhase "Error durante la verificacion post-build: $hashTickErr" ([System.Drawing.Color]::Crimson)
+                                    [System.Windows.Forms.MessageBox]::Show(
+                                        "Ocurrio un error durante la verificacion post-build de la ISO:`n`n$hashTickErr",
+                                        (Get-AIOString 'common.error_title'),
+                                        'OK',
+                                        'Error'
+                                    ) | Out-Null
+                                } catch {}
+                            } finally {
+                                # [FIX B3] Cleanup garantizado incluso ante excepcion
+                                & $script:IsoMaker_CleanupInjectedFiles
+                                & $script:IsoMaker_DisposeIsoProcess $false
+                                & $script:IsoMaker_RestoreCompileUI
                             }
-                            $btnOpenFolder.Visible = $true
-
-                            $lblFileInfo.Text = if ($mOptSaved.Success) {
-                                "$cFiles archivos | $cDirs directorios | Optimizacion: $($mOptSaved.Groups[1].Value.Replace('Storage optimization saved ',''))"
-                            } else {
-                                "$cFiles archivos | $cDirs directorios"
-                            }
-                            if ($bAfter -gt 0) { $lblSizeInfo.Text = Get-AIOString 'isomaker.size_final_fmt' $strAfter $bAfter }
-
-                            if ($script:IsoMaker_lastBuildHash -and $script:IsoMaker_lastBuildHash -notmatch '^ERROR') {
-                                $lblHashInfo.Text      = "SHA-256:`n$script:IsoMaker_lastBuildHash"
-                                $lblHashInfo.ForeColor = $uiGreen
-                            } else {
-                                $lblHashInfo.Text      = Get-AIOString 'isomaker.sha256_err'
-                                $lblHashInfo.ForeColor = [System.Drawing.Color]::Orange
-                            }
-
-                            $form.Refresh()
-
-                            if ($script:IsoMaker_verificationResult.Valid) {
-                                Write-IsoMakerLog -LogLevel ACTION -Message "ISO_Maker: ISO generada y verificada correctamente. Archivos: $cFiles | Tamaño final: $strAfter | Espacio ahorrado: $strSaved | Destino: $script:IsoMaker_iso"
-                                $msgSummary = Get-AIOString 'isomaker.summary_ok_hdr'
-                            } else {
-                                Write-IsoMakerLog -LogLevel WARN -Message "ISO_Maker: ISO generada, pero con errores de verificacion. Destino: $script:IsoMaker_iso"
-                                $msgSummary = Get-AIOString 'isomaker.summary_err_hdr'
-                            }
-                            $postBuildStatus = if ($script:IsoMaker_verificationResult.Valid) { Get-AIOString 'isomaker.postbuild_ok' } else { Get-AIOString 'isomaker.postbuild_err' }
-                            $msgSummary += Get-AIOString 'isomaker.summary_stats' $cFiles $cDirs $strBefore $strAfter $strSaved $script:IsoMaker_iso $postBuildStatus
-                            if (-not $script:IsoMaker_verificationResult.Valid) {
-                                $msgSummary += "`n" + (($script:IsoMaker_verificationResult.Errors | ForEach-Object { " - $_" }) -join "`n")
-                            }
-                            if ($script:IsoMaker_verificationResult.Warnings.Count -gt 0) {
-                                $msgSummary += (Get-AIOString 'isomaker.summary_warnings_hdr') + (($script:IsoMaker_verificationResult.Warnings | ForEach-Object { " - $_" }) -join "`n")
-                            }
-                            if ($script:IsoMaker_lastBuildHash -and $script:IsoMaker_lastBuildHash -notmatch '^ERROR') {
-                                $msgSummary += "`n`nSHA-256:`n$script:IsoMaker_lastBuildHash"
-                            }
-                            $summaryTitle = if ($script:IsoMaker_verificationResult.Valid) { Get-AIOString 'isomaker.summary_title_ok' } else { Get-AIOString 'isomaker.summary_title_warn' }
-                            $summaryIcon  = if ($script:IsoMaker_verificationResult.Valid) { 'Information' } else { 'Warning' }
-                            [System.Windows.Forms.MessageBox]::Show($msgSummary, $summaryTitle, 'OK', $summaryIcon)
-
-                            # [FIX B3] Cleanup con orden correcto por profundidad
-                            & $script:IsoMaker_CleanupInjectedFiles
-
-                            & $script:IsoMaker_DisposeIsoProcess $false
-
-                            & $script:IsoMaker_RestoreCompileUI
                         })
                         $script:IsoMaker_hashTimer.Start()
 
                     # ==================== PATH ERROR ====================
                     } else {
+                        if ($null -ne $script:IsoMaker_buildDone) {
+                            try { $script:IsoMaker_buildDone.Dispose() } catch {}
+                            $script:IsoMaker_buildDone = $null
+                        }
                         $script:IsoMaker_cleanLogBuilder.AppendLine("`r`n=== ERRORES REPORTADOS ===") | Out-Null
                         $script:IsoMaker_cleanLogBuilder.AppendLine($script:IsoMaker_errLogBuilder.ToString()) | Out-Null
                         $script:IsoMaker_lastBuildLog = $script:IsoMaker_cleanLogBuilder.ToString()
@@ -3238,14 +3469,18 @@ if (-not $script:IsoMaker_verificationResult.Valid) {
         $sfd          = New-Object System.Windows.Forms.SaveFileDialog
         $sfd.Filter   = Get-AIOString 'isomaker.filter_log'
         $sfd.FileName = "ISO_Maker_Build_$(Get-Date -Format 'yyyyMMdd_HHmmss').txt"
-        if ($sfd.ShowDialog() -eq 'OK') {
-            try {
-                $script:IsoMaker_lastBuildLog | Out-File -FilePath $sfd.FileName -Encoding utf8 -Force
-                Write-IsoMakerLog -LogLevel ACTION -Message "ISO_Maker: Log exportado manualmente a: $($sfd.FileName)"
-                [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'isomaker.log_exported_body' $sfd.FileName), (Get-AIOString 'isomaker.log_exported_title'), 'OK', 'Information')
-            } catch {
-                [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'isomaker.log_export_err' $_.Exception.Message), (Get-AIOString 'common.error_title'), 'OK', 'Error')
+        try {
+            if ($sfd.ShowDialog() -eq 'OK') {
+                try {
+                    $script:IsoMaker_lastBuildLog | Out-File -LiteralPath $sfd.FileName -Encoding utf8 -Force
+                    Write-IsoMakerLog -LogLevel ACTION -Message "ISO_Maker: Log exportado manualmente a: $($sfd.FileName)"
+                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'isomaker.log_exported_body' $sfd.FileName), (Get-AIOString 'isomaker.log_exported_title'), 'OK', 'Information')
+                } catch {
+                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'isomaker.log_export_err' $_.Exception.Message), (Get-AIOString 'common.error_title'), 'OK', 'Error')
+                }
             }
+        } finally {
+            $sfd.Dispose()
         }
     })
 
@@ -3282,10 +3517,18 @@ if (-not $script:IsoMaker_verificationResult.Valid) {
         $script:IsoMaker_sizePS    = $null; $script:IsoMaker_dismPS    = $null
         $script:IsoMaker_sizeRS    = $null; $script:IsoMaker_dismRS    = $null
 
-        # Si hay compilacion activa, pedir confirmacion antes de abortar
-        if ($null -ne $script:IsoMaker_isoProc -and -not $script:IsoMaker_isoProc.HasExited) {
+        # Si hay compilacion activa o fase asincronica de hash SHA-256 / verificacion, pedir confirmacion antes de abortar
+        $isCompiling = ($null -ne $script:IsoMaker_isoProc -and -not $script:IsoMaker_isoProc.HasExited)
+        $isHashing   = ($null -ne $script:IsoMaker_hashTimer) -or
+                       ($null -ne $script:IsoMaker_hashHandle -and -not $script:IsoMaker_hashHandle.IsCompleted)
+        if ($isCompiling -or $isHashing) {
+            $closePrompt = if ($isCompiling) {
+                "La ISO se esta compilando en este momento.`nSi sales ahora, la operacion se cancelara, se eliminara la salida parcial y se restaurara la version anterior cuando corresponda.`n`n¿Deseas forzar la salida?"
+            } else {
+                "El calculo de hash SHA-256 y la verificacion post-build siguen en curso.`nSi sales ahora, la verificacion se interrumpira, la salida pendiente se descartara y se restaurara la version anterior cuando corresponda.`n`n¿Deseas forzar la salida?"
+            }
             $res = [System.Windows.Forms.MessageBox]::Show(
-                "La ISO se esta compilando en este momento.`nSi sales ahora, la operacion se cancelara, se eliminara la salida parcial y se restaurara la version anterior cuando corresponda.`n`n¿Deseas forzar la salida?",
+                $closePrompt,
                 "Advertencia de Interrupcion",
                 [System.Windows.Forms.MessageBoxButtons]::YesNo,
                 [System.Windows.Forms.MessageBoxIcon]::Warning
@@ -3293,7 +3536,8 @@ if (-not $script:IsoMaker_verificationResult.Valid) {
             if ($res -eq 'No') {
                 $e.Cancel = $true
             } else {
-                Write-IsoMakerLog -LogLevel WARN -Message "ISO_Maker: El usuario forzo el cierre de la aplicacion durante la compilacion."
+                $phaseDesc = if ($isCompiling) { 'compilacion' } else { 'calculo SHA-256/verificacion' }
+                Write-IsoMakerLog -LogLevel WARN -Message "ISO_Maker: El usuario forzo el cierre de la aplicacion durante la fase de $phaseDesc."
 
                 if ($null -ne $script:IsoMaker_pollTimer) {
                     try { $script:IsoMaker_pollTimer.Stop(); $script:IsoMaker_pollTimer.Dispose() } catch {}
@@ -3309,6 +3553,7 @@ if (-not $script:IsoMaker_verificationResult.Valid) {
                 }
                 if ($null -ne $script:IsoMaker_hashPS) { try { $script:IsoMaker_hashPS.Stop(); $script:IsoMaker_hashPS.Dispose() } catch {}; $script:IsoMaker_hashPS = $null }
                 if ($null -ne $script:IsoMaker_hashRS) { try { $script:IsoMaker_hashRS.Close(); $script:IsoMaker_hashRS.Dispose() } catch {}; $script:IsoMaker_hashRS = $null }
+                $script:IsoMaker_hashHandle = $null
 
                 & $script:IsoMaker_DisposeIsoProcess $true
                 [void](& $script:IsoMaker_CaptureInterruptedBuildLog 'INTERRUMPIDO POR CIERRE FORZADO' 'ISO_Build_INTERRUPTED')
@@ -3342,8 +3587,10 @@ if (-not $script:IsoMaker_verificationResult.Valid) {
             & $script:IsoMaker_CleanupInjectedFiles
             & $script:IsoMaker_FinalizeIsoOutput $false
 
-            # Liberar ToolTip solo cuando el cierre realmente continuara.
-            if ($null -ne $tip -and -not $tip.IsDisposed) { try { $tip.Dispose() } catch {} }
+            # Liberar Timer de animacion y ToolTips solo cuando el cierre realmente continuara.
+            if ($null -ne $cdTimer) { try { $cdTimer.Stop(); $cdTimer.Dispose() } catch {}; $cdTimer = $null }
+            if ($null -ne $uiToolTip) { try { $uiToolTip.Dispose() } catch {}; $uiToolTip = $null }
+            if ($null -ne $tip) { try { $tip.Dispose() } catch {}; $tip = $null }
             Write-IsoMakerLog -LogLevel INFO -Message "ISO_Maker: Sesion finalizada. Formulario cerrado por el usuario."
         }
     })

@@ -42,95 +42,222 @@
 # ==============================================================================
 
 # =============================================
+#  HELPERS VISUALES (Guardar Cambios)
+# =============================================
+function Format-AIOSaveBytes {
+    param([int64]$Bytes)
+    if ($Bytes -lt 0) { return '' }
+    $ci = [System.Globalization.CultureInfo]::InvariantCulture
+    if ($Bytes -ge 1GB) { return ([string]::Format($ci, '{0:0.00} GB', ($Bytes / 1GB))) }
+    if ($Bytes -ge 1MB) { return ([string]::Format($ci, '{0:0.0} MB', ($Bytes / 1MB))) }
+    if ($Bytes -ge 1KB) { return ([string]::Format($ci, '{0:0.0} KB', ($Bytes / 1KB))) }
+    return "$Bytes B"
+}
+
+function Write-AIOSaveBanner {
+    param(
+        [Parameter(Mandatory = $true)][string]$Title,
+        [string]$Subtitle = '',
+        [ConsoleColor]$BorderColor = [ConsoleColor]::Cyan,
+        [ConsoleColor]$TitleColor = [ConsoleColor]::Cyan,
+        [int]$Width = 76
+    )
+    $cleanTitle = $Title.Trim()
+    $sep = '=' * $Width
+    Write-Host $sep -ForegroundColor $BorderColor
+    $titlePad = [Math]::Max(0, [int][Math]::Floor(($Width - $cleanTitle.Length) / 2))
+    Write-Host ((' ' * $titlePad) + $cleanTitle) -ForegroundColor $TitleColor
+    if (-not [string]::IsNullOrWhiteSpace($Subtitle)) {
+        $cleanSub = $Subtitle.Trim()
+        $subPad = [Math]::Max(0, [int][Math]::Floor(($Width - $cleanSub.Length) / 2))
+        Write-Host ((' ' * $subPad) + $cleanSub) -ForegroundColor Gray
+    }
+    Write-Host $sep -ForegroundColor $BorderColor
+}
+
+function Write-AIOSaveField {
+    param(
+        [Parameter(Mandatory = $true)][string]$Label,
+        [AllowEmptyString()][string]$Value = '',
+        [ConsoleColor]$ValueColor = [ConsoleColor]::White,
+        [int]$LabelWidth = 18
+    )
+    $paddedLabel = $Label.PadRight($LabelWidth)
+    Write-Host "  $paddedLabel : " -ForegroundColor Gray -NoNewline
+    Write-Host $Value -ForegroundColor $ValueColor
+}
+
+# =============================================
 #  FUNCIONES DE ACCION (Guardar Cambios)
 # =============================================
 function Save-Changes {
-    param ([string]$Mode) # 'Commit', 'Append' o 'NewWim'
+    param (
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('Commit', 'Append', 'NewWim')]
+        [string]$Mode
+    )
 
     Write-Log -LogLevel INFO -Message "SaveManager: Solicitud de guardado iniciada. Modo solicitado: [$Mode]"
 
     # 1. Validacion de Montaje
-    if ($Script:IMAGE_MOUNTED -eq 0) { 
+    if ($Script:IMAGE_MOUNTED -eq 0) {
         Write-Log -LogLevel WARN -Message "SaveManager: Operacion rechazada. No hay ninguna imagen montada en el sistema."
-        Write-Warning (Get-AIOString 'save.no_image_mounted'); Pause; return 
+        Write-Warning (Get-AIOString 'save.no_image_mounted')
+        Pause
+        return
     }
 
-    # 2. BLOQUEO VHD (Como discutimos antes)
+    # 2. BLOQUEO VHD (Guardado automatico en tiempo real)
     if ($Script:IMAGE_MOUNTED -eq 2) {
         Write-Log -LogLevel INFO -Message "SaveManager: Operacion omitida. El usuario esta trabajando sobre un VHD/VHDX (Guardado en tiempo real)."
         Clear-Host
-        Write-Warning (Get-AIOString 'save.vhd_warn')
-        Write-Host (Get-AIOString 'save.vhd_realtime') -ForegroundColor Cyan
-        Write-Host (Get-AIOString 'save.vhd_no_commit') -ForegroundColor Gray
-        Write-Host (Get-AIOString 'save.vhd_unmount_hint') -ForegroundColor Yellow
+        Write-AIOSaveBanner -Title (Get-AIOString 'save.vhd_title') -Subtitle (Get-AIOString 'save.vhd_subtitle') -BorderColor Yellow -TitleColor Yellow
+        Write-Host ""
+        Write-AIOSaveField -Label (Get-AIOString 'save.lbl_mount_dir') -Value $Script:MOUNT_DIR -ValueColor Cyan
+        Write-Host ""
+        Write-AIOWrappedHost ("  " + (Get-AIOString 'save.vhd_warn')) -ForegroundColor Yellow
+        Write-AIOWrappedHost ("  - " + (Get-AIOString 'save.vhd_realtime')) -ForegroundColor Cyan
+        Write-AIOWrappedHost ("  - " + (Get-AIOString 'save.vhd_no_commit')) -ForegroundColor Gray
+        Write-AIOWrappedHost ("  - " + (Get-AIOString 'save.vhd_unmount_hint')) -ForegroundColor White
+        Write-Host ""
         Pause
         return
     }
 
-    Write-Host (Get-AIOString 'save.preparing') -ForegroundColor Cyan
-    Write-Log -LogLevel INFO -Message "SaveManager: Asegurando que las colmenas de registro (Hives) esten desmontadas antes de llamar a DISM."
-    Unmount-Hives
-
     # 3. BLOQUEO ESD
-    # Verificamos si la extension original era .esd
     $isEsd = ($Script:WIM_FILE_PATH -match '\.esd$')
-
     if ($isEsd -and ($Mode -match 'Commit|Append|NewWim')) {
         Write-Log -LogLevel WARN -Message "SaveManager: Bloqueo de seguridad activado. Intento de escritura directa ('$Mode') sobre un archivo de compresion solida (.ESD)."
         Clear-Host
-        Write-Host "=======================================================" -ForegroundColor Yellow
-        Write-Host (Get-AIOString 'save.esd_title') -ForegroundColor Yellow
-        Write-Host "=======================================================" -ForegroundColor Yellow
+        Write-AIOSaveBanner -Title (Get-AIOString 'save.esd_title').Trim() -BorderColor Yellow -TitleColor Yellow
         Write-Host ""
-        Write-Host (Get-AIOString 'save.esd_attempted' $Mode) -ForegroundColor Red
+        Write-AIOWrappedHost ("  " + (Get-AIOString 'save.esd_attempted' $Mode)) -ForegroundColor Red
         Write-Host ""
-        Write-Host (Get-AIOString 'save.esd_tech_header') -ForegroundColor Cyan
-        Write-Host (Get-AIOString 'save.esd_tech_line1') -ForegroundColor Gray
-        Write-Host (Get-AIOString 'save.esd_tech_line2') -ForegroundColor Gray
+        Write-AIOWrappedHost ("  " + (Get-AIOString 'save.esd_tech_header')) -ForegroundColor Cyan
+        Write-AIOWrappedHost ("  - " + (Get-AIOString 'save.esd_tech_line1')) -ForegroundColor Gray
+        Write-AIOWrappedHost ("  - " + (Get-AIOString 'save.esd_tech_line2')) -ForegroundColor Gray
         Write-Host ""
         Pause
         return
     }
 
-    # 4. Logica Original
-    if ($Mode -eq 'Commit') {
-        Clear-Host
-        Write-Host (Get-AIOString 'save.commit_start' $Script:MOUNTED_INDEX) -ForegroundColor Yellow
-        Write-Host (Get-AIOString 'save.commit_wait') -ForegroundColor Gray
-        Write-Log -LogLevel ACTION -Message "SaveManager: Ejecutando DISM /Commit-Image para sobrescribir el indice $Script:MOUNTED_INDEX."
-        dism /commit-image /mountdir:"$Script:MOUNT_DIR"
+    $wimSizeBeforeText = ''
+    if ($Script:WIM_FILE_PATH -and (Test-Path -LiteralPath $Script:WIM_FILE_PATH -PathType Leaf)) {
+        try {
+            $wimSizeBeforeText = Format-AIOSaveBytes -Bytes (Get-Item -LiteralPath $Script:WIM_FILE_PATH -ErrorAction Stop).Length
+        } catch {}
     }
-    elseif ($Mode -eq 'Append') {
+
+    # 4. Flujos por Modo
+    if ($Mode -eq 'Commit' -or $Mode -eq 'Append') {
+        $bannerTitle = if ($Mode -eq 'Commit') { Get-AIOString 'save.commit_title' } else { Get-AIOString 'save.append_title' }
+        $bannerSub   = if ($Mode -eq 'Commit') { Get-AIOString 'save.commit_subtitle' } else { Get-AIOString 'save.append_subtitle' }
+        $idxLabel    = if ($Mode -eq 'Commit') { Get-AIOString 'save.lbl_index' } else { Get-AIOString 'save.lbl_base_index' }
+
         Clear-Host
-        Write-Host (Get-AIOString 'save.append_start') -ForegroundColor Yellow
-        Write-Host (Get-AIOString 'save.append_wait') -ForegroundColor Gray
-        Write-Log -LogLevel ACTION -Message "SaveManager: Ejecutando DISM /Commit-Image /Append para crear un indice nuevo en la imagen."
-        dism /commit-image /mountdir:"$Script:MOUNT_DIR" /append
+        Write-AIOSaveBanner -Title $bannerTitle -Subtitle $bannerSub -BorderColor Cyan -TitleColor Cyan
+        Write-Host ""
+        Write-AIOSaveField -Label (Get-AIOString 'save.lbl_wim_file') -Value $Script:WIM_FILE_PATH -ValueColor White
+        Write-AIOSaveField -Label $idxLabel -Value "#$($Script:MOUNTED_INDEX)" -ValueColor Cyan
+        Write-AIOSaveField -Label (Get-AIOString 'save.lbl_mount_dir') -Value $Script:MOUNT_DIR -ValueColor Gray
+        if ($wimSizeBeforeText) {
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_current_size') -Value $wimSizeBeforeText -ValueColor Yellow
+        }
+        Write-Host ""
+        Write-Host ('-' * 76) -ForegroundColor DarkGray
+        Write-Host (Get-AIOString 'save.preparing') -ForegroundColor Cyan
+        Write-Log -LogLevel INFO -Message "SaveManager: Asegurando que las colmenas de registro (Hives) esten desmontadas antes de llamar a DISM."
+        Unmount-Hives
+
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        if ($Mode -eq 'Commit') {
+            Write-AIOWrappedHost (Get-AIOString 'save.commit_start' $Script:MOUNTED_INDEX) -ForegroundColor Yellow
+            Write-AIOWrappedHost (Get-AIOString 'save.commit_wait') -ForegroundColor Gray
+            Write-Host ""
+            Write-Log -LogLevel ACTION -Message "SaveManager: Ejecutando DISM /Commit-Image para sobrescribir el indice $Script:MOUNTED_INDEX."
+            $saveResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR")
+        } else {
+            Write-AIOWrappedHost (Get-AIOString 'save.append_start') -ForegroundColor Yellow
+            Write-AIOWrappedHost (Get-AIOString 'save.append_wait') -ForegroundColor Gray
+            Write-Host ""
+            Write-Log -LogLevel ACTION -Message "SaveManager: Ejecutando DISM /Commit-Image /Append para crear un indice nuevo en la imagen."
+            $saveResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR", '/Append')
+        }
+        $sw.Stop()
+        $dismExitCode = $saveResult.ExitCode
+
+        $sizeAfterText = ''
+        if ($Script:WIM_FILE_PATH -and (Test-Path -LiteralPath $Script:WIM_FILE_PATH -PathType Leaf)) {
+            try {
+                $sizeAfterText = Format-AIOSaveBytes -Bytes (Get-Item -LiteralPath $Script:WIM_FILE_PATH -ErrorAction Stop).Length
+            } catch {}
+        }
+        $sizeChangeText = if ($wimSizeBeforeText -and $sizeAfterText) { "$wimSizeBeforeText -> $sizeAfterText" } elseif ($sizeAfterText) { $sizeAfterText } else { '' }
+
+        Write-Host ""
+        if ($dismExitCode -eq 0) {
+            Write-AIOSaveBanner -Title (Get-AIOString 'save.done_title') -BorderColor Green -TitleColor Green
+            Write-Host ""
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_status') -Value (Get-AIOString 'save.saved_ok') -ValueColor Green
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_wim_file') -Value $Script:WIM_FILE_PATH -ValueColor White
+            Write-AIOSaveField -Label $idxLabel -Value "#$($Script:MOUNTED_INDEX)" -ValueColor Cyan
+            if ($sizeChangeText) {
+                Write-AIOSaveField -Label (Get-AIOString 'save.lbl_size_change') -Value $sizeChangeText -ValueColor Yellow
+            }
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_elapsed') -Value $sw.Elapsed.ToString('hh\:mm\:ss') -ValueColor Gray
+            Write-Host ""
+            Write-Log -LogLevel INFO -Message "SaveManager: Cambios ($Mode) guardados exitosamente en la imagen original ($sizeChangeText, $($sw.Elapsed.ToString('hh\:mm\:ss')))."
+        } else {
+            Write-AIOSaveBanner -Title (Get-AIOString 'save.fail_title') -BorderColor Red -TitleColor Red
+            Write-Host ""
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_status') -Value (Get-AIOString 'save.save_failed' $dismExitCode) -ValueColor Red
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_elapsed') -Value $sw.Elapsed.ToString('hh\:mm\:ss') -ValueColor Gray
+            Write-Host ""
+            Write-Log -LogLevel ERROR -Message "SaveManager: Fallo en DISM al guardar cambios ($Mode). Codigo: $dismExitCode"
+        }
+        Pause
+        return
     }
-    elseif ($Mode -eq 'NewWim') {
+
+    if ($Mode -eq 'NewWim') {
         Clear-Host
-        Write-Host (Get-AIOString 'save.newwim_header') -ForegroundColor Cyan
-        Write-Log -LogLevel INFO -Message "SaveManager: Modo NewWim (Capture-Image) activado. Solicitando ruta de destino y metadatos."
-        
+        Write-AIOSaveBanner -Title (Get-AIOString 'save.newwim_title') -Subtitle (Get-AIOString 'save.newwim_subtitle') -BorderColor Green -TitleColor Green
+        Write-Host ""
+        Write-AIOSaveField -Label (Get-AIOString 'save.lbl_wim_file') -Value $Script:WIM_FILE_PATH -ValueColor White
+        Write-AIOSaveField -Label (Get-AIOString 'save.lbl_base_index') -Value "#$($Script:MOUNTED_INDEX)" -ValueColor Cyan
+        Write-AIOSaveField -Label (Get-AIOString 'save.lbl_mount_dir') -Value $Script:MOUNT_DIR -ValueColor Gray
+        Write-Host ""
+        Write-Host (Get-AIOString 'save.preparing') -ForegroundColor Cyan
+        Write-Log -LogLevel INFO -Message "SaveManager: Modo NewWim (Capture-Image) activado. Descargando hives antes de solicitar destino y metadatos."
+        Unmount-Hives
+
         # 1. Seleccionar destino
         if ($Script:WIM_FILE_PATH) {
-            $wimFileObject = Get-Item -Path $Script:WIM_FILE_PATH
-            $baseName = $wimFileObject.BaseName
-            $dirName = $wimFileObject.DirectoryName
+            try {
+                $wimFileObject = Get-Item -LiteralPath $Script:WIM_FILE_PATH -ErrorAction Stop
+                $baseName = $wimFileObject.BaseName
+                $dirName = $wimFileObject.DirectoryName
+            } catch {
+                Write-Log -LogLevel ERROR -Message "SaveManager: No se pudo acceder al archivo WIM origen '$($Script:WIM_FILE_PATH)': $($_.Exception.Message)"
+                Write-AIOWrappedWarning $_.Exception.Message
+                Pause
+                return
+            }
         } else {
             $baseName = "Imagen"
             $dirName = "C:\"
         }
-        
+
         $DEFAULT_DEST_PATH = Join-Path $dirName "${baseName}_MOD.wim"
-        
+
         $DEST_WIM_PATH = Select-SavePathDialog -Title (Get-AIOString 'save.newwim_dialog_title') -Filter (Get-AIOString 'save.wim_filter') -DefaultFileName $DEFAULT_DEST_PATH
-        if (-not $DEST_WIM_PATH) { 
+        if (-not $DEST_WIM_PATH) {
             Write-Log -LogLevel INFO -Message "SaveManager: El usuario cancelo la seleccion de la ruta destino para NewWim."
-            Write-Warning (Get-AIOString 'common.operation_cancelled'); return 
+            Write-Warning (Get-AIOString 'common.operation_cancelled')
+            Pause
+            return
         }
 
-        # =========================================================
         try {
             $destParent = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($DEST_WIM_PATH))
             $parentIdentity = Get-AIOFileIdentity $destParent
@@ -140,20 +267,16 @@ function Save-Changes {
             if ((Test-AIOPathWithin $parentIdentity.Path $mountIdentity.Path) -or ($previous -and $previous.Id -eq $sourceIdentity.Id)) {
                 throw (Get-AIOString 'errors.e316')
             }
-        } catch { Write-Warning $_.Exception.Message; Pause; return }
+        } catch {
+            Write-AIOWrappedWarning $_.Exception.Message
+            Pause
+            return
+        }
 
-        #  Auto-Detección de Edición y Petición de Metadatos
-        #  (Reutiliza la edicion efectiva del Dashboard y la descripcion
-        #  del catalogo central, sin depender de haber abierto otro menu).
-        # =========================================================
+        # 2. Auto-deteccion de Edicion y Metadatos
         Write-Host (Get-AIOString 'save.reading_os_meta') -ForegroundColor Yellow
         $defaultName = "Custom Image"
-        # La descripcion se escribe dentro del WIM: se toma siempre en el idioma base para que
-        # no cambie segun el idioma de la interfaz.
         $defaultDesc = Invoke-AIOWithBaseLanguage { Get-AIOString 'save.default_desc_fmt' (Get-Date -Format 'yyyy-MM-dd') }
-        # Reutiliza los metadatos del Dashboard (nombre efectivo segun build y edicion,
-        # ya normalizado para Windows 10/11, Cloud, Server y WinPE). Una cache valida
-        # evita otra lectura de SOFTWARE; ForceMenuRefresh solicita actualizarla.
         $dashMeta = $null
         try {
             if (Get-Command Get-AIOCachedDashboardMetadata -ErrorAction SilentlyContinue) {
@@ -168,21 +291,28 @@ function Save-Changes {
             Write-Log -LogLevel WARN -Message "SaveManager: No se pudo auto-detectar la edicion con los metadatos del Dashboard: $($_.Exception.Message)"
         }
 
-        # El nombre proviene del Dashboard; la descripcion se conserva literalmente
-        # del catalogo, usando la edicion efectiva y una coincidencia exacta.
-        # Cargar aqui el catalogo no requiere haber abierto Cambio-Edicion-Menu.
         try {
             $effectiveEdition = if ($null -ne $dashMeta) { ([string]$dashMeta.Edition).Trim() } else { '' }
             if ($effectiveEdition -and -not (Test-AIODashboardValueUnavailable $effectiveEdition)) {
                 $catalogPath = Join-Path $PSScriptRoot 'Catalogos\Ediciones.ps1'
                 if (Test-Path -LiteralPath $catalogPath -PathType Leaf) {
-                    # Descripcion del catalogo en idioma base (se guarda dentro del WIM).
-                    Invoke-AIOWithBaseLanguage { . $catalogPath } | Out-Null
-                    $catalogEntry = $script:EditionCatalog | Where-Object {
-                        $_.EditionID -ieq $effectiveEdition
-                    } | Select-Object -First 1
-                    if ($null -ne $catalogEntry -and -not [string]::IsNullOrWhiteSpace([string]$catalogEntry.Description)) {
-                        $defaultDesc = [string]$catalogEntry.Description
+                    $savedCatalogVar = Get-Variable -Name EditionCatalog -Scope Script -ErrorAction SilentlyContinue
+                    $hadSavedCatalog = ($null -ne $savedCatalogVar)
+                    $savedCatalogValue = if ($hadSavedCatalog) { $savedCatalogVar.Value } else { $null }
+                    try {
+                        Invoke-AIOWithBaseLanguage { . $catalogPath } | Out-Null
+                        $catalogEntry = $script:EditionCatalog | Where-Object {
+                            $_.EditionID -ieq $effectiveEdition
+                        } | Select-Object -First 1
+                        if ($null -ne $catalogEntry -and -not [string]::IsNullOrWhiteSpace([string]$catalogEntry.Description)) {
+                            $defaultDesc = [string]$catalogEntry.Description
+                        }
+                    } finally {
+                        if ($hadSavedCatalog) {
+                            $script:EditionCatalog = $savedCatalogValue
+                        } else {
+                            Remove-Variable -Name EditionCatalog -Scope Script -ErrorAction SilentlyContinue
+                        }
                     }
                 }
             }
@@ -190,31 +320,54 @@ function Save-Changes {
             Write-Log -LogLevel WARN -Message "SaveManager: No se pudo leer la descripcion del catalogo; se conserva la descripcion generica. $($_.Exception.Message)"
         }
 
-        # Fallback historico si los metadatos no estan disponibles pero la imagen WIM base tiene info
         if ($defaultName -eq "Custom Image") {
             try {
                 $info = Get-WindowsImage -ImagePath $Script:WIM_FILE_PATH -Index $Script:MOUNTED_INDEX -ErrorAction SilentlyContinue
                 if ($info -and $info.ImageName) { $defaultName = $info.ImageName }
             } catch {}
         }
-        
+
+        Write-Host ""
+        Write-AIOSaveField -Label (Get-AIOString 'save.lbl_destination') -Value $DEST_WIM_PATH -ValueColor Green
         Write-Host ""
         $IMAGE_NAME = Read-Host (Get-AIOString 'save.prompt_name' $defaultName)
         if ([string]::IsNullOrWhiteSpace($IMAGE_NAME)) { $IMAGE_NAME = $defaultName }
 
-        Write-Host (Get-AIOString 'save.default_desc_label') -ForegroundColor Cyan -NoNewline
+        Write-Host ("  " + (Get-AIOString 'save.default_desc_label')) -ForegroundColor Cyan -NoNewline
         Write-Host $defaultDesc -ForegroundColor Gray
         $IMAGE_DESC = Read-Host (Get-AIOString 'save.prompt_desc')
         if ([string]::IsNullOrWhiteSpace($IMAGE_DESC)) { $IMAGE_DESC = $defaultDesc }
-        
-        Write-Host (Get-AIOString 'save.capture_start') -ForegroundColor Yellow
-        Write-Host (Get-AIOString 'save.capture_wait') -ForegroundColor Gray
-        Write-Log -LogLevel ACTION -Message "SaveManager: Ejecutando DISM /Capture-Image desde la carpeta de montaje hacia '$DEST_WIM_PATH' (Nombre: $IMAGE_NAME)."
-        
-        $pending = Join-Path $destParent ('.captura-' + [Guid]::NewGuid().ToString('N') + '.wim')
+
         try {
             $source = Get-AIOWimContainerInfo -Path $Script:WIM_FILE_PATH
-            $bootable = ($source.BootIndex -gt 0 -and $source.BootIndex -eq $Script:MOUNTED_INDEX)
+        } catch {
+            Write-Log -LogLevel ERROR -Message "SaveManager: No se pudo leer el contenedor WIM origen '$($Script:WIM_FILE_PATH)': $($_.Exception.Message)"
+            Write-AIOWrappedWarning $_.Exception.Message
+            Pause
+            return
+        }
+        $bootable = ($source.BootIndex -gt 0 -and $source.BootIndex -eq $Script:MOUNTED_INDEX)
+        $bootableText = if ($bootable) { Get-AIOString 'common.yes' } else { Get-AIOString 'common.no' }
+
+        Clear-Host
+        Write-AIOSaveBanner -Title (Get-AIOString 'save.newwim_title') -Subtitle (Get-AIOString 'save.newwim_subtitle') -BorderColor Green -TitleColor Green
+        Write-Host ""
+        Write-AIOSaveField -Label (Get-AIOString 'save.lbl_mount_dir') -Value $Script:MOUNT_DIR -ValueColor Gray
+        Write-AIOSaveField -Label (Get-AIOString 'save.lbl_destination') -Value $DEST_WIM_PATH -ValueColor Green
+        Write-AIOSaveField -Label (Get-AIOString 'save.lbl_name') -Value $IMAGE_NAME -ValueColor Cyan
+        Write-AIOSaveField -Label (Get-AIOString 'save.lbl_description') -Value $IMAGE_DESC -ValueColor White
+        Write-AIOSaveField -Label (Get-AIOString 'save.lbl_compression') -Value (Get-AIOString 'save.val_compression_max') -ValueColor Gray
+        Write-AIOSaveField -Label (Get-AIOString 'save.lbl_bootable') -Value $bootableText -ValueColor Yellow
+        Write-Host ""
+        Write-Host ('-' * 76) -ForegroundColor DarkGray
+        Write-AIOWrappedHost (Get-AIOString 'save.capture_start') -ForegroundColor Yellow
+        Write-AIOWrappedHost (Get-AIOString 'save.capture_wait') -ForegroundColor Gray
+        Write-Host ""
+        Write-Log -LogLevel ACTION -Message "SaveManager: Ejecutando DISM /Capture-Image desde la carpeta de montaje hacia '$DEST_WIM_PATH' (Nombre: $IMAGE_NAME)."
+
+        $pending = Join-Path $destParent ('.captura-' + [Guid]::NewGuid().ToString('N') + '.wim')
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        try {
             $arguments = @('/Capture-Image', "/ImageFile:$pending", "/CaptureDir:$Script:MOUNT_DIR", "/Name:$IMAGE_NAME",
                 "/Description:$IMAGE_DESC", '/Compress:max', '/CheckIntegrity', "/ScratchDir:$Script:Scratch_DIR")
             if ($bootable) { $arguments += '/Bootable' }
@@ -226,28 +379,35 @@ function Save-Changes {
                 $outputInfo.BootIndex -ne [int]$bootable) { throw (Get-AIOString 'errors.e513') }
             if ((Get-AIOFileIdentity $destParent).Id -ne $parentIdentity.Id) { throw (Get-AIOString 'errors.e014') }
             Publish-AIOVerifiedFile $pending $DEST_WIM_PATH $previous
-            Write-Host (Get-AIOString 'save.capture_ok' $DEST_WIM_PATH) -ForegroundColor Green
-            Write-Log -LogLevel INFO -Message "SaveManager: Nueva copia verificada en '$DEST_WIM_PATH'."
+            $sw.Stop()
+
+            $destFileObj = Get-Item -LiteralPath $DEST_WIM_PATH -ErrorAction SilentlyContinue
+            $destSizeText = if ($destFileObj) { Format-AIOSaveBytes -Bytes $destFileObj.Length } else { Get-AIOString 'common.not_available' }
+
+            Write-Host ""
+            Write-AIOSaveBanner -Title (Get-AIOString 'save.capture_done_title') -BorderColor Green -TitleColor Green
+            Write-Host ""
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_status') -Value (Get-AIOString 'save.capture_ok' $DEST_WIM_PATH) -ValueColor Green
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_name') -Value $IMAGE_NAME -ValueColor Cyan
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_output_file') -Value $DEST_WIM_PATH -ValueColor White
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_final_size') -Value $destSizeText -ValueColor Yellow
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_bootable') -Value $bootableText -ValueColor Gray
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_elapsed') -Value $sw.Elapsed.ToString('hh\:mm\:ss') -ValueColor Gray
+            Write-Host ""
+            Write-Log -LogLevel INFO -Message "SaveManager: Nueva copia verificada en '$DEST_WIM_PATH' ($destSizeText, $($sw.Elapsed.ToString('hh\:mm\:ss')))."
         } catch {
-            Write-Warning $_.Exception.Message
+            $sw.Stop()
+            Write-Host ""
+            Write-AIOSaveBanner -Title (Get-AIOString 'save.capture_fail_title') -BorderColor Red -TitleColor Red
+            Write-Host ""
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_status') -Value $_.Exception.Message -ValueColor Red
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_elapsed') -Value $sw.Elapsed.ToString('hh\:mm\:ss') -ValueColor Gray
+            Write-Host ""
             Write-Log -LogLevel ERROR -Message "SaveManager: $($_.Exception.Message)"
         } finally {
             if ([IO.File]::Exists($pending)) { Remove-Item -LiteralPath $pending -Force -ErrorAction Continue }
         }
         Pause
-        return 
+        return
     }
-
-    # Bloque comun para Commit/Append exitoso
-    # Nota: Commit/Append vuelca el montaje actual al archivo .wim sin alterar
-    # los metadatos del SO montado en MOUNT_DIR, por lo que se conserva la cache del Dashboard.
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host (Get-AIOString 'save.saved_ok') -ForegroundColor Green
-        Write-Log -LogLevel INFO -Message "SaveManager: Cambios ($Mode) guardados exitosamente en la imagen original."
-    } else {
-        # Si llegamos aqui con un error, es un error legitimo de DISM (no por bloqueo de ESD)
-        Write-Host (Get-AIOString 'save.save_failed' $LASTEXITCODE)
-        Write-Log -LogLevel ERROR -Message "SaveManager: Fallo en DISM al guardar cambios ($Mode). Codigo LASTEXITCODE: $LASTEXITCODE"
-    }
-    Pause
 }

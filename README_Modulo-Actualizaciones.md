@@ -26,6 +26,7 @@ El módulo clasifica paquetes CAB y MSU mediante identidades y contenido interno
 
 - Detecta medios con `install.wim` y `boot.wim`.
 - Clasifica CAB y MSU por metadatos e identidades internas, sin depender de una lista fija de KB.
+- Extrae metadatos de MSU modernos basados en WIM de forma selectiva por lotes (`wimlib-imagex.exe` en bloques de 40 rutas con tiempo límite y respaldo de apertura única con `wimgapi.dll`), excluyendo CAB de cargas IA/Copilot (`*.msix.rif.cab`, `WindowsWorkload.*.cab`) durante la inspección (incluido el modo de respaldo).
 - Admite repositorio plano o subcarpetas por categoría.
 - Detecta paquetes auxiliares UUP/CompDB y evita enviarlos directamente a `/Add-Package`.
 - Procesa cadenas LCU con checkpoint MSU cuando corresponde.
@@ -37,14 +38,14 @@ El módulo clasifica paquetes CAB y MSU mediante identidades y contenido interno
 - Tolera consolidación y supersedencia normales de CBS.
 - Maneja WinPE-Rejuv en compilaciones modernas.
 - Sincroniza archivos de Setup y arranque sin degradar versiones existentes.
-- Preserva `lang.ini`, carpetas de idioma y recursos MUI de los TrustedLocales.
+- Preserva `lang.ini`, carpetas de idioma y recursos MUI de los TrustedLocales, y purga de forma controlada carpetas de culturas reales de Windows no declaradas en `sources\lang.ini` sobre `sources\`, `boot\` y `efi\microsoft\boot\`.
 - Puede exportar una sola edición cuando se selecciona un único índice.
 - Puede reconstruir y optimizar todos los WIM.
 - Puede usar `wimlib-imagex.exe` para ajustar la fecha interna de creación.
 - Puede omitir las verificaciones completas Pre/Post-Commit conservando siempre la verificación estructural final.
 - Detecta LCU de la etapa ESU de Windows 10 en imágenes cliente no LTSC y ofrece una preparación ESU offline experimental; si no la aceptas, detiene la integración con una explicación.
 - Verifica la integridad de `winre.wim` con `wimlib-imagex.exe` antes de reinyectarlo.
-- Genera reportes JSON, HTML, registro DISM y diagnóstico ZIP.
+- Genera reportes JSON y HTML (en el idioma activo de la interfaz `es`/`en` con etiquetas de estado localizadas), registro DISM y diagnóstico ZIP.
 
 ## Requisitos
 
@@ -66,28 +67,30 @@ El módulo detecta Windows ADK y utiliza la versión más reciente de DISM dispo
 
 ### wimlib
 
-`wimlib-imagex.exe` verifica `winre.wim` antes de reinyectarlo y ajusta el `CREATIONTIME` interno. Debe existir:
+`wimlib-imagex.exe` verifica `winre.wim` antes de reinyectarlo, acelera la extracción selectiva de metadatos en MSU modernos basados en WIM (en lotes de 40 rutas por invocación con tiempo límite y respaldo de apertura única con `wimgapi.dll`) y ajusta el `CREATIONTIME` interno. Debe existir:
 
 ```text
-E:\windows\AdminImagenOffline\Tools\wimlib\wimlib-imagex.exe
+TuCarpetaPrincipal\Tools\wimlib\wimlib-imagex.exe
 ```
 
 o una instalación accesible desde `PATH`.
 
-Sin wimlib no se puede verificar `winre.wim` y el módulo no lo reinyecta. El ajuste de fecha interna se omite y el resto de la integración continúa.
+Sin `wimlib-imagex.exe` no se puede verificar ni reinyectar `winre.wim` y también se omite el ajuste de fecha interna (`CREATIONTIME`); el resto de la integración continúa (utilizando el respaldo nativo `wimgapi.dll` para inspeccionar MSU basados en WIM).
 
 ## Ubicación del módulo
 
 Estructura esperada:
 
 ```text
-E:\windows\AdminImagenOffline\
+TuCarpetaPrincipal\
 ├── Script\
 │   └── Modulo-Actualizaciones.ps1
 ├── Actualizaciones\
 ├── Reportes\
 ├── Logs\
 ├── Tools\
+│   └── wimlib\
+│       └── wimlib-imagex.exe
 └── config.json
 ```
 
@@ -104,7 +107,7 @@ El módulo está diseñado para ejecutarse dentro de AdminImagenOffline.
 Repositorio predeterminado:
 
 ```text
-E:\windows\AdminImagenOffline\Actualizaciones
+TuCarpetaPrincipal\Actualizaciones
 ```
 
 Estructura opcional recomendada:
@@ -266,10 +269,12 @@ El módulo construye un plan por contexto y registra:
 Un orden habitual puede incluir:
 
 ```text
-LCU checkpoint → LCU final → Enablement → DotNet
+SSU → ESU → LCU checkpoint → LCU final → Enablement → DotNet
 ```
 
 El orden exacto depende de las identidades y relaciones detectadas. El módulo no usa una lista fija de KB para decidir la secuencia.
+
+En `install.wim` y `boot.wim`, un paquete *Enablement* se coloca siempre después de la cadena LCU que aporta su nivel CBS requerido (política de orden explícita). La misma identidad de familia gobierna la selección y el *staging* de los paquetes.
 
 ### Supersedencia
 
@@ -289,11 +294,13 @@ Ejemplo:
 ]
 ```
 
+Los idiomas declarados en `sources\lang.ini` definen los `TrustedLocales` permitidos en `sources\`, `boot\` y `efi\microsoft\boot\`. Durante el mantenimiento del medio, cualquier carpeta que corresponda a una cultura real de Windows no declarada en `sources\lang.ini` dentro de esas tres superficies se purga de forma controlada, mientras que las carpetas personalizadas o auxiliares que no corresponden a un código de cultura real se conservan intactas.
+
 Después de SetupDU y del mantenimiento de `boot.wim`, el módulo verifica por separado:
 
-- TrustedLocales esperados;
+- TrustedLocales esperados en `sources\`, `boot\` y `efi\microsoft\boot\`;
 - contenido de `sources\lang.ini`;
-- carpetas localizadas;
+- carpetas localizadas (sin culturas ajenas a `lang.ini`);
 - cantidad de archivos MUI;
 - recursos esenciales de Windows Setup.
 
@@ -301,7 +308,7 @@ Esta validación es estructural. No se mezcla con el inventario de paquetes CBS.
 
 ## Respaldo y restauración
 
-Antes del primer montaje se crea un respaldo similar a:
+Antes del primer montaje se crea un respaldo, guardado fuera de la raíz del medio para que una creación posterior de ISO no incorpore las copias por accidente, similar a:
 
 ```text
 C:\AdminImagenOffline_Backup\WIN11\AAAAMMdd_HHmmss\Preflight
@@ -377,7 +384,7 @@ No deben interpretarse como el mismo dato.
 Salidas habituales:
 
 ```text
-E:\windows\AdminImagenOffline\
+TuCarpetaPrincipal\
 ├── Reportes\
 │   └── Actualizaciones\
 │       ├── Resultado_AIOU_AAAAMMDD_HHMMSS.json
@@ -389,9 +396,11 @@ E:\windows\AdminImagenOffline\
 Diagnósticos:
 
 ```text
-E:\windows\AdminImagenOffline\Reportes\Diagnosticos\Actualizaciones\
+TuCarpetaPrincipal\Reportes\Diagnosticos\Actualizaciones\
 └── Diagnostico_AIOU_AAAAMMDD_HHMMSS.zip
 ```
+
+El informe HTML (`Resultado_AIOU_AAAAMMDD_HHMMSS.html`) se genera en el idioma activo de la interfaz (`es`/`en`), con atributo `lang`, títulos, columnas de tablas, estados de firma y etiquetas de estado localizadas y precisas para cada resultado de ejecución y verificación.
 
 El ZIP se genera ante errores e incluye `Error.txt`, el informe de fallo JSON/HTML, `DISM_MountedImageInfo.txt`, el manifiesto `Preflight_manifest.json` (si existe respaldo) y la carpeta `Logs` con los logs DISM de la sesión, `DISM_Consola.log` y `AdminImagenOffline.log`. Si no se puede comprimir, se conserva la carpeta `Diagnostico_AIOU_*`.
 
@@ -451,7 +460,7 @@ CBS puede conservar o restablecer una identidad neutral durante el mantenimiento
 
 ### No aparece la opción de CREATIONTIME
 
-Instala `wimlib-imagex.exe` en `Tools\wimlib` o agrégalo a `PATH`. Es necesario para verificar `winre.wim` antes de reinyectarlo; sin esa herramienta solo se omite el ajuste de `CREATIONTIME`.
+Instala `wimlib-imagex.exe` en `Tools\wimlib` o agrégalo a `PATH`. Esta herramienta es obligatoria para verificar `winre.wim` antes de reinyectarlo: sin `wimlib-imagex.exe` no se puede verificar ni reinyectar `winre.wim` y además se omite el ajuste de `CREATIONTIME` (mientras el resto de la integración continúa).
 
 ### install.esd no es aceptado
 

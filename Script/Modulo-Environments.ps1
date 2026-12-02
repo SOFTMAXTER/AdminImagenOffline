@@ -60,9 +60,19 @@ if (-not (Get-Command Show-BootSetup-GUI -ErrorAction SilentlyContinue)) {
 #  Modulo Avanzado: Gestor de Entorno de RecuperaciOn (WinRE)
 # =================================================================
 # WinRE: sesiones aisladas, origen del mismo disco y publicacion con respaldo.
+function Get-AIOEnvDismPath {
+    $systemFolder = if (-not [Environment]::Is64BitProcess -and [Environment]::Is64BitOperatingSystem) { 'Sysnative' } else { 'System32' }
+    if (-not [string]::IsNullOrWhiteSpace($env:SystemRoot)) {
+        $exe = Join-Path $env:SystemRoot "$systemFolder\dism.exe"
+        if (Test-Path -LiteralPath $exe -PathType Leaf) { return $exe }
+    }
+    return 'dism.exe'
+}
+
 function Invoke-AIOWinREDism {
     param([Parameter(Mandatory = $true)][string[]]$DismArguments)
-    & dism.exe @DismArguments
+    $dismExe = Get-AIOEnvDismPath
+    & $dismExe @DismArguments
     if ($LASTEXITCODE -ne 0) { throw (Get-AIOString 'errors.e034' -FormatArgs @($LASTEXITCODE, ($DismArguments[0]))) }
 }
 
@@ -91,15 +101,46 @@ function Get-AIOWinREMetadata {
     }
 }
 
+function Get-AIOWinREEditableAttributeMask {
+    # SetFileAttributes no restaura ReparsePoint, Compressed, SparseFile, Offline ni Encrypted.
+    return [int](
+        [IO.FileAttributes]::ReadOnly -bor
+        [IO.FileAttributes]::Hidden -bor
+        [IO.FileAttributes]::System -bor
+        [IO.FileAttributes]::Archive -bor
+        [IO.FileAttributes]::Temporary -bor
+        [IO.FileAttributes]::NotContentIndexed
+    )
+}
+
+function ConvertTo-AIOWinRESettableAttributes {
+    param(
+        [IO.FileAttributes]$Attributes,
+        [switch]$ClearReadOnly
+    )
+    $mask = Get-AIOWinREEditableAttributeMask
+    $editable = ([int]$Attributes) -band $mask
+    if ($ClearReadOnly) {
+        $editable = $editable -band (-bnot [int][IO.FileAttributes]::ReadOnly)
+    }
+    if ($editable -eq 0) { return [IO.FileAttributes]::Normal }
+    return [IO.FileAttributes]$editable
+}
+
 function Set-AIOWinREMetadata {
     param([string]$Path, $Metadata)
+    $mask = Get-AIOWinREEditableAttributeMask
     $current = Get-AIOWinREMetadata -Path $Path
+    # Aplicar atributos editables antes de restaurar SDDL (p. ej. TrustedInstaller),
+    # evitando denegacion de acceso al ajustar atributos tras restringir la DACL.
+    if (([int]$current.Attributes -band $mask) -ne ([int]$Metadata.Attributes -band $mask)) {
+        [IO.File]::SetAttributes($Path, (ConvertTo-AIOWinRESettableAttributes -Attributes $Metadata.Attributes))
+    }
     if ($current.Sddl -cne $Metadata.Sddl) {
         $acl = New-Object Security.AccessControl.FileSecurity
         $acl.SetSecurityDescriptorSddlForm($Metadata.Sddl, [Security.AccessControl.AccessControlSections]::All)
         Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
     }
-    if ($current.Attributes -ne $Metadata.Attributes) { [IO.File]::SetAttributes($Path, $Metadata.Attributes) }
 }
 
 function Copy-AIOWinREData {
@@ -146,19 +187,28 @@ function Publish-AIOWinREFile {
         if ((Get-FileHash -LiteralPath $pending -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expectedHash) {
             throw (Get-AIOString 'errors.e318')
         }
+        $editableMask = Get-AIOWinREEditableAttributeMask
         if ($replaceExisting) {
-            Set-AIOWinREMetadata -Path $pending -Metadata $Metadata
-            [IO.File]::SetAttributes($pending, ($Metadata.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)))
             $current = Get-AIOWinREMetadata -Path $Destination
             if ((Get-FileHash -LiteralPath $Destination -Algorithm SHA256 -ErrorAction Stop).Hash -ne $OriginalHash -or
-                $current.Sddl -cne $Metadata.Sddl -or $current.Attributes -ne $Metadata.Attributes) {
+                $current.Sddl -cne $Metadata.Sddl -or
+                (([int]$current.Attributes -band $editableMask) -ne ([int]$Metadata.Attributes -band $editableMask))) {
                 throw (Get-AIOString 'errors.e088')
             }
+            # No aplicar el SDDL de destino (p. ej. TrustedInstaller) sobre $pending antes de reemplazar;
+            # solo preparar atributos editables sin ReadOnly y aplicar SDDL final sobre $Destination tras Replace.
+            [IO.File]::SetAttributes($pending, (ConvertTo-AIOWinRESettableAttributes -Attributes $Metadata.Attributes -ClearReadOnly))
             $attempted = $true
-            [IO.File]::SetAttributes($Destination, ($Metadata.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)))
+            if (Get-Command Unlock-Single-File -ErrorAction SilentlyContinue) {
+                Unlock-Single-File -FilePath $Destination | Out-Null
+            }
+            [IO.File]::SetAttributes($Destination, (ConvertTo-AIOWinRESettableAttributes -Attributes $Metadata.Attributes -ClearReadOnly))
             # ReplaceFile con respaldo en el mismo volumen y sin ignorar errores de ACL.
             [IO.File]::Replace($pending, $Destination, $backup, $false)
             Set-AIOWinREMetadata -Path $Destination -Metadata $Metadata
+            if ($null -ne $Script:FileSDDL_Backups) {
+                [void]$Script:FileSDDL_Backups.Remove([IO.Path]::GetFullPath($Destination).ToLowerInvariant())
+            }
         } else {
             $Metadata = Get-AIOWinREMetadata -Path $pending
             # Move de dos argumentos nunca sobrescribe un archivo que aparezca entretanto.
@@ -167,7 +217,8 @@ function Publish-AIOWinREFile {
         }
         $after = Get-AIOWinREMetadata -Path $Destination
         if ((Get-FileHash -LiteralPath $Destination -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expectedHash -or
-            $after.Sddl -cne $Metadata.Sddl -or $after.Attributes -ne $Metadata.Attributes) {
+            $after.Sddl -cne $Metadata.Sddl -or
+            (([int]$after.Attributes -band $editableMask) -ne ([int]$Metadata.Attributes -band $editableMask))) {
             throw (Get-AIOString 'errors.e366')
         }
         $verified = $true
@@ -179,7 +230,7 @@ function Publish-AIOWinREFile {
                     throw (Get-AIOString 'errors.e104')
                 }
                 [IO.File]::Move($Destination, $rejected)
-                Write-Warning (Get-AIOString 'environments.winre_pub_cancelled' $rejected)
+                Write-AIOWrappedWarning (Get-AIOString 'environments.winre_pub_cancelled' $rejected)
             } catch {
                 throw (Get-AIOString 'errors.e234' -FormatArgs @($publishError, ($_.Exception.Message), $WorkRoot))
             }
@@ -191,17 +242,26 @@ function Publish-AIOWinREFile {
                         throw (Get-AIOString 'errors.e206' -FormatArgs @($backup))
                     }
                     if (Test-Path -LiteralPath $Destination -PathType Leaf -ErrorAction Stop) {
+                        if (Get-Command Unlock-Single-File -ErrorAction SilentlyContinue) {
+                            Unlock-Single-File -FilePath $Destination | Out-Null
+                        }
                         [IO.File]::SetAttributes($Destination, [IO.FileAttributes]::Normal)
+                        [IO.File]::SetAttributes($backup, (ConvertTo-AIOWinRESettableAttributes -Attributes $Metadata.Attributes -ClearReadOnly))
                         [IO.File]::Replace($backup, $Destination, $rejected, $false)
                     } else { [IO.File]::Move($backup, $Destination) }
                 }
                 Set-AIOWinREMetadata -Path $Destination -Metadata $Metadata
                 $restored = Get-AIOWinREMetadata -Path $Destination
+                $restoreMask = Get-AIOWinREEditableAttributeMask
                 if ((Get-FileHash -LiteralPath $Destination -Algorithm SHA256 -ErrorAction Stop).Hash -ne $OriginalHash -or
-                    $restored.Sddl -cne $Metadata.Sddl -or $restored.Attributes -ne $Metadata.Attributes) {
+                    $restored.Sddl -cne $Metadata.Sddl -or
+                    (([int]$restored.Attributes -band $restoreMask) -ne ([int]$Metadata.Attributes -band $restoreMask))) {
                     throw (Get-AIOString 'errors.e515')
                 }
-                Write-Warning (Get-AIOString 'environments.winre_save_cancelled')
+                if ($null -ne $Script:FileSDDL_Backups) {
+                    [void]$Script:FileSDDL_Backups.Remove([IO.Path]::GetFullPath($Destination).ToLowerInvariant())
+                }
+                Write-AIOWrappedWarning (Get-AIOString 'environments.winre_save_cancelled')
             } catch {
                 throw (Get-AIOString 'errors.e234' -FormatArgs @($publishError, ($_.Exception.Message), $WorkRoot))
             }
@@ -213,7 +273,7 @@ function Publish-AIOWinREFile {
             foreach ($path in @($backup, $pending, $rejected)) {
                 if (Test-Path -LiteralPath $path) {
                     try { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
-                    catch { Write-Warning (Get-AIOString 'environments.winre_temp_keep' $path) }
+                    catch { Write-AIOWrappedWarning (Get-AIOString 'environments.winre_temp_keep' $path) }
                 }
             }
         }
@@ -284,22 +344,31 @@ function Manage-WinRE-Menu {
 
     # Si no se pudieron cerrar los hives de una sesion anterior, no mezclar registros.
     if ($Script:AIOWinREPendingContext) {
-        Write-Host (Get-AIOString 'environments.winre_pending_ctx') -ForegroundColor Yellow
+        Write-AIOWrappedHost (Get-AIOString 'environments.winre_pending_ctx') -ForegroundColor Yellow
+        $savedMainSddl = $Script:SDDL_Backups
         try {
+            if ($Script:AIOWinREPendingContext.ContainsKey('WinRESddlBackups')) {
+                $Script:SDDL_Backups = $Script:AIOWinREPendingContext['WinRESddlBackups']
+            }
             Unmount-Hives | Out-Null
-            Restore-AIOWinREContext -Context $Script:AIOWinREPendingContext
+            if ($Script:AIOWinREPendingContext.ContainsKey('MOUNT_DIR') -and $Script:AIOWinREPendingContext['MOUNT_DIR'] -is [hashtable]) {
+                Restore-AIOWinREContext -Context $Script:AIOWinREPendingContext
+            } else {
+                $Script:SDDL_Backups = $savedMainSddl
+            }
             $Script:AIOWinREPendingContext = $null
             Write-Host (Get-AIOString 'environments.winre_ctx_restored') -ForegroundColor Green
         } catch {
+            $Script:SDDL_Backups = $savedMainSddl
             Write-Log -LogLevel WARN -Message "WinRE_Manager: Aun no se pueden liberar los hives de WinRE: $($_.Exception.Message)"
-            Write-Warning (Get-AIOString 'environments.winre_hives_busy' $_.Exception.Message)
+            Write-AIOWrappedWarning (Get-AIOString 'environments.winre_hives_busy' $_.Exception.Message)
             Pause; return
         }
     }
 
     if ($Script:IMAGE_MOUNTED -notin @(1, 2)) {
         Write-Log -LogLevel WARN -Message "WinRE_Manager: Acceso denegado. No hay imagen montada."
-        Write-Warning (Get-AIOString 'environments.winre_need_mount')
+        Write-AIOWrappedWarning (Get-AIOString 'environments.winre_need_mount')
         Pause; return
     }
 
@@ -317,7 +386,7 @@ function Manage-WinRE-Menu {
             throw (Get-AIOString 'errors.e186')
         }
 
-        Write-Host (Get-AIOString 'environments.winre_step1') -ForegroundColor Yellow
+        Write-AIOWrappedHost (Get-AIOString 'environments.winre_step1') -ForegroundColor Yellow
         $workRoot = Join-Path $Script:Scratch_DIR ("WinRE_" + [guid]::NewGuid().ToString('N'))
         New-Item -Path $workRoot -ItemType Directory -ErrorAction Stop | Out-Null
 
@@ -371,7 +440,7 @@ function Manage-WinRE-Menu {
 
         Write-Log -LogLevel INFO -Message "WinRE_Manager: Origen -> $winrePath ($origSizeMB MB); destino -> $destinationPath; trabajo -> $workRoot"
 
-        Write-Host (Get-AIOString 'environments.winre_step2') -ForegroundColor Yellow
+        Write-AIOWrappedHost (Get-AIOString 'environments.winre_step2') -ForegroundColor Yellow
         Enable-Privileges | Out-Null
         $metadata = Get-AIOWinREMetadata -Path $winrePath
         $originalHash = (Get-FileHash -LiteralPath $winrePath -Algorithm SHA256 -ErrorAction Stop).Hash
@@ -404,12 +473,12 @@ function Manage-WinRE-Menu {
         if ($images.Count -ne 1 -or $images[0].ImageIndex -ne 1) { throw (Get-AIOString 'errors.e566') }
         $winreImgName = if ($images[0].ImageName) { $images[0].ImageName } else { 'Microsoft Windows Recovery Environment' }
         $winreImgVer  = if ($images[0].Version)   { $images[0].Version }   else { 'N/D' }
-        Write-Host (Get-AIOString 'environments.winre_copy_verified' $winreImgName $winreImgVer) -ForegroundColor Green
+        Write-AIOWrappedHost (Get-AIOString 'environments.winre_copy_verified' $winreImgName $winreImgVer) -ForegroundColor Green
 
         $winreMount = Join-Path $workRoot 'Mount'
         New-Item -Path $winreMount -ItemType Directory -ErrorAction Stop | Out-Null
 
-        Write-Host (Get-AIOString 'environments.winre_step3') -ForegroundColor Yellow
+        Write-AIOWrappedHost (Get-AIOString 'environments.winre_step3') -ForegroundColor Yellow
         Write-Log -LogLevel ACTION -Message "WinRE_Manager: Montando $tempWinrePath en $winreMount..."
         # Un montaje fallido puede quedar registrado: conservar la carpeta en ese caso.
         $activeMount = $true
@@ -417,8 +486,8 @@ function Manage-WinRE-Menu {
         foreach ($relative in @('Windows\System32\config\SYSTEM', 'Windows\System32\config\SOFTWARE', 'Windows\System32\winpeshl.exe')) {
             if (-not (Test-Path -LiteralPath (Join-Path $winreMount $relative) -PathType Leaf)) { throw (Get-AIOString 'errors.e339' -FormatArgs @($relative)) }
         }
-        Write-Host (Get-AIOString 'environments.winre_mounted_ok') -ForegroundColor Green
-        Write-Host (Get-AIOString 'environments.winre_isolating_reg') -ForegroundColor DarkGray
+        Write-AIOWrappedHost (Get-AIOString 'environments.winre_mounted_ok') -ForegroundColor Green
+        Write-AIOWrappedHost (Get-AIOString 'environments.winre_isolating_reg') -ForegroundColor DarkGray
         Unmount-Hives | Out-Null
         foreach ($name in @('MOUNT_DIR', 'IMAGE_MOUNTED', 'WIM_FILE_PATH', 'MOUNTED_INDEX', 'CachedControlSet',
             'OfflineUserClassesPresent', 'SDDL_Backups', 'FileSDDL_Backups', 'AIODashboardCache', 'ForceMenuRefresh')) {
@@ -533,13 +602,13 @@ function Manage-WinRE-Menu {
             $activeMount = $false
             Wait-AIOWinREFile -Path $tempWinrePath
 
-            Write-Host (Get-AIOString 'environments.winre_step5') -ForegroundColor Cyan
+            Write-AIOWrappedHost (Get-AIOString 'environments.winre_step5') -ForegroundColor Cyan
             $finalPath = Join-Path $workRoot 'winre_final.wim'
             Invoke-AIOWinREDism -DismArguments @('/Export-Image', "/SourceImageFile:$tempWinrePath", '/SourceIndex:1',
                 "/DestinationImageFile:$finalPath", '/Compress:max', '/Bootable', '/CheckIntegrity')
             Wait-AIOWinREFile -Path $finalPath
 
-            Write-Host (Get-AIOString 'environments.winre_verify_ro') -ForegroundColor DarkGray
+            Write-AIOWrappedHost (Get-AIOString 'environments.winre_verify_ro') -ForegroundColor DarkGray
             $activeMount = $true
             Invoke-AIOWinREDism -DismArguments @('/Mount-Image', "/ImageFile:$finalPath", '/Index:1', "/MountDir:$winreMount", '/ReadOnly', '/CheckIntegrity')
             foreach ($relative in @('Windows\System32\config\SYSTEM', 'Windows\System32\config\SOFTWARE', 'Windows\System32\winpeshl.exe')) {
@@ -549,7 +618,7 @@ function Manage-WinRE-Menu {
             $activeMount = $false
             Wait-AIOWinREFile -Path $finalPath
 
-            Write-Host (Get-AIOString 'environments.winre_pub_atomic') -ForegroundColor DarkGray
+            Write-AIOWrappedHost (Get-AIOString 'environments.winre_pub_atomic') -ForegroundColor DarkGray
             Publish-AIOWinREFile -Source $finalPath -Destination $destinationPath -OriginalHash $destinationHash -Metadata $destinationMetadata -WorkRoot $workRoot
             $cleanWork = $true
 
@@ -560,42 +629,47 @@ function Manage-WinRE-Menu {
             Write-Host "=======================================================" -ForegroundColor Green
             Write-Host (Get-AIOString 'environments.winre_success_title') -ForegroundColor Green
             Write-Host "=======================================================" -ForegroundColor Green
-            Write-Host (Get-AIOString 'environments.winre_success_dest' $destinationPath) -ForegroundColor White
-            Write-Host (Get-AIOString 'environments.winre_success_size' $origSizeMB $finalSizeMB) -ForegroundColor Cyan
-            Write-Host (Get-AIOString 'environments.winre_success_sec') -ForegroundColor Green
+            Write-AIOWrappedHost (Get-AIOString 'environments.winre_success_dest' $destinationPath) -ForegroundColor White
+            Write-AIOWrappedHost (Get-AIOString 'environments.winre_success_size' $origSizeMB $finalSizeMB) -ForegroundColor Cyan
+            Write-AIOWrappedHost (Get-AIOString 'environments.winre_success_sec') -ForegroundColor Green
             if ($context.IMAGE_MOUNTED.Value -eq 1) {
-                Write-Host (Get-AIOString 'environments.winre_success_note') -ForegroundColor Yellow
+                Write-AIOWrappedHost (Get-AIOString 'environments.winre_success_note') -ForegroundColor Yellow
             }
             Write-Log -LogLevel INFO -Message "WinRE_Manager: Guardado y verificado en $destinationPath ($origSizeMB MB -> $finalSizeMB MB)."
         }
     } catch {
-        Write-Warning $_.Exception.Message
+        Write-AIOWrappedWarning $_.Exception.Message
         Write-Log -LogLevel ERROR -Message "WinRE_Manager: $($_.Exception.Message)"
     } finally {
         if ($contextChanged) {
             if (-not $hivesClosed) {
                 try { Unmount-Hives | Out-Null; $hivesClosed = $true }
-                catch { Write-Warning (Get-AIOString 'environments.winre_hives_open' $_.Exception.Message) }
+                catch { Write-AIOWrappedWarning (Get-AIOString 'environments.winre_hives_open' $_.Exception.Message) }
             }
-            if ($hivesClosed) { Restore-AIOWinREContext -Context $context }
-            else {
-                # Mantener la identidad real del registro hasta que pueda descargarse.
-                $Script:AIOWinREPendingContext = $context
-                Write-Warning (Get-AIOString 'environments.winre_ctx_still_open')
+            if (-not $hivesClosed) {
+                # Registrar los hives pendientes de WinRE (y sus respaldos SDDL), pero restaurar siempre
+                # el contexto global de montaje principal para no devolver Main-Menu apuntando al WinRE temporal.
+                $Script:AIOWinREPendingContext = @{
+                    WinREMount       = $winreMount
+                    WinRESddlBackups = $Script:SDDL_Backups
+                }
+                Write-Log -LogLevel WARN -Message "WinRE_Manager: Hives de WinRE quedaron abiertos ($winreMount); restaurando contexto de montaje principal."
+                Write-AIOWrappedWarning (Get-AIOString 'environments.winre_ctx_still_open')
             }
+            Restore-AIOWinREContext -Context $context
         }
         $accessPathsRemoved = $true
         foreach ($access in $temporaryAccessPaths) {
             try { Remove-PartitionAccessPath -InputObject $access.Partition -AccessPath $access.AccessPath -ErrorAction Stop }
-            catch { $accessPathsRemoved = $false; Write-Warning (Get-AIOString 'environments.winre_access_keep' $access.AccessPath) }
+            catch { $accessPathsRemoved = $false; Write-AIOWrappedWarning (Get-AIOString 'environments.winre_access_keep' $access.AccessPath) }
         }
         if ($workRoot) {
             if ($cleanWork -and -not $activeMount -and $accessPathsRemoved -and $hivesClosed) {
                 try { Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction Stop }
-                catch { Write-Warning (Get-AIOString 'environments.winre_temp_err' $workRoot) }
+                catch { Write-AIOWrappedWarning (Get-AIOString 'environments.winre_temp_err' $workRoot) }
             } else {
-                Write-Warning (Get-AIOString 'environments.winre_work_kept' $workRoot)
-                if ($activeMount) { Write-Warning (Get-AIOString 'environments.winre_check_dism' $winreMount) }
+                Write-AIOWrappedWarning (Get-AIOString 'environments.winre_work_kept' $workRoot)
+                if ($activeMount) { Write-AIOWrappedWarning (Get-AIOString 'environments.winre_check_dism' $winreMount) }
             }
         }
     }
@@ -614,8 +688,8 @@ function Manage-BootWim-Menu {
     # 1. Seguridad: Verificar que no haya nada montado
     if ($Script:IMAGE_MOUNTED -ne 0) {
         Write-Log -LogLevel WARN -Message "BootWimManager: Acceso bloqueado. Ya existe una imagen montada en $Script:MOUNT_DIR."
-        Write-Warning (Get-AIOString 'environments.boot_already_mounted' $Script:MOUNT_DIR)
-        Write-Host (Get-AIOString 'environments.boot_unmount_first') -ForegroundColor Gray
+        Write-AIOWrappedWarning (Get-AIOString 'environments.boot_already_mounted' $Script:MOUNT_DIR)
+        Write-AIOWrappedHost (Get-AIOString 'environments.boot_unmount_first') -ForegroundColor Gray
         Pause; return
     }
 
@@ -742,7 +816,8 @@ function Manage-BootWim-Menu {
         # Montaje Real
         Write-Log -LogLevel ACTION -Message "BootWimManager: Iniciando montaje del boot.wim (Indice: $targetIndex)..."
         Write-Host (Get-AIOString 'environments.boot_step3' $targetIndex $selectedImgName) -ForegroundColor Yellow
-        dism /mount-wim /wimfile:"$Script:WIM_FILE_PATH" /index:$Script:MOUNTED_INDEX /mountdir:"$Script:MOUNT_DIR"
+        $dismExe = Get-AIOEnvDismPath
+        & $dismExe /Mount-Image "/ImageFile:$Script:WIM_FILE_PATH" "/Index:$Script:MOUNTED_INDEX" "/MountDir:$Script:MOUNT_DIR"
 
         if ($LASTEXITCODE -eq 0) {
             $bootMountActive = $true
@@ -814,7 +889,7 @@ function Manage-BootWim-Menu {
                             Show-Addons-GUI
                         } catch {
                             Write-Log -LogLevel ERROR -Message "BootWimManager: Error en Addons GUI: $($_.Exception.Message)"
-                            Write-Warning $_.Exception.Message
+                            Write-AIOWrappedWarning $_.Exception.Message
                             Pause
                         }
                     }
@@ -824,7 +899,7 @@ function Manage-BootWim-Menu {
                             Show-Drivers-GUI
                         } catch {
                             Write-Log -LogLevel ERROR -Message "BootWimManager: Error en Drivers GUI: $($_.Exception.Message)"
-                            Write-Warning $_.Exception.Message
+                            Write-AIOWrappedWarning $_.Exception.Message
                             Pause
                         }
                     }
@@ -834,7 +909,7 @@ function Manage-BootWim-Menu {
                             Show-BootSetup-GUI -Session $setupSession
                         } catch {
                             Write-Log -LogLevel ERROR -Message "BootWimManager: GUI Setup: $($_.Exception.Message)"
-                            Write-Warning $_.Exception.Message
+                            Write-AIOWrappedWarning $_.Exception.Message
                             Pause
                         }
                     }
@@ -860,7 +935,7 @@ function Manage-BootWim-Menu {
                                 if ($Script:IMAGE_MOUNTED -ne 0) { throw (Get-AIOString 'errors.e038') }
                                 try { Complete-AIOBootSetupCommit -Session $setupSession }
                                 catch {
-                                    Write-Warning (Get-AIOString 'environments.boot_external_warn' $_.Exception.Message)
+                                    Write-AIOWrappedWarning (Get-AIOString 'environments.boot_external_warn' $_.Exception.Message)
                                     Pause
                                 }
                                 $afterItem = Get-Item -LiteralPath $bootPath -Force -ErrorAction SilentlyContinue
@@ -881,11 +956,11 @@ function Manage-BootWim-Menu {
                             $rollbackWarn = $false
                             if ($Script:IMAGE_MOUNTED -ne 0) {
                                 try { Undo-AIOBootSetupExternalChanges -Session $setupSession }
-                                catch { Write-Warning $_.Exception.Message; $rollbackWarn = $true }
+                                catch { Write-AIOWrappedWarning $_.Exception.Message; $rollbackWarn = $true }
                             }
                             Write-Log -LogLevel ERROR -Message "BootWimManager: No se completo el cierre: $closeFailure"
                             if (-not $unmountCalled -or $rollbackWarn) {
-                                Write-Warning $_.Exception.Message
+                                Write-AIOWrappedWarning $closeFailure
                                 Pause
                             }
                         }
@@ -913,7 +988,7 @@ function Manage-BootWim-Menu {
             $Script:WIM_FILE_PATH = $null
             $Script:MOUNTED_INDEX = $null
         } else {
-            Write-Warning (Get-AIOString 'environments.boot_still_mounted')
+            Write-AIOWrappedWarning (Get-AIOString 'environments.boot_still_mounted')
         }
         Pause
     }

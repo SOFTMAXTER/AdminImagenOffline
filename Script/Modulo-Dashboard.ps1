@@ -244,17 +244,32 @@ function Get-AIODashboardRegistryData {
     } finally {
         # Read-AIODashboardRegistryKey ya ha cerrado TODOS sus handles.
         $unloaded = $false
-        for ($attempt = 0; $attempt -lt 3 -and -not $unloaded; $attempt++) {
+        $lastCode = $null
+        for ($attempt = 0; $attempt -lt 4 -and -not $unloaded; $attempt++) {
+            [GC]::Collect()
+            [GC]::WaitForPendingFinalizers()
+            [GC]::Collect()
             $unload = Invoke-AIODashboardReg -Arguments @('unload', "HKLM\$temporaryKey")
-            $unloaded = $unload.ExitCode -eq 0
-            if (-not $unloaded -and $attempt -lt 2) {
-                [GC]::Collect()
-                [GC]::WaitForPendingFinalizers()
-                Start-Sleep -Milliseconds 150
+            $lastCode = $unload.ExitCode
+            $unloaded = ($lastCode -eq 0)
+            if (-not $unloaded -and ([System.Management.Automation.PSTypeName]'NativeRegistry').Type) {
+                try {
+                    if (Get-Command Enable-Privileges -ErrorAction SilentlyContinue) {
+                        try { Enable-Privileges -Privileges @('SeBackupPrivilege', 'SeRestorePrivilege') } catch {}
+                    }
+                    $nativeCode = [NativeRegistry]::RegUnLoadKey([NativeRegistry]::HKEY_LOCAL_MACHINE, $temporaryKey)
+                    if ($nativeCode -eq 0) {
+                        $unloaded = $true
+                        $lastCode = 0
+                    }
+                } catch {}
+            }
+            if (-not $unloaded -and $attempt -lt 3) {
+                Start-Sleep -Milliseconds (150 * ($attempt + 1))
             }
         }
         if (-not $unloaded) {
-            throw (Get-AIOString 'errors.e482' -FormatArgs @($temporaryKey, ($unload.ExitCode)))
+            throw (Get-AIOString 'errors.e482' -FormatArgs @($temporaryKey, $lastCode))
         }
     }
     return $data
@@ -747,15 +762,35 @@ function Write-AIODashboardMetadata {
     }
     if ($null -ne $Metadata.ImageIndex) { $rows += ,@((Get-AIOString 'dashboard.row_wim_index'), "[$($Metadata.ImageIndex)] $($Metadata.ImageName)") }
     $rows += ,@((Get-AIOString 'dashboard.row_directory'), $MountPath)
+    $canWrap = $null -ne (Get-Command -Name Format-WrappedText -ErrorAction SilentlyContinue)
     foreach ($item in $rows) {
         $prefix = '  + {0,-12}: ' -f $item[0]
         $value = ([string]$item[1] -replace '[\x00-\x1F\x7F]', ' ').Trim()
         $available = [Math]::Max(4, $Width - $prefix.Length - 1)
-        if ($value.Length -gt $available) { $value = $value.Substring(0, $available - 3) + '...' }
-        Write-Host $prefix -NoNewline -ForegroundColor Cyan
-        Write-Host $value -ForegroundColor White
+        if ($canWrap -and $value.Length -gt $available) {
+            $contPrefix = ' ' * $prefix.Length
+            $wrappedLines = @(Format-WrappedText -Text $value -FirstPrefix $prefix -NextPrefix $contPrefix -MaxWidth ([Math]::Max(20, $Width - 1)))
+            for ($wi = 0; $wi -lt $wrappedLines.Count; $wi++) {
+                $wl = $wrappedLines[$wi]
+                if ($wi -eq 0 -and $wl.StartsWith($prefix)) {
+                    Write-Host $prefix -NoNewline -ForegroundColor Cyan
+                    Write-Host $wl.Substring($prefix.Length) -ForegroundColor White
+                } else {
+                    Write-Host $wl -ForegroundColor White
+                }
+            }
+        } else {
+            if ($value.Length -gt $available) { $value = $value.Substring(0, $available - 3) + '...' }
+            Write-Host $prefix -NoNewline -ForegroundColor Cyan
+            Write-Host $value -ForegroundColor White
+        }
     }
     if (@($Metadata.Issues).Count -gt 0) {
-        Write-Host (Get-AIOString 'dashboard.partial_read_warn') -ForegroundColor Yellow
+        $warnMsg = Get-AIOString 'dashboard.partial_read_warn'
+        if (Get-Command -Name Write-AIOWrappedHost -ErrorAction SilentlyContinue) {
+            Write-AIOWrappedHost -Text $warnMsg -MaxWidth ([Math]::Max(20, $Width)) -ForegroundColor Yellow
+        } else {
+            Write-Host $warnMsg -ForegroundColor Yellow
+        }
     }
 }

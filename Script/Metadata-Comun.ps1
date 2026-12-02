@@ -149,7 +149,8 @@ function Show-AIOWimMetadataDraftEditor {
     $dialog.Size = New-Object Drawing.Size(800, 530)
     $dialog.MinimumSize = New-Object Drawing.Size(660, 480)
     $dialog.StartPosition = 'CenterParent'
-    $dialog.Font = New-Object Drawing.Font('Segoe UI', 9)
+    $dialogFont = New-Object Drawing.Font('Segoe UI', 9)
+    $dialog.Font = $dialogFont
     $dialog.AutoScaleMode = 'Dpi'
     $dialog.BackColor = [Drawing.Color]::FromArgb(30, 30, 30)
     $dialog.ForeColor = [Drawing.Color]::White
@@ -229,5 +230,8 @@ function Show-AIOWimMetadataDraftEditor {
     })
     try {
         if ($dialog.ShowDialog($Owner) -eq 'OK') { return $dialog.Tag }
-    } finally { $dialog.Dispose() }
+    } finally {
+        $dialog.Dispose()
+        if ($null -ne $dialogFont) { $dialogFont.Dispose() }
+    }
 }

@@ -43,14 +43,16 @@
 function Show-Bloatware-GUI {
     param()
 
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+
     if ($Script:IMAGE_MOUNTED -eq 0) {
         [System.Windows.Forms.MessageBox]::Show(
             (Get-AIOString 'drivers.mount_first'), (Get-AIOString 'common.error_title'), 'OK', 'Error')
         return
     }
 
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -AssemblyName System.Drawing
+    $script:isBloatwareBusy = $false
 
     # ------------------------------------------------------------------
     # 2. Construccion del formulario
@@ -157,10 +159,7 @@ function Show-Bloatware-GUI {
     $bloatwareTips.SetToolTip($lv,
         "Marca las casillas de las aplicaciones que deseas eliminar.`n" +
         "Naranja: bloatware. Verde: sistema vital. Blanco: otras aplicaciones.")
-    $bloatwareTips.SetToolTip($chkStartMenu,
-        "Aplica las plantillas minimalistas incluidas para Windows 10/11 al eliminar aplicaciones.`n" +
-        "Se usan para nuevos perfiles de usuario. Sin marcar, conserva las plantillas actuales.`n" +
-        "Desmarcarla no restaura una plantilla aplicada anteriormente.")
+    $bloatwareTips.SetToolTip($chkStartMenu, (Get-AIOString 'bloatware.tip_start_menu'))
     $bloatwareTips.SetToolTip($btnSelectRec,
         "Marca el bloatware de la lista visible y desmarca las demás aplicaciones.`n" +
         "Revisa la selección antes de eliminar.")
@@ -216,7 +215,11 @@ function Show-Bloatware-GUI {
             $item.SubItems.Add($type)        | Out-Null
             $item.SubItems.Add($packageName) | Out-Null
             $item.ForeColor = $color
-            $item.Tag       = $packageName
+            $pkgFamily = if ($app.PSObject.Properties['PackageFamilyName']) { [string]$app.PackageFamilyName } else { $null }
+            $item.Tag = [PSCustomObject]@{
+                PackageName       = $packageName
+                PackageFamilyName = $pkgFamily
+            }
             $lv.Items.Add($item) | Out-Null
         }
         $lv.EndUpdate()
@@ -275,12 +278,13 @@ function Show-Bloatware-GUI {
         $selectedApps = @(
             foreach ($item in @($lv.CheckedItems)) {
                 [PSCustomObject]@{
-                    Item        = $item
-                    DisplayName = [string]$item.Text
-                    Category    = [string]$item.SubItems[1].Text
-                    PackageName = [string]$item.Tag
-                    Removed     = $false
-                    Error       = $null
+                    Item              = $item
+                    DisplayName       = [string]$item.Text
+                    Category          = [string]$item.SubItems[1].Text
+                    PackageName       = [string]$item.Tag.PackageName
+                    PackageFamilyName = [string]$item.Tag.PackageFamilyName
+                    Removed           = $false
+                    Error             = $null
                 }
             }
         )
@@ -317,9 +321,13 @@ function Show-Bloatware-GUI {
             return
         }
 
-        $btnRemove.Enabled = $false
-        $chkStartMenu.Enabled = $false
-        $form.Cursor       = [System.Windows.Forms.Cursors]::WaitCursor
+        $script:isBloatwareBusy = $true
+        $btnRemove.Enabled      = $false
+        $btnSelectRec.Enabled   = $false
+        $txtSearch.Enabled      = $false
+        $chkShowSystem.Enabled  = $false
+        $chkStartMenu.Enabled   = $false
+        $form.Cursor            = [System.Windows.Forms.Cursors]::WaitCursor
         $errs    = 0
         $success = 0
 
@@ -333,13 +341,14 @@ function Show-Bloatware-GUI {
         if ($hasSystemApps) {
             $lblStatus.Text = Get-AIOString 'bloatware.status_unlocking'; $form.Refresh()
 
-            if (Mount-Hives) {
+            if (Mount-Hives -Hives @('SOFTWARE')) {
                 try {
-                    foreach ($appInfo in $selectedApps) {
-                        if ($appInfo.Category -ne "Sistema (Vital)") { continue }
-                        $pkg = $appInfo.PackageName
-                        if (Test-Path $inboxPSPath) {
-                            foreach ($key in (Get-ChildItem -Path $inboxPSPath -ErrorAction SilentlyContinue)) {
+                    if (Test-Path -LiteralPath $inboxPSPath) {
+                        Unlock-Single-Key -SubKeyPath $inboxBase
+                        foreach ($appInfo in $selectedApps) {
+                            if ($appInfo.Category -ne "Sistema (Vital)") { continue }
+                            $pkg = $appInfo.PackageName
+                            foreach ($key in (Get-ChildItem -LiteralPath $inboxPSPath -ErrorAction SilentlyContinue)) {
                                 # Igualdad exacta (case-insensitive) contra el PackageName tal cual lo
                                 # devuelve Get-AppxProvisionedPackage (tilde incluido si aplica): la
                                 # evidencia real en WindowsApps confirma que Windows preserva el "~"
@@ -347,13 +356,21 @@ function Show-Bloatware-GUI {
                                 if ($key.PSChildName -ieq $pkg) {
                                     $kPath = "$inboxBase\$($key.PSChildName)"
                                     Unlock-Single-Key -SubKeyPath $kPath
-                                    Remove-Item -Path "HKLM:\$kPath" -Recurse -Force -ErrorAction SilentlyContinue
-                                    Write-Log -LogLevel INFO -Message "AppxManager: Bypass IsInbox aplicado a -> $pkg"
+                                    try {
+                                        Remove-Item -LiteralPath "HKLM:\$kPath" -Recurse -Force -ErrorAction Stop
+                                        $Script:SDDL_Backups.Remove($kPath)
+                                        Write-Log -LogLevel INFO -Message "AppxManager: Bypass IsInbox aplicado a -> $pkg"
+                                    } catch {
+                                        Write-Log -LogLevel WARN -Message "AppxManager: Fallo al eliminar clave InboxApplications [$kPath] - $($_.Exception.Message)"
+                                    }
                                 }
                             }
                         }
                     }
                 } finally {
+                    if ($Script:SDDL_Backups.ContainsKey($inboxBase)) {
+                        Restore-KeyOwner -KeyPath $inboxPSPath
+                    }
                     # Garantiza el desmontaje aunque Unlock-Single-Key u otra operacion lance una excepcion.
                     Unmount-Hives
                 }
@@ -385,7 +402,7 @@ function Show-Bloatware-GUI {
                 # Ambito limitado SOLO a las carpetas de este paquete: nunca se tocan permisos
                 # de apps que no se estan eliminando, y no hace falta restaurar nada despues
                 # porque la carpeta termina borrada de todas formas.
-                if (Test-Path $windowsAppsPath) {
+                if (Test-Path -LiteralPath $windowsAppsPath) {
                     if (-not [string]::IsNullOrWhiteSpace($pkg)) {
                         # Una app real en WindowsApps casi nunca es UNA sola carpeta: ademas del
                         # paquete "neutral" (que es el que coincide con PackageName, tilde incluido),
@@ -403,7 +420,7 @@ function Show-Bloatware-GUI {
                         # -Force es obligatorio: las carpetas de paquetes en WindowsApps son
                         # Hidden+System por diseño de Windows y Get-ChildItem las omite sin -Force
                         # (Test-Path si las detecta, por eso el bloque llegaba hasta aqui sin fallar).
-                        $residueFolders = @(Get-ChildItem -Path $windowsAppsPath -Directory -Force -ErrorAction SilentlyContinue |
+                        $residueFolders = @(Get-ChildItem -LiteralPath $windowsAppsPath -Directory -Force -ErrorAction SilentlyContinue |
                             Where-Object { $_.Name -like $folderFilter })
 
                         if ($residueFolders.Count -eq 0) {
@@ -413,13 +430,19 @@ function Show-Bloatware-GUI {
                         foreach ($folder in $residueFolders) {
                             try {
                                 Write-Log -LogLevel INFO -Message "AppxManager: Destruyendo residuos fisicos -> $($folder.FullName)"
-                                # takeown + icacls encadenados en un solo proceso cmd.exe (en vez de
-                                # dos Start-Process separados) para reducir el overhead de spawn,
-                                # sin ampliar el alcance a carpetas que no se van a borrar.
-                                # SID S-1-5-32-544 = Administrators/Administradores, independiente del idioma.
-                                $cmdArgs = "/c takeown /F `"$($folder.FullName)`" /A /R /D Y >nul && " +
-                                           "icacls `"$($folder.FullName)`" /grant *S-1-5-32-544:F /T /C /Q >nul"
-                                Start-Process "cmd.exe" -ArgumentList $cmdArgs -Wait -WindowStyle Hidden | Out-Null
+                                # SID *S-1-5-32-544 = Administrators/Administradores, 100% independiente del idioma.
+                                # /L evita seguir enlaces simbolicos o junctions fuera de WindowsApps.
+                                Enable-Privileges
+                                $safeFolderPath = $folder.FullName.TrimEnd('\', '/')
+                                $pOwner = $null
+                                $pGrant = $null
+                                try {
+                                    $pOwner = Start-Process "icacls.exe" -ArgumentList "`"$safeFolderPath`" /setowner *S-1-5-32-544 /T /C /L /Q" -Wait -PassThru -WindowStyle Hidden
+                                    $pGrant = Start-Process "icacls.exe" -ArgumentList "`"$safeFolderPath`" /grant *S-1-5-32-544:F /T /C /L /Q" -Wait -PassThru -WindowStyle Hidden
+                                } finally {
+                                    if ($null -ne $pOwner) { $pOwner.Dispose() }
+                                    if ($null -ne $pGrant) { $pGrant.Dispose() }
+                                }
                                 Remove-Item -LiteralPath $folder.FullName -Recurse -Force -ErrorAction Stop
                             } catch {
                                 Write-Log -LogLevel WARN -Message "AppxManager: No se pudo eliminar residuo fisico [$($folder.FullName)] - $($_.Exception.Message)"
@@ -455,12 +478,12 @@ function Show-Bloatware-GUI {
 
             try {
                 $shellPath = Join-Path $Script:MOUNT_DIR "Users\Default\AppData\Local\Microsoft\Windows\Shell"
-                if (-not (Test-Path $shellPath)) { New-Item -Path $shellPath -ItemType Directory -Force | Out-Null }
+                if (-not (Test-Path -LiteralPath $shellPath)) { New-Item -Path $shellPath -ItemType Directory -Force | Out-Null }
 
                 # Respaldar y neutralizar la plantilla base de Microsoft si existe
                 $defaultLayoutPath = Join-Path $shellPath "DefaultLayouts.xml"
-                if (Test-Path $defaultLayoutPath) {
-                    Rename-Item -Path $defaultLayoutPath -NewName "DefaultLayouts.xml.bak" -Force -ErrorAction SilentlyContinue
+                if (Test-Path -LiteralPath $defaultLayoutPath) {
+                    Rename-Item -LiteralPath $defaultLayoutPath -NewName "DefaultLayouts.xml.bak" -Force -ErrorAction SilentlyContinue
                 }
 
                 # Plantilla W10 (XML): panel derecho colapsado, sin tiles
@@ -474,7 +497,8 @@ function Show-Bloatware-GUI {
   </DefaultLayoutOverride>
 </LayoutModificationTemplate>
 "@
-                [System.IO.File]::WriteAllText((Join-Path $shellPath "LayoutModification.xml"), $xmlContent, [System.Text.Encoding]::UTF8)
+                $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+                [System.IO.File]::WriteAllText((Join-Path $shellPath "LayoutModification.xml"), $xmlContent, $utf8NoBom)
 
                 # Plantilla W11 (JSON): solo Edge y Configuracion como pines
                 $jsonContent = @"
@@ -491,7 +515,7 @@ function Show-Bloatware-GUI {
   ]
 }
 "@
-                [System.IO.File]::WriteAllText((Join-Path $shellPath "LayoutModification.json"), $jsonContent, [System.Text.Encoding]::UTF8)
+                [System.IO.File]::WriteAllText((Join-Path $shellPath "LayoutModification.json"), $jsonContent, $utf8NoBom)
 
                 Write-Log -LogLevel INFO -Message "StartMenu: Plantillas minimalistas inyectadas con exito."
             } catch {
@@ -507,47 +531,70 @@ function Show-Bloatware-GUI {
         # ==============================================================
         $lblStatus.Text = Get-AIOString 'bloatware.status_polishing'; $form.Refresh()
 
-        if (Mount-Hives) {
+        if (Mount-Hives -Hives @('SOFTWARE', 'USER')) {
           try {
-            # 3.0 Marcar paquetes eliminados como Deprovisioned.
-            # La clave se crea si no existe; no dependemos de que venga precreada en la imagen.
+            # 3.0 Marcar paquetes eliminados como Deprovisioned usando PackageFamilyName.
+            # Un solo handle .NET RegistryKey con fast-path (desbloqueo solo si el kernel niega acceso).
+            $deprovSubKey = "OfflineSoftware\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Deprovisioned"
+            $deprovKey = $null
+            $beforeDeprovTracked = @($Script:SDDL_Backups.Keys)
             try {
-                $deprovPath = "HKLM:\OfflineSoftware\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\Deprovisioned"
-                if (-not (Test-Path $deprovPath)) { New-Item -Path $deprovPath -Force | Out-Null }
-
-                foreach ($appInfo in ($selectedApps | Where-Object { $_.Removed })) {
-                    $null = New-Item -Path (Join-Path $deprovPath $appInfo.PackageName) -Force -ErrorAction Stop
-                    Write-Log -LogLevel INFO -Message "AppxManager: Marcado como Deprovisioned -> $($appInfo.PackageName)"
+                $deprovKey = Open-AIOOfflineRegistryKey -SubPath $deprovSubKey -CreateIfMissing
+                if ($null -ne $deprovKey) {
+                    foreach ($appInfo in ($selectedApps | Where-Object { $_.Removed })) {
+                        try {
+                            $familyName = $appInfo.PackageFamilyName
+                            if ([string]::IsNullOrWhiteSpace($familyName)) {
+                                if ($appInfo.PackageName -match '^([^_]+)_[^_]+_[^_]+_[^_]*_([a-z0-9]{13})$') {
+                                    $familyName = "$($Matches[1])_$($Matches[2])"
+                                } else {
+                                    $familyName = $appInfo.PackageName
+                                }
+                            }
+                            $child = $deprovKey.CreateSubKey($familyName)
+                            if ($null -ne $child) { $child.Dispose() }
+                            Write-Log -LogLevel INFO -Message "AppxManager: Marcado como Deprovisioned -> $familyName"
+                        } catch {
+                            Write-Log -LogLevel WARN -Message "AppxManager: Fallo al marcar [$($appInfo.PackageName)] como Deprovisioned - $($_.Exception.Message)"
+                        }
+                    }
                 }
             } catch {
-                Write-Log -LogLevel WARN -Message "AppxManager: Fallo al marcar paquetes Deprovisioned - $($_.Exception.Message)"
+                Write-Log -LogLevel WARN -Message "AppxManager: Fallo al preparar clave Deprovisioned - $($_.Exception.Message)"
+            } finally {
+                if ($null -ne $deprovKey) { $deprovKey.Dispose(); $deprovKey = $null }
+                $toRestoreDeprov = @($Script:SDDL_Backups.Keys | Where-Object { $_ -notin $beforeDeprovTracked })
+                if ($Script:SDDL_Backups.ContainsKey($deprovSubKey) -and $toRestoreDeprov -notcontains $deprovSubKey) {
+                    $toRestoreDeprov += $deprovSubKey
+                }
+                foreach ($rk in $toRestoreDeprov) {
+                    Restore-KeyOwner -KeyPath "HKLM:\$rk"
+                }
             }
 
             # ── Vacuna A: ContentDeliveryManager — NTUSER.DAT (nivel usuario) ──
             # Separada de las GPOs de maquina para que Boot/WinPE no bloquee el resto.
             try {
-                if (Test-Path "HKLM:\OfflineUser") {
-                    $cdmPath = "HKLM:\OfflineUser\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager"
-                    if (-not (Test-Path $cdmPath)) { New-Item -Path $cdmPath -Force | Out-Null }
+                $offlineUserCheck = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('OfflineUser', $false)
+                $hasOfflineUser = ($null -ne $offlineUserCheck)
+                if ($offlineUserCheck) { $offlineUserCheck.Dispose() }
 
-                    Set-ItemProperty -Path $cdmPath -Name "OemPreInstalledAppsEnabled"  -Value 0 -Type DWord -Force
-                    Set-ItemProperty -Path $cdmPath -Name "PreInstalledAppsEnabled"     -Value 0 -Type DWord -Force
-                    Set-ItemProperty -Path $cdmPath -Name "SilentInstalledAppsEnabled"  -Value 0 -Type DWord -Force
-                    Set-ItemProperty -Path $cdmPath -Name "ContentDeliveryAllowed"      -Value 0 -Type DWord -Force
-                    Set-ItemProperty -Path $cdmPath -Name "PreInstalledAppsEverEnabled" -Value 1 -Type DWord -Force
-
-                    # SubscribedContent: cierra brecha de Spotlight y sugerencias dinamicas.
-                    @(
-                        "SubscribedContentEnabled",
-                        "SubscribedContent-338380Enabled",
-                        "SubscribedContent-338388Enabled",
-                        "SubscribedContent-338389Enabled",
-                        "SubscribedContent-353694Enabled",
-                        "SubscribedContent-353696Enabled",
-                        "SystemPaneSuggestionsEnabled",
-                        "ShowSyncProviderNotifications"
-                    ) | ForEach-Object { Set-ItemProperty -Path $cdmPath -Name $_ -Value 0 -Type DWord -Force }
-
+                if ($hasOfflineUser) {
+                    Set-AIOOfflineRegistryValues -SubPath 'OfflineUser\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' -DefaultType DWord -Values @{
+                        'OemPreInstalledAppsEnabled'     = 0
+                        'PreInstalledAppsEnabled'        = 0
+                        'SilentInstalledAppsEnabled'     = 0
+                        'ContentDeliveryAllowed'         = 0
+                        'PreInstalledAppsEverEnabled'    = 1
+                        'SubscribedContentEnabled'       = 0
+                        'SubscribedContent-338380Enabled'= 0
+                        'SubscribedContent-338388Enabled'= 0
+                        'SubscribedContent-338389Enabled'= 0
+                        'SubscribedContent-353694Enabled'= 0
+                        'SubscribedContent-353696Enabled'= 0
+                        'SystemPaneSuggestionsEnabled'   = 0
+                        'ShowSyncProviderNotifications'  = 0
+                    }
                     Write-Log -LogLevel INFO -Message "AppxManager: Vacunas de usuario aplicadas en OfflineUser."
                 } else {
                     Write-Log -LogLevel WARN -Message "AppxManager: OfflineUser no esta montado. Omitiendo vacunas de usuario CDM."
@@ -558,27 +605,25 @@ function Show-Bloatware-GUI {
 
             # ── Vacunas/GPOs de maquina — SOFTWARE\Policies ──
             try {
-                $gpoPath = "HKLM:\OfflineSoftware\Policies\Microsoft\Windows\CloudContent"
-                if (-not (Test-Path $gpoPath)) { New-Item -Path $gpoPath -Force | Out-Null }
-
                 # Escritura directa del valor de politica (en vez de via gpedit.msc): esto ya
                 # cubre tambien ediciones Home, donde el editor de GPO no esta disponible pero
                 # el registro subyacente si se respeta.
-                Set-ItemProperty -Path $gpoPath -Name "DisableWindowsConsumerFeatures"               -Value 1 -Type DWord -Force
-                Set-ItemProperty -Path $gpoPath -Name "DisableThirdPartySuggestions"                 -Value 1 -Type DWord -Force
-                Set-ItemProperty -Path $gpoPath -Name "DisableTailoredExperiencesWithDiagnosticData" -Value 1 -Type DWord -Force
-                Set-ItemProperty -Path $gpoPath -Name "DisableConsumerAccountStateContent"           -Value 1 -Type DWord -Force
-                Set-ItemProperty -Path $gpoPath -Name "DisableCloudOptimizedContent"                 -Value 1 -Type DWord -Force
+                Set-AIOOfflineRegistryValues -SubPath 'OfflineSoftware\Policies\Microsoft\Windows\CloudContent' -DefaultType DWord -Values @{
+                    'DisableWindowsConsumerFeatures'               = 1
+                    'DisableThirdPartySuggestions'                 = 1
+                    'DisableTailoredExperiencesWithDiagnosticData' = 1
+                    'DisableConsumerAccountStateContent'           = 1
+                    'DisableCloudOptimizedContent'                 = 1
+                }
 
                 # GPOs de barra lateral del Explorador (W10).
-                $explorerGpoPath = "HKLM:\OfflineSoftware\Policies\Microsoft\Windows\Explorer"
-                if (-not (Test-Path $explorerGpoPath)) { New-Item -Path $explorerGpoPath -Force | Out-Null }
-
-                Set-ItemProperty -Path $explorerGpoPath -Name "HideDocumentsGroup"  -Value 1 -Type DWord -Force
-                Set-ItemProperty -Path $explorerGpoPath -Name "HidePicturesGroup"   -Value 1 -Type DWord -Force
-                Set-ItemProperty -Path $explorerGpoPath -Name "HideMusicGroup"      -Value 1 -Type DWord -Force
-                Set-ItemProperty -Path $explorerGpoPath -Name "HideDownloadsGroup"  -Value 1 -Type DWord -Force
-                Set-ItemProperty -Path $explorerGpoPath -Name "HideVideosGroup"     -Value 1 -Type DWord -Force
+                Set-AIOOfflineRegistryValues -SubPath 'OfflineSoftware\Policies\Microsoft\Windows\Explorer' -DefaultType DWord -Values @{
+                    'HideDocumentsGroup' = 1
+                    'HidePicturesGroup'  = 1
+                    'HideMusicGroup'     = 1
+                    'HideDownloadsGroup' = 1
+                    'HideVideosGroup'    = 1
+                }
 
                 Write-Log -LogLevel INFO -Message "AppxManager: GPOs de maquina aplicadas (CloudContent + W11-24H2 + Home + Explorer sidebar)."
             } catch {
@@ -602,11 +647,15 @@ function Show-Bloatware-GUI {
             # ==============================================================
             # Finalizacion y refresco del catalogo visual (siempre se ejecuta)
             # ==============================================================
-            $progressBar.Visible = $false
-            $btnRemove.Enabled   = $true
-            $chkStartMenu.Enabled = $true
-            $form.Cursor         = [System.Windows.Forms.Cursors]::Default
-            $lblStatus.Text      = Get-AIOString 'bloatware.status_done' $success $errs
+            $progressBar.Visible    = $false
+            $script:isBloatwareBusy = $false
+            $btnRemove.Enabled      = $true
+            $btnSelectRec.Enabled   = $true
+            $txtSearch.Enabled      = $true
+            $chkShowSystem.Enabled  = $true
+            $chkStartMenu.Enabled   = $true
+            $form.Cursor            = [System.Windows.Forms.Cursors]::Default
+            $lblStatus.Text         = Get-AIOString 'bloatware.status_done' $success $errs
 
             Write-Log -LogLevel ACTION -Message "AppxManager: Proceso de limpieza finalizado. Exitos: $success | Errores: $errs"
 
@@ -630,6 +679,14 @@ function Show-Bloatware-GUI {
     })
 
     $form.Add_FormClosing({ 
+        if ($script:isBloatwareBusy) {
+            [System.Windows.Forms.MessageBox]::Show(
+                (Get-AIOString 'servicios.warn_wait_finish'),
+                (Get-AIOString 'drivers.warn_title'), 'OK', 'Warning') | Out-Null
+            $_.Cancel = $true
+            return
+        }
+
         $confirm = [System.Windows.Forms.MessageBox]::Show(
             (Get-AIOString 'bloatware.confirm_exit'),
             (Get-AIOString 'metadata.confirm_exit_title'), 
@@ -639,7 +696,6 @@ function Show-Bloatware-GUI {
 
         if ($confirm -eq 'No') {
             $_.Cancel = $true
-        } else { 
         }
     })
 

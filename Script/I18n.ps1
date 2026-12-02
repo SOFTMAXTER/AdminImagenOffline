@@ -92,10 +92,14 @@ function Read-AIOLanguageJsonFile {
         if ($null -ne $parsed.PSObject.Properties['_meta']) {
             $meta = $parsed._meta
         }
+        $code = [System.IO.Path]::GetFileNameWithoutExtension($FilePath)
+        if ($null -ne $meta -and $meta.PSObject.Properties['code'] -and -not [string]::IsNullOrWhiteSpace([string]$meta.code)) {
+            $code = ([string]$meta.code).Trim()
+        }
         $table = ConvertTo-AIOFlatStringTable -InputObject $parsed
         return [pscustomobject]@{
             Path    = $FilePath
-            Code    = [System.IO.Path]::GetFileNameWithoutExtension($FilePath)
+            Code    = $code
             Meta    = $meta
             Strings = $table
         }
@@ -138,13 +142,33 @@ function Resolve-AIOLanguageFilePath {
         [void]$candidates.Add($Script:AIOI18nBaseLanguage)
     }
 
-    $availableFiles = @(Get-ChildItem -LiteralPath $LangDir -Filter '*.json' -File -ErrorAction SilentlyContinue)
+    $availableFiles = @(Get-ChildItem -LiteralPath $LangDir -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object Name)
+    $metaCodes = $null
     foreach ($candidate in $candidates) {
         $match = $availableFiles | Where-Object {
-            [string]::Equals($_.BaseName, $candidate, [System.StringComparison]::OrdinalIgnoreCase)
+            [string]::Equals($_.BaseName.Replace('_', '-'), $candidate, [System.StringComparison]::OrdinalIgnoreCase)
         } | Select-Object -First 1
         if ($null -ne $match) {
             return $match.FullName
+        }
+
+        if ($null -eq $metaCodes) {
+            $metaCodes = @()
+            foreach ($file in $availableFiles) {
+                $pack = Read-AIOLanguageJsonFile -FilePath $file.FullName
+                if ($null -ne $pack -and $null -ne $pack.Meta -and $pack.Meta.PSObject.Properties['code'] -and -not [string]::IsNullOrWhiteSpace([string]$pack.Meta.code)) {
+                    $metaCodes += [pscustomobject]@{
+                        Code     = ([string]$pack.Meta.code).Trim().Replace('_', '-')
+                        FullName = $file.FullName
+                    }
+                }
+            }
+        }
+        $metaMatch = $metaCodes | Where-Object {
+            [string]::Equals($_.Code, $candidate, [System.StringComparison]::OrdinalIgnoreCase)
+        } | Select-Object -First 1
+        if ($null -ne $metaMatch) {
+            return $metaMatch.FullName
         }
     }
 
@@ -372,9 +396,17 @@ function Show-AIOLanguageSelector {
     Write-Host "=======================================================" -ForegroundColor Cyan
     Write-Host (Get-AIOString 'config.lang_menu_title') -ForegroundColor Cyan
     Write-Host "=======================================================" -ForegroundColor Cyan
-    Write-Host (Get-AIOString 'config.lang_menu_desc')
-    Write-Host ""
-    Write-Host (Get-AIOString 'config.lang_current' (Get-AIOLanguageDisplaySummary)) -ForegroundColor Yellow
+    $langMenuDesc = Get-AIOString 'config.lang_menu_desc'
+    $langCurrent  = Get-AIOString 'config.lang_current' (Get-AIOLanguageDisplaySummary)
+    if (Get-Command -Name Write-AIOWrappedHost -ErrorAction SilentlyContinue) {
+        Write-AIOWrappedHost -Text $langMenuDesc
+        Write-Host ""
+        Write-AIOWrappedHost -Text $langCurrent -ForegroundColor Yellow
+    } else {
+        Write-Host $langMenuDesc
+        Write-Host ""
+        Write-Host $langCurrent -ForegroundColor Yellow
+    }
     Write-Host ""
     $langItems = @(
         @{ Value = 'auto'; Label = (Get-AIOString 'config.lang_opt_auto' $Script:AIOI18nHostCulture); Color = 'Cyan' }
@@ -403,7 +435,7 @@ function Show-AIOLanguageSelector {
         return $true
     }
 
-    $selected = $available | Where-Object { $_.Code -eq $choice } | Select-Object -First 1
+    $selected = $available | Where-Object { [string]::Equals($_.Code, $choice, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
     if ($null -ne $selected) {
         $Script:UI_LANGUAGE = $selected.Code
         [void](Initialize-AIOI18n -PreferredLanguage $selected.Code)

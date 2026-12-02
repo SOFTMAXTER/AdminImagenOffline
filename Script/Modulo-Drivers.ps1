@@ -194,7 +194,10 @@ function Show-Drivers-GUI {
         $item.SubItems.Add($classType)         | Out-Null
         $item.SubItems.Add($localVersion)      | Out-Null
         $item.SubItems.Add($fileObj.FullName)  | Out-Null
-        $item.Tag = $fileObj.FullName
+        $item.Tag = [pscustomobject]@{
+            Path  = $fileObj.FullName
+            State = if ($isInstalled) { 'INSTALLED' } else { 'NEW' }
+        }
 
         if ($isInstalled) {
             $item.BackColor = [System.Drawing.Color]::FromArgb(60, 50, 0)
@@ -222,27 +225,41 @@ function Show-Drivers-GUI {
 
     $btnLoadFolder.Add_Click({
         $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
-        if ($fbd.ShowDialog() -eq 'OK') {
-            $lblStatus.Text = Get-AIOString 'drivers.status_scanning'; $form.Refresh()
-            $listView.BeginUpdate()
-            $files = Get-ChildItem -Path $fbd.SelectedPath -Filter "*.inf" -Recurse
-            foreach ($f in $files) { $listView.Items.Add((& $Script:ProcessInfFile -fileObj $f)) | Out-Null }
-            $listView.EndUpdate()
-            $lblStatus.Text = Get-AIOString 'drivers.status_loaded' $listView.Items.Count
+        try {
+            if ($fbd.ShowDialog() -eq 'OK') {
+                $lblStatus.Text = Get-AIOString 'drivers.status_scanning'; $form.Refresh()
+                $listView.BeginUpdate()
+                try {
+                    $files = Get-ChildItem -LiteralPath $fbd.SelectedPath -Filter "*.inf" -Recurse
+                    foreach ($f in $files) { $listView.Items.Add((& $Script:ProcessInfFile -fileObj $f)) | Out-Null }
+                } finally {
+                    $listView.EndUpdate()
+                }
+                $lblStatus.Text = Get-AIOString 'drivers.status_loaded' $listView.Items.Count
+            }
+        } finally {
+            $fbd.Dispose()
         }
     })
 
     $btnAddFile.Add_Click({
         $ofd = New-Object System.Windows.Forms.OpenFileDialog
-        $ofd.Filter = Get-AIOString 'drivers.inf_filter'; $ofd.Multiselect = $true
-        if ($ofd.ShowDialog() -eq 'OK') {
-            $listView.BeginUpdate()
-            foreach ($fn in $ofd.FileNames) { try { $listView.Items.Add((& $Script:ProcessInfFile -fileObj (Get-Item $fn))) | Out-Null } catch {} }
-            $listView.EndUpdate()
+        try {
+            $ofd.Filter = Get-AIOString 'drivers.inf_filter'; $ofd.Multiselect = $true
+            if ($ofd.ShowDialog() -eq 'OK') {
+                $listView.BeginUpdate()
+                try {
+                    foreach ($fn in $ofd.FileNames) { try { $listView.Items.Add((& $Script:ProcessInfFile -fileObj (Get-Item -LiteralPath $fn))) | Out-Null } catch {} }
+                } finally {
+                    $listView.EndUpdate()
+                }
+            }
+        } finally {
+            $ofd.Dispose()
         }
     })
 
-    $btnSelectNew.Add_Click({ foreach ($item in $listView.Items) { $item.Checked = ($item.Text -match "Nuevo") } })
+    $btnSelectNew.Add_Click({ foreach ($item in $listView.Items) { $item.Checked = ($item.Tag.State -eq 'NEW') } })
 
     $btnCancelAfterCurrent.Add_Click({
         $script:cancelDrivers = $true
@@ -258,6 +275,9 @@ function Show-Drivers-GUI {
         if ([System.Windows.Forms.MessageBox]::Show((Get-AIOString 'drivers.confirm_inject' $checkedItems.Count), (Get-AIOString 'drivers.confirm_title'), 'YesNo') -ne 'Yes') { return }
 
         $btnInstall.Enabled = $false
+        $btnLoadFolder.Enabled = $false
+        $btnAddFile.Enabled = $false
+        $btnSelectNew.Enabled = $false
         $btnCancelAfterCurrent.Enabled = $true
         $chkForceUnsigned.Enabled = $false
         $script:cancelDrivers = $false
@@ -266,6 +286,16 @@ function Show-Drivers-GUI {
         $progressBar.Visible = $true
 
         $count = 0; $errs = 0; $success = 0; $total = $checkedItems.Count
+        $safeMountDir = if ($Script:MOUNT_DIR -match '^[A-Za-z]:[\\/]*$') { $Script:MOUNT_DIR.Substring(0, 2) + '\' } else { $Script:MOUNT_DIR.TrimEnd('\', '/') }
+        $mountArg = if ($safeMountDir -match '^[A-Za-z]:\\$') { $safeMountDir } else { "`"$safeMountDir`"" }
+        $dismExe = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+            Join-Path $env:SystemRoot 'Sysnative\dism.exe'
+        } else {
+            Join-Path $env:SystemRoot 'System32\dism.exe'
+        }
+        if ([string]::IsNullOrWhiteSpace($env:SystemRoot) -or -not (Test-Path -LiteralPath $dismExe -PathType Leaf)) {
+            $dismExe = 'dism.exe'
+        }
 
         try {
             $scratchBase = $Script:Scratch_DIR
@@ -275,29 +305,32 @@ function Show-Drivers-GUI {
             foreach ($item in $checkedItems) {
                 if ($script:cancelDrivers) { break }
                 $driverName = $item.SubItems[1].Text
-                $driverPath = $item.Tag
+                $driverPath = $item.Tag.Path
 
                 $lblStatus.Text = Get-AIOString 'drivers.status_installing' ($count + 1) $total $driverName
                 $form.Refresh()
 
+                $proc = $null
+                $dismLogPath = $null
                 try {
                     $dismLogPath = Join-Path $scratchBase "dism_drv_$([Guid]::NewGuid().ToString('N').Substring(0,8)).log"
-                    $args = "/Image:`"$($Script:MOUNT_DIR.TrimEnd('\'))`" /Add-Driver /Driver:`"$driverPath`" /LogPath:`"$dismLogPath`" /LogLevel:3"
+                    $args = "/Image:$mountArg /Add-Driver /Driver:`"$driverPath`" /LogPath:`"$dismLogPath`" /LogLevel:3"
                     if ($chkForceUnsigned.Checked) { $args += " /ForceUnsigned" }
                     
-                    $proc = Start-Process "dism.exe" -ArgumentList $args -WindowStyle Hidden -PassThru
+                    $proc = Start-Process $dismExe -ArgumentList $args -WindowStyle Hidden -PassThru
                     while (-not $proc.HasExited) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
 
                     if ($proc.ExitCode -eq 0) {
                         $item.BackColor = [System.Drawing.Color]::DarkGreen
                         $item.Text      = Get-AIOString 'drivers.item_installed'
+                        $item.Tag.State = 'INSTALLED'
                         $item.Checked   = $false
                         $success++
                     } else {
                         $errs++
                         $item.BackColor = [System.Drawing.Color]::DarkRed
                         $item.Text      = Get-AIOString 'drivers.item_error'
-                        $dismTail = Get-Content $dismLogPath -Tail 10 -ErrorAction SilentlyContinue | Where-Object { $_ -match "Error|Warning" }
+                        $dismTail = Get-Content -LiteralPath $dismLogPath -Tail 10 -ErrorAction SilentlyContinue | Where-Object { $_ -match "Error|Warning" }
                         Write-Log -LogLevel ERROR -Message "Driver_Injector: Fallo [$driverName] Code: $($proc.ExitCode) | Log: $($dismTail -join ' ')"
                     }
                 } catch {
@@ -305,7 +338,8 @@ function Show-Drivers-GUI {
                     $item.BackColor = [System.Drawing.Color]::DarkRed
                     Write-Log -LogLevel ERROR -Message "Driver_Injector: Excepcion [$driverName] - $($_.Exception.Message)"
                 } finally {
-                    if (Test-Path -LiteralPath $dismLogPath -ErrorAction SilentlyContinue) { Remove-Item $dismLogPath -Force -ErrorAction SilentlyContinue }
+                    if ($null -ne $proc) { $proc.Dispose() }
+                    if ($null -ne $dismLogPath -and (Test-Path -LiteralPath $dismLogPath -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $dismLogPath -Force -ErrorAction SilentlyContinue }
                     # Contar el objeto solo despues de terminar su procesamiento.
                     $count++
                     $progressBar.Value = [Math]::Min($count, $progressBar.Maximum)
@@ -326,6 +360,9 @@ function Show-Drivers-GUI {
 
         } finally {
             $btnInstall.Enabled = $true
+            $btnLoadFolder.Enabled = $true
+            $btnAddFile.Enabled = $true
+            $btnSelectNew.Enabled = $true
             $btnCancelAfterCurrent.Enabled = $false
             $chkForceUnsigned.Enabled = $true
             $progressBar.Visible = $false
@@ -345,8 +382,9 @@ function Show-Drivers-GUI {
     $form.ShowDialog() | Out-Null
     if ($null -ne $listView) { $listView.Dispose() }
     $form.Dispose()
-    [GC]::Collect()
+    $Script:ProcessInfFile = $null
     $script:cachedInstalledDrivers = $null
+    [GC]::Collect()
     [GC]::WaitForPendingFinalizers()
 }
 
@@ -456,7 +494,10 @@ function Show-Uninstall-Drivers-GUI {
                 $item.SubItems.Add($drv.ClassName)        | Out-Null
                 $item.SubItems.Add($drv.ProviderName)     | Out-Null
                 $item.SubItems.Add($drv.Version)          | Out-Null
-                $item.Tag = $drv.Driver
+                $item.Tag = [pscustomobject]@{
+                    Driver  = $drv.Driver
+                    Deleted = $false
+                }
                 $listView.Items.Add($item) | Out-Null
             }
             $lblStatus.Text = Get-AIOString 'drivers.status_found' $listView.Items.Count
@@ -468,7 +509,7 @@ function Show-Uninstall-Drivers-GUI {
         $listView.EndUpdate()
     })
 
-    $btnSelectAll.Add_Click({ foreach ($item in $listView.Items) { $item.Checked = $true } })
+    $btnSelectAll.Add_Click({ foreach ($item in $listView.Items) { if (-not $item.Tag.Deleted) { $item.Checked = $true } } })
 
     $btnCancelAfterCurrent.Add_Click({
         $script:cancelDrivers = $true
@@ -492,6 +533,7 @@ function Show-Uninstall-Drivers-GUI {
         }
 
         $btnDelete.Enabled = $false
+        $btnSelectAll.Enabled = $false
         $btnCancelAfterCurrent.Enabled = $true
         $script:cancelDrivers = $false
         $progressBar.Value = 0
@@ -499,6 +541,16 @@ function Show-Uninstall-Drivers-GUI {
         $progressBar.Visible = $true
 
         $count = 0; $errors = 0; $total = $checkedItems.Count
+        $safeMountDir = if ($Script:MOUNT_DIR -match '^[A-Za-z]:[\\/]*$') { $Script:MOUNT_DIR.Substring(0, 2) + '\' } else { $Script:MOUNT_DIR.TrimEnd('\', '/') }
+        $mountArg = if ($safeMountDir -match '^[A-Za-z]:\\$') { $safeMountDir } else { "`"$safeMountDir`"" }
+        $dismExe = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+            Join-Path $env:SystemRoot 'Sysnative\dism.exe'
+        } else {
+            Join-Path $env:SystemRoot 'System32\dism.exe'
+        }
+        if ([string]::IsNullOrWhiteSpace($env:SystemRoot) -or -not (Test-Path -LiteralPath $dismExe -PathType Leaf)) {
+            $dismExe = 'dism.exe'
+        }
 
         try {
             $scratchBase = $Script:Scratch_DIR
@@ -507,28 +559,31 @@ function Show-Uninstall-Drivers-GUI {
 
             foreach ($item in $checkedItems) {
                 if ($script:cancelDrivers) { break }
-                $oemInf  = $item.Tag
+                $oemInf   = $item.Tag.Driver
                 $origName = $item.SubItems[1].Text
 
                 $lblStatus.Text = Get-AIOString 'drivers.status_removing' ($count + 1) $total $origName $oemInf
                 $form.Refresh()
 
+                $proc = $null
+                $dismLogPath = $null
                 try {
                     $dismLogPath = Join-Path $scratchBase "dism_rmdrv_$([Guid]::NewGuid().ToString('N').Substring(0,8)).log"
-                    $args = "/Image:`"$($Script:MOUNT_DIR.TrimEnd('\'))`" /Remove-Driver /Driver:`"$oemInf`" /LogPath:`"$dismLogPath`" /LogLevel:3"
+                    $args = "/Image:$mountArg /Remove-Driver /Driver:`"$oemInf`" /LogPath:`"$dismLogPath`" /LogLevel:3"
                     
-                    $proc = Start-Process "dism.exe" -ArgumentList $args -WindowStyle Hidden -PassThru
+                    $proc = Start-Process $dismExe -ArgumentList $args -WindowStyle Hidden -PassThru
                     while (-not $proc.HasExited) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
 
                     if ($proc.ExitCode -eq 0) {
-                        $item.BackColor = [System.Drawing.Color]::Gray
-                        $item.ForeColor = [System.Drawing.Color]::Black
-                        $item.Text      += " [BORRADO]"
-                        $item.Checked   = $false
+                        $item.BackColor   = [System.Drawing.Color]::Gray
+                        $item.ForeColor   = [System.Drawing.Color]::Black
+                        $item.Text        += " [BORRADO]"
+                        $item.Tag.Deleted = $true
+                        $item.Checked     = $false
                     } else {
                         $errors++
                         $item.BackColor = [System.Drawing.Color]::DarkRed
-                        $dismTail = Get-Content $dismLogPath -Tail 10 -ErrorAction SilentlyContinue | Where-Object { $_ -match "Error|Warning" }
+                        $dismTail = Get-Content -LiteralPath $dismLogPath -Tail 10 -ErrorAction SilentlyContinue | Where-Object { $_ -match "Error|Warning" }
                         Write-Log -LogLevel ERROR -Message "Driver_Remove: Fallo [$oemInf] Code: $($proc.ExitCode) | Log: $($dismTail -join ' ')"
                     }
                 } catch {
@@ -536,7 +591,8 @@ function Show-Uninstall-Drivers-GUI {
                     $item.BackColor = [System.Drawing.Color]::DarkRed
                     Write-Log -LogLevel ERROR -Message "Driver_Remove: Excepcion al eliminar [$oemInf] - $($_.Exception.Message)"
                 } finally {
-                    if (Test-Path -LiteralPath $dismLogPath -ErrorAction SilentlyContinue) { Remove-Item $dismLogPath -Force -ErrorAction SilentlyContinue }
+                    if ($null -ne $proc) { $proc.Dispose() }
+                    if ($null -ne $dismLogPath -and (Test-Path -LiteralPath $dismLogPath -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $dismLogPath -Force -ErrorAction SilentlyContinue }
                     # Contar el objeto solo despues de terminar su procesamiento.
                     $count++
                     $progressBar.Value = [Math]::Min($count, $progressBar.Maximum)
@@ -550,6 +606,7 @@ function Show-Uninstall-Drivers-GUI {
 
         } finally {
             $btnDelete.Enabled = $true
+            $btnSelectAll.Enabled = $true
             $btnCancelAfterCurrent.Enabled = $false
             $progressBar.Visible = $false
             $lblStatus.Text = Get-AIOString 'drivers.status_remove_done' $errors

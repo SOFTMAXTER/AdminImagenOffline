@@ -41,6 +41,8 @@
 # ==============================================================================
 
 function Show-AppxInjector-GUI {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
 
     # ------------------------------------------------------------------
     # 1. Validacion de imagen montada
@@ -217,12 +219,16 @@ function Show-AppxInjector-GUI {
                 Select-Object -First 1
 
             if ($manifestEntry) {
-                $mStream = $manifestEntry.Open()
-                $reader = New-Object System.IO.StreamReader($mStream, [System.Text.Encoding]::UTF8, $true)
-                $xmlStr = $reader.ReadToEnd()
-                
-                $reader.Dispose()
-                $mStream.Dispose()
+                $mStream = $null
+                $reader = $null
+                try {
+                    $mStream = $manifestEntry.Open()
+                    $reader = New-Object System.IO.StreamReader($mStream, [System.Text.Encoding]::UTF8, $true)
+                    $xmlStr = $reader.ReadToEnd()
+                } finally {
+                    if ($null -ne $reader) { $reader.Dispose() }
+                    if ($null -ne $mStream) { $mStream.Dispose() }
+                }
 
                 try {
                     $packageFamilyName = Get-AppxManifestFamilyName $xmlStr
@@ -501,7 +507,7 @@ public static class AIOAppxIdentityNative {
         }
 
         $mountedHere = $false
-        if (-not (Mount-Hives)) {
+        if (-not (Mount-Hives -Hives @('SOFTWARE'))) {
             Write-Log -LogLevel WARN -Message "AppxInjector: No se pudieron montar hives para limpiar marcas Deprovisioned."
             if ($StopOnFailure) { throw (Get-AIOString 'errors.e469') }
             return 0
@@ -1049,7 +1055,7 @@ public static class AIOAppxIdentityNative {
                     $realMeta = Get-CachedMeta $mainPkg
 
                     # Candidatos de dependencia: se agrupan por familia+arquitectura y se elige la version mas alta valida.
-                    $dirFiles      = @(Get-ChildItem -Path $mainPkg.DirectoryName -File -ErrorAction SilentlyContinue)
+                    $dirFiles      = @(Get-ChildItem -LiteralPath $mainPkg.DirectoryName -File -ErrorAction SilentlyContinue)
                     $depCandidates = @()
 
                     foreach ($dep in $dirFiles) {
@@ -1216,7 +1222,8 @@ public static class AIOAppxIdentityNative {
             $form.Refresh()
             [System.Windows.Forms.Application]::DoEvents()
 
-            if (-not (Mount-Hives)) {
+            if (-not (Mount-Hives -Hives @('SOFTWARE'))) {
+                $script:appxBatchBlocked = $true
                 $lblStatus.Text      = Get-AIOString 'appx.status_hives_fatal'
                 $lblStatus.ForeColor = [System.Drawing.Color]::Red
                 $form.Cursor         = [System.Windows.Forms.Cursors]::Default
@@ -1252,9 +1259,9 @@ public static class AIOAppxIdentityNative {
 
             if ($dashArch) {
                 $script:imgArch = $dashArch
-            } elseif (Test-Path (Join-Path $Script:MOUNT_DIR "Windows\SysArm32")) {
+            } elseif (Test-Path -LiteralPath (Join-Path $Script:MOUNT_DIR "Windows\SysArm32")) {
                 $script:imgArch = "arm64"
-            } elseif (-not (Test-Path (Join-Path $Script:MOUNT_DIR "Windows\SysWOW64"))) {
+            } elseif (-not (Test-Path -LiteralPath (Join-Path $Script:MOUNT_DIR "Windows\SysWOW64"))) {
                 $script:imgArch = "x86"
             } else {
                 $script:imgArch = "x64"
@@ -1319,33 +1326,46 @@ public static class AIOAppxIdentityNative {
 
     # Agregar archivos sueltos
     $btnAddApp.Add_Click({
-        $ofd             = New-Object System.Windows.Forms.OpenFileDialog
-        $ofd.Filter      = Get-AIOString 'appx.uwp_filter'
-        $ofd.Multiselect = $true
-        if ($ofd.ShowDialog() -eq 'OK') {
-            $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-            $allFiles = @($ofd.FileNames | ForEach-Object { Get-Item $_ })
-            if ($allFiles.Count -gt 0) { Process-UwpSelection $allFiles }
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        $ofd = New-Object System.Windows.Forms.OpenFileDialog
+        try {
+            $ofd.Filter      = Get-AIOString 'appx.uwp_filter'
+            $ofd.Multiselect = $true
+            if ($ofd.ShowDialog() -eq 'OK') {
+                $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+                try {
+                    $allFiles = @($ofd.FileNames | ForEach-Object { Get-Item -LiteralPath $_ })
+                    if ($allFiles.Count -gt 0) { Process-UwpSelection $allFiles }
+                } finally {
+                    $form.Cursor = [System.Windows.Forms.Cursors]::Default
+                }
+            }
+        } finally {
+            $ofd.Dispose()
         }
     })
 
     # Escanear carpeta recursivamente
     $btnAddFolder.Add_Click({
-        $fbd             = New-Object System.Windows.Forms.FolderBrowserDialog
-        $fbd.Description = Get-AIOString 'appx.folder_desc'
-        if ($fbd.ShowDialog() -eq 'OK') {
-            $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-            $allFiles    = @(Get-ChildItem -Path $fbd.SelectedPath `
-                -Include "*.appx","*.msix","*.appxbundle","*.msixbundle","*.eappx","*.emsix","*.eappxbundle","*.emsixbundle" `
-                -Recurse -File -ErrorAction SilentlyContinue)
-            if ($allFiles.Count -gt 0) {
-                Process-UwpSelection $allFiles
-            } else {
-                [System.Windows.Forms.MessageBox]::Show(
-                    $form, "No se encontraron paquetes UWP en la carpeta.", "Sin resultados", 'OK', 'Information')
+        $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
+        try {
+            $fbd.Description = Get-AIOString 'appx.folder_desc'
+            if ($fbd.ShowDialog() -eq 'OK') {
+                $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+                try {
+                    $allFiles    = @(Get-ChildItem -LiteralPath $fbd.SelectedPath -Recurse -File -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Extension -match '^\.(e?appx|e?msix)(bundle)?$' })
+                    if ($allFiles.Count -gt 0) {
+                        Process-UwpSelection $allFiles
+                    } else {
+                        [System.Windows.Forms.MessageBox]::Show(
+                            $form, "No se encontraron paquetes UWP en la carpeta.", "Sin resultados", 'OK', 'Information')
+                    }
+                } finally {
+                    $form.Cursor = [System.Windows.Forms.Cursors]::Default
+                }
             }
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
+        } finally {
+            $fbd.Dispose()
         }
     })
 
@@ -1432,7 +1452,7 @@ public static class AIOAppxIdentityNative {
         try {
             # 1. Asegurar hives montadas para Sideloading
             Write-Log -LogLevel INFO -Message "AppxInjector: Preparando registro offline para Sideloading..."
-            if (-not (Mount-Hives)) {
+            if (-not (Mount-Hives -Hives @('SOFTWARE'))) {
                 [System.Windows.Forms.MessageBox]::Show(
                     $form,
                     (Get-AIOString 'appx.hives_sideload_err'),
@@ -1526,7 +1546,9 @@ public static class AIOAppxIdentityNative {
 
                 $dismLogPath = $null
                 try {
-                    $argLine  = "/Image:`"$($Script:MOUNT_DIR.TrimEnd('\'))`" "
+                    $safeMountDir = if ($Script:MOUNT_DIR -match '^[A-Za-z]:[\\/]*$') { $Script:MOUNT_DIR.Substring(0, 2) + '\' } else { $Script:MOUNT_DIR.TrimEnd('\', '/') }
+                    $mountArg = if ($safeMountDir -match '^[A-Za-z]:\\$') { $safeMountDir } else { "`"$safeMountDir`"" }
+                    $argLine  = "/Image:$mountArg "
                     $argLine += "/Add-ProvisionedAppxPackage "
                     $argLine += "/PackagePath:`"$($appData.MainPackage)`" "
 
@@ -1536,7 +1558,7 @@ public static class AIOAppxIdentityNative {
                         $argLine += "/DependencyPackagePath:`"$dep`" "
                     }
 
-                    if ($appData.LicensePath -and (Test-Path $appData.LicensePath)) {
+                    if ($appData.LicensePath -and (Test-Path -LiteralPath $appData.LicensePath)) {
                         $argLine += "/LicensePath:`"$($appData.LicensePath)`""
                     } else {
                         $argLine += "/SkipLicense"
@@ -1546,7 +1568,9 @@ public static class AIOAppxIdentityNative {
                         if (-not (Test-Path -LiteralPath $Script:Scratch_DIR)) {
                             New-Item -Path $Script:Scratch_DIR -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null
                         }
-                        $argLine += " /ScratchDir:`"$Script:Scratch_DIR`""
+                        $safeScratch = if ($Script:Scratch_DIR -match '^[A-Za-z]:[\\/]*$') { $Script:Scratch_DIR.Substring(0, 2) + '\' } else { $Script:Scratch_DIR.TrimEnd('\', '/') }
+                        $scratchArg  = if ($safeScratch -match '^[A-Za-z]:\\$') { $safeScratch } else { "`"$safeScratch`"" }
+                        $argLine += " /ScratchDir:$scratchArg"
                     }
 
                     $scratchBase = $Script:Scratch_DIR
@@ -1559,8 +1583,17 @@ public static class AIOAppxIdentityNative {
                     $argLine += " /LogPath:`"$dismLogPath`" /LogLevel:3"
                     $dismSucceeded = $false
 
+                    $dismExe = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+                        Join-Path $env:SystemRoot 'Sysnative\dism.exe'
+                    } else {
+                        Join-Path $env:SystemRoot 'System32\dism.exe'
+                    }
+                    if ([string]::IsNullOrWhiteSpace($env:SystemRoot) -or -not (Test-Path -LiteralPath $dismExe -PathType Leaf)) {
+                        $dismExe = 'dism.exe'
+                    }
+
                     Invoke-AppxSafeUnmount 'inmediatamente antes de DISM'
-                    $script:currentDismProcess = Start-Process "dism.exe" `
+                    $script:currentDismProcess = Start-Process $dismExe `
                         -ArgumentList $argLine -WindowStyle Hidden -PassThru
 
                     if ($null -eq $script:currentDismProcess) { throw (Get-AIOString 'errors.e498') }
@@ -1586,7 +1619,7 @@ public static class AIOAppxIdentityNative {
                         Write-Log -LogLevel ERROR -Message "AppxInjector: FALLO [$familyName] ExitCode: 0x$hexCode"
                         
                         if (Test-Path -LiteralPath $dismLogPath) {
-                            $dismTail = Get-Content $dismLogPath -Tail 15 -ErrorAction SilentlyContinue | Where-Object { $_ -match "Error" -or $_ -match "Warning" }
+                            $dismTail = Get-Content -LiteralPath $dismLogPath -Tail 15 -ErrorAction SilentlyContinue | Where-Object { $_ -match "Error" -or $_ -match "Warning" }
                             if ($dismTail) {
                                 Write-Log -LogLevel ERROR -Message "DISM Forensics: $($dismTail -join ' | ')"
                             }
@@ -1600,7 +1633,10 @@ public static class AIOAppxIdentityNative {
                     $errors++
                     Write-Log -LogLevel ERROR -Message "AppxInjector: Excepcion desplegando [$familyName] - $($_.Exception.Message)"
                 } finally {
-                    $script:currentDismProcess = $null
+                    if ($null -ne $script:currentDismProcess) {
+                        $script:currentDismProcess.Dispose()
+                        $script:currentDismProcess = $null
+                    }
                     
                     if ($null -ne $dismLogPath -and (Test-Path -LiteralPath $dismLogPath -ErrorAction SilentlyContinue)) {
                         if ($dismSucceeded) {
@@ -1654,16 +1690,19 @@ public static class AIOAppxIdentityNative {
             [Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,(Get-AIOString 'appx.batch_stopped_title'),'OK','Error') | Out-Null
         } finally {
             $script:isAppxDeploying        = $false
-            $script:currentDismProcess     = $null
+            if ($null -ne $script:currentDismProcess) {
+                $script:currentDismProcess.Dispose()
+                $script:currentDismProcess = $null
+            }
             $script:cancelAppxAfterCurrent = $false
             $progressBar.Visible           = $false
-            $btnApply.Enabled              = -not $script:appxBatchBlocked
             $chkUpdateAppx.Enabled         = -not $script:appxBatchBlocked
             $btnAddApp.Enabled             = -not $script:appxBatchBlocked
             $btnAddFolder.Enabled          = -not $script:appxBatchBlocked
             $btnRemoveApp.Enabled          = -not $script:appxBatchBlocked
             $btnClear.Enabled              = -not $script:appxBatchBlocked
             $btnCancelAfterCurrent.Enabled = $false
+            Update-AppxQueueActions
         }
     })
 

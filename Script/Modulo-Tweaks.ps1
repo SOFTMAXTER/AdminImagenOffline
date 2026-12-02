@@ -108,6 +108,8 @@ function Show-RegPreview-GUI {
     $pForm.Add_Shown({
         $pForm.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
         $lvP.BeginUpdate()
+        $currentSubKeyObj = $null
+        $previewReadFailed = $false
         
         try {
             # 1. Lectura en bloque (IO rapido)
@@ -116,7 +118,8 @@ function Show-RegPreview-GUI {
             # 2. Acceso directo al Registro .NET (Bypasseando la capa lenta de PowerShell)
             $baseKey = [Microsoft.Win32.Registry]::LocalMachine
             $currentSubKeyStr = $null
-            $currentSubKeyObj = $null
+            $hasUserClasses = Test-Path -LiteralPath "HKLM:\OfflineUserClasses"
+            $cachedControlSet = $null
 
             # Pre-compilacion de Regex para velocidad
             $regKey = [regex]'^\[(-?)(HKEY_.*|HKLM.*|HKCU.*|HKCR.*|HKU.*)\]$'
@@ -126,6 +129,7 @@ function Show-RegPreview-GUI {
             foreach ($line in $lines) {
                 if ([string]::IsNullOrWhiteSpace($line)) { continue }
                 $line = $line.Trim()
+                if ($line.StartsWith(';')) { continue }
 
                 # CASO A: CLAVE
                 if ($line -match $regKey) {
@@ -133,45 +137,51 @@ function Show-RegPreview-GUI {
                     $keyRaw = $matches[2]
                     
                     # Cerrar clave anterior para liberar memoria
-                    if ($currentSubKeyObj) { $currentSubKeyObj.Close(); $currentSubKeyObj = $null }
+                    if ($null -ne $currentSubKeyObj) { $currentSubKeyObj.Close(); $currentSubKeyObj.Dispose(); $currentSubKeyObj = $null }
 
-                    # Traduccion Secuencial Segura (Insensible a mayúsculas/minúsculas)
-                    $keyOffline = $keyRaw -replace "(?i)HKEY_LOCAL_MACHINE\\SOFTWARE", "HKLM:\OfflineSoftware" `
-                                          -replace "(?i)HKLM\\SOFTWARE", "HKLM:\OfflineSoftware" `
-                                          -replace "(?i)HKEY_LOCAL_MACHINE\\SYSTEM", "HKLM:\OfflineSystem" `
-                                          -replace "(?i)HKLM\\SYSTEM", "HKLM:\OfflineSystem" `
-                                          -replace "(?i)HKEY_CURRENT_USER\\Software\\Classes", "HKLM:\OfflineUserClasses" `
-                                          -replace "(?i)HKCU\\Software\\Classes", "HKLM:\OfflineUserClasses" `
-                                          -replace "(?i)HKEY_CURRENT_USER", "HKLM:\OfflineUser" `
-                                          -replace "(?i)HKCU", "HKLM:\OfflineUser" `
-                                          -replace "(?i)HKEY_CLASSES_ROOT", "HKLM:\OfflineSoftware\Classes" `
-                                          -replace "(?i)HKCR", "HKLM:\OfflineSoftware\Classes" `
-                                          -replace "(?i)HKEY_USERS\\\.DEFAULT", "HKLM:\OfflineDefaultUser" `
-                                          -replace "(?i)HKU\\\.DEFAULT", "HKLM:\OfflineDefaultUser"
-
-                    if ($keyOffline -match "(?i)OfflineSystem\\CurrentControlSet|OfflineSystem\\ControlSet\d{3}") {
-                        $cs = Get-OfflineControlSet
-                        $keyOffline = $keyOffline -replace "(?i)CurrentControlSet|ControlSet\d{3}", $cs
+                    # Traduccion anclada alineada con Import-OfflineReg / Translate-OfflinePath (incluye TK_* y OfflineUserClasses)
+                    $relPath = $null
+                    if     ($keyRaw -match '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\TK_CLASSES(?:\\|$)') { $relPath = $keyRaw -replace '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\TK_CLASSES', 'OfflineSoftware\Classes' }
+                    elseif ($keyRaw -match '(?i)^(?:HKEY_CLASSES_ROOT|HKCR)(?:\\|$)')             { $relPath = $keyRaw -replace '(?i)^(?:HKEY_CLASSES_ROOT|HKCR)', 'OfflineSoftware\Classes' }
+                    elseif ($keyRaw -match '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\(?:SYSTEM|TK_SYSTEM)\\(?:CurrentControlSet|ControlSet\d{3})(?:\\|$)') {
+                        if (-not $cachedControlSet) { $cachedControlSet = Get-OfflineControlSet }
+                        if ($cachedControlSet) {
+                            $relPath = $keyRaw -replace '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\(?:SYSTEM|TK_SYSTEM)\\(?:CurrentControlSet|ControlSet\d{3})', "OfflineSystem\$cachedControlSet"
+                        }
                     }
+                    elseif ($keyRaw -match '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\(?:SYSTEM|TK_SYSTEM)(?:\\|$)')     { $relPath = $keyRaw -replace '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\(?:SYSTEM|TK_SYSTEM)', 'OfflineSystem' }
+                    elseif ($keyRaw -match '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\(?:SOFTWARE|TK_SOFTWARE)(?:\\|$)') { $relPath = $keyRaw -replace '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\(?:SOFTWARE|TK_SOFTWARE)', 'OfflineSoftware' }
+                    elseif ($keyRaw -match '(?i)^(?:HKEY_USERS|HKU)\\\.DEFAULT(?:\\|$)')                         { $relPath = $keyRaw -replace '(?i)^(?:HKEY_USERS|HKU)\\\.DEFAULT', 'OfflineDefaultUser' }
+                    elseif ($keyRaw -match '(?i)^(?:HKEY_CURRENT_USER|HKCU)\\(?:Software|TK_SOFTWARE)\\Classes(?:\\|$)') {
+                        if ($hasUserClasses) {
+                            $relPath = $keyRaw -replace '(?i)^(?:HKEY_CURRENT_USER|HKCU)\\(?:Software|TK_SOFTWARE)\\Classes', 'OfflineUserClasses'
+                        } else {
+                            $relPath = $keyRaw -replace '(?i)^(?:HKEY_CURRENT_USER|HKCU)\\(?:Software|TK_SOFTWARE)\\Classes', 'OfflineSoftware\Classes'
+                        }
+                    }
+                    elseif ($keyRaw -match '(?i)^(?:HKEY_CURRENT_USER|HKCU)(?:\\|$)')                            { $relPath = $keyRaw -replace '(?i)^(?:HKEY_CURRENT_USER|HKCU)', 'OfflineUser' }
+                    elseif ($keyRaw -match '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\TK_USER(?:\\|$)')                  { $relPath = $keyRaw -replace '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\TK_USER', 'OfflineUser' }
+                    elseif ($keyRaw -match '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\(?:COMPONENTS|TK_COMPONENTS)(?:\\|$)') { $relPath = $keyRaw -replace '(?i)^(?:HKEY_LOCAL_MACHINE|HKLM)\\(?:COMPONENTS|TK_COMPONENTS)', 'OfflineComponents' }
 
-                    $relPath = $keyOffline -replace "^HKLM:\\", ""
                     $currentSubKeyStr = $relPath
 
                     $exists = $false
-                    try {
-                        $currentSubKeyObj = $baseKey.OpenSubKey($relPath, $false) 
-                        if ($currentSubKeyObj) { $exists = $true }
-                    } catch {}
+                    if ($relPath) {
+                        try {
+                            $currentSubKeyObj = $baseKey.OpenSubKey($relPath, $false) 
+                            if ($null -ne $currentSubKeyObj) { $exists = $true }
+                        } catch {}
+                    }
 
                     $item = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'tweaks.preview_key'))
                     $item.SubItems.Add($keyRaw) | Out-Null
                     
                     if ($isDelete) {
-                        $item.SubItems.Add((Get-AIOString 'tweaks.state_exists')) | Out-Null
+                        $item.SubItems.Add($(if ($exists) { Get-AIOString 'tweaks.state_exists' } else { "No existe" })) | Out-Null
                         $item.SubItems.Add((Get-AIOString 'tweaks.preview_delete')) | Out-Null
                         $item.ForeColor = [System.Drawing.Color]::Salmon
                     } else {
-                        $item.SubItems.Add( $(if($exists){Get-AIOString 'tweaks.state_exists'}else{Get-AIOString 'tweaks.state_new'}) ) | Out-Null
+                        $item.SubItems.Add($(if ($exists) { Get-AIOString 'tweaks.state_exists' } else { Get-AIOString 'tweaks.state_new' })) | Out-Null
                         $item.SubItems.Add("-") | Out-Null
                         $item.ForeColor = [System.Drawing.Color]::Yellow
                     }
@@ -236,16 +246,21 @@ function Show-RegPreview-GUI {
                     $lvP.Items.Add($item) | Out-Null
                 }
             }
-
-            if ($currentSubKeyObj) { $currentSubKeyObj.Close() }
             
         } catch {
-            [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.preview_err' $_), (Get-AIOString 'common.error_title'), 'OK', 'Error')
+            $previewReadFailed = $true
+            [void][System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.preview_err' $_), (Get-AIOString 'common.error_title'), 'OK', 'Error')
         } finally {
+            if ($null -ne $currentSubKeyObj) { $currentSubKeyObj.Close(); $currentSubKeyObj.Dispose(); $currentSubKeyObj = $null }
             $lvP.EndUpdate()
             $pForm.Cursor = [System.Windows.Forms.Cursors]::Default
-            $lbl.Text = Get-AIOString 'tweaks.preview_done'
-            $btnConfirm.Enabled = $true
+            if (-not $previewReadFailed) {
+                $lbl.Text = Get-AIOString 'tweaks.preview_done'
+                $btnConfirm.Enabled = $true
+            } else {
+                $lbl.Text = Get-AIOString 'common.error_title'
+                $btnConfirm.Enabled = $false
+            }
         }
     })
 
@@ -375,33 +390,37 @@ function Show-RegQueue-GUI {
     # --- EVENTOS BÁSICOS ---
     $btnAdd.Add_Click({
         $ofd = New-Object System.Windows.Forms.OpenFileDialog
-        $ofd.Filter = Get-AIOString 'tweaks.reg_filter'
-        $ofd.Multiselect = $true
-        
-        if ($ofd.ShowDialog() -eq 'OK') {
-            $lvQ.BeginUpdate()
-            foreach ($file in $ofd.FileNames) {
-                $exists = $false
-                foreach ($item in $lvQ.Items) {
-                    if ($item.Tag -eq $file) { $exists = $true; break }
+        try {
+            $ofd.Filter = Get-AIOString 'tweaks.reg_filter'
+            $ofd.Multiselect = $true
+            
+            if ($ofd.ShowDialog() -eq 'OK') {
+                $lvQ.BeginUpdate()
+                foreach ($file in $ofd.FileNames) {
+                    $exists = $false
+                    foreach ($item in $lvQ.Items) {
+                        if ($item.Tag -eq $file) { $exists = $true; break }
+                    }
+                    
+                    if (-not $exists) {
+                        $newItem = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'tweaks.state_pending')); $newItem.Name = 'PENDING'
+                        $newItem.SubItems.Add([System.IO.Path]::GetFileName($file)) | Out-Null
+                        $newItem.SubItems.Add($file) | Out-Null
+                        $newItem.ForeColor = [System.Drawing.Color]::Yellow
+                        $newItem.Tag = $file
+                        $lvQ.Items.Add($newItem) | Out-Null
+                    }
                 }
-                
-                if (-not $exists) {
-                    $newItem = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'tweaks.state_pending')); $newItem.Name = 'PENDING'
-                    $newItem.SubItems.Add([System.IO.Path]::GetFileName($file)) | Out-Null
-                    $newItem.SubItems.Add($file) | Out-Null
-                    $newItem.ForeColor = [System.Drawing.Color]::Yellow
-                    $newItem.Tag = $file
-                    $lvQ.Items.Add($newItem) | Out-Null
-                }
+                $lvQ.EndUpdate()
+                $lblStatus.Text = Get-AIOString 'tweaks.queue_count' $lvQ.Items.Count
             }
-            $lvQ.EndUpdate()
-            $lblStatus.Text = Get-AIOString 'tweaks.queue_count' $lvQ.Items.Count
+        } finally {
+            $ofd.Dispose()
         }
     })
 
     $btnRemove.Add_Click({
-        foreach ($item in $lvQ.SelectedItems) { $lvQ.Items.Remove($item) }
+        foreach ($item in @($lvQ.SelectedItems)) { $lvQ.Items.Remove($item) }
         $lblStatus.Text = Get-AIOString 'tweaks.queue_count' $lvQ.Items.Count
     })
 
@@ -426,66 +445,76 @@ function Show-RegQueue-GUI {
             return
         }
         $sfd = New-Object System.Windows.Forms.SaveFileDialog
-        $sfd.Filter = Get-AIOString 'tweaks.profile_filter'
-        $sfd.FileName = "MiPerfilTweaks.txt"
-        
-        if ($sfd.ShowDialog() -eq 'OK') {
-            $rutas = @()
-            foreach ($item in $lvQ.Items) { $rutas += $item.Tag }
+        try {
+            $sfd.Filter = Get-AIOString 'tweaks.profile_filter'
+            $sfd.FileName = "MiPerfilTweaks.txt"
             
-            try {
-                $rutas | Out-File -FilePath $sfd.FileName -Encoding utf8
-                $lblStatus.Text = Get-AIOString 'tweaks.profile_saved'
-            } catch {
-                [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.profile_save_err' $_), (Get-AIOString 'common.error_title'), 'OK', 'Error')
+            if ($sfd.ShowDialog() -eq 'OK') {
+                $rutas = @()
+                foreach ($item in $lvQ.Items) { $rutas += $item.Tag }
+                
+                try {
+                    $rutas | Out-File -LiteralPath $sfd.FileName -Encoding utf8
+                    $lblStatus.Text = Get-AIOString 'tweaks.profile_saved'
+                } catch {
+                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.profile_save_err' $_), (Get-AIOString 'common.error_title'), 'OK', 'Error')
+                }
             }
+        } finally {
+            $sfd.Dispose()
         }
     })
 
     $btnLoadProfile.Add_Click({
         $ofd = New-Object System.Windows.Forms.OpenFileDialog
-        $ofd.Filter = Get-AIOString 'tweaks.profile_filter'
-        
-        if ($ofd.ShowDialog() -eq 'OK') {
-            try {
-                $rutas = Get-Content $ofd.FileName
-                $lvQ.BeginUpdate()
-                
-                $cargados = 0
-                $omitidos = 0
-                
-                foreach ($ruta in $rutas) {
-                    if ([string]::IsNullOrWhiteSpace($ruta)) { continue }
-                    
-                    if (-not (Test-Path -LiteralPath $ruta)) {
-                        $omitidos++
-                        continue
-                    }
+        try {
+            $ofd.Filter = Get-AIOString 'tweaks.profile_filter'
+            
+            if ($ofd.ShowDialog() -eq 'OK') {
+                try {
+                    $rutas = Get-Content -LiteralPath $ofd.FileName
+                    $lvQ.BeginUpdate()
+                    try {
+                        $cargados = 0
+                        $omitidos = 0
+                        
+                        foreach ($ruta in $rutas) {
+                            if ([string]::IsNullOrWhiteSpace($ruta)) { continue }
+                            
+                            if (-not (Test-Path -LiteralPath $ruta)) {
+                                $omitidos++
+                                continue
+                            }
 
-                    $exists = $false
-                    foreach ($item in $lvQ.Items) {
-                        if ($item.Tag -eq $ruta) { $exists = $true; break }
+                            $exists = $false
+                            foreach ($item in $lvQ.Items) {
+                                if ($item.Tag -eq $ruta) { $exists = $true; break }
+                            }
+                            
+                            if (-not $exists) {
+                                $newItem = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'tweaks.state_pending')); $newItem.Name = 'PENDING'
+                                $newItem.SubItems.Add([System.IO.Path]::GetFileName($ruta)) | Out-Null
+                                $newItem.SubItems.Add($ruta) | Out-Null
+                                $newItem.ForeColor = [System.Drawing.Color]::Yellow
+                                $newItem.Tag = $ruta
+                                $lvQ.Items.Add($newItem) | Out-Null
+                                $cargados++
+                            }
+                        }
+                    } finally {
+                        $lvQ.EndUpdate()
                     }
                     
-                    if (-not $exists) {
-                        $newItem = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'tweaks.state_pending')); $newItem.Name = 'PENDING'
-                        $newItem.SubItems.Add([System.IO.Path]::GetFileName($ruta)) | Out-Null
-                        $newItem.SubItems.Add($ruta) | Out-Null
-                        $newItem.ForeColor = [System.Drawing.Color]::Yellow
-                        $newItem.Tag = $ruta
-                        $lvQ.Items.Add($newItem) | Out-Null
-                        $cargados++
+                    $lblStatus.Text = Get-AIOString 'tweaks.profile_loaded' $lvQ.Items.Count
+                    if ($omitidos -gt 0) {
+                        [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.profile_skipped' $omitidos), (Get-AIOString 'tweaks.profile_notice_title'), 'OK', 'Information')
                     }
+                } catch {
+                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.profile_read_err' $_), (Get-AIOString 'common.error_title'), 'OK', 'Error')
                 }
-                $lvQ.EndUpdate()
-                
-                $lblStatus.Text = Get-AIOString 'tweaks.profile_loaded' $lvQ.Items.Count
-                if ($omitidos -gt 0) {
-                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.profile_skipped' $omitidos), (Get-AIOString 'tweaks.profile_notice_title'), 'OK', 'Information')
-                }
-            } catch {
-                [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.profile_read_err' $_), (Get-AIOString 'common.error_title'), 'OK', 'Error')
             }
+        } finally {
+            $ofd.Dispose()
         }
     })
 
@@ -589,8 +618,8 @@ function Show-Tweaks-Offline-GUI {
 
     # 2. Cargar Catalogo
     $tweaksFile = Join-Path $PSScriptRoot "Catalogos\Ajustes.ps1"
-    if (-not (Test-Path $tweaksFile)) { $tweaksFile = Join-Path $PSScriptRoot "Ajustes.ps1" }
-    if (Test-Path $tweaksFile) { . $tweaksFile } else { Write-Warning "Falta Ajustes.ps1"; return }
+    if (-not (Test-Path -LiteralPath $tweaksFile)) { $tweaksFile = Join-Path $PSScriptRoot "Ajustes.ps1" }
+    if (Test-Path -LiteralPath $tweaksFile) { . $tweaksFile } else { Write-Warning "Falta Ajustes.ps1"; return }
 
     # 3. Montar Hives
     if (-not (Mount-Hives)) { return }
@@ -600,6 +629,12 @@ function Show-Tweaks-Offline-GUI {
     Add-Type -AssemblyName System.Drawing
     Add-Type -AssemblyName System.Collections 
 
+    $script:TweaksHivesUnmounted = $false
+    $form = $null
+    $toolTip = $null
+    $globalListViews = $null
+
+    try {
     $form = New-Object System.Windows.Forms.Form
     $form.Text = Get-AIOString 'tweaks.main_form_title' $Script:MOUNT_DIR
     $form.Size = New-Object System.Drawing.Size(1200, 800) 
@@ -630,49 +665,6 @@ function Show-Tweaks-Offline-GUI {
     $btnImport.ForeColor = [System.Drawing.Color]::White
     $btnImport.FlatStyle = "Flat"
     $form.Controls.Add($btnImport)
-    
-    $Script:AnalyzeRegToString = {
-        param($filePath)
-        $report = "--- RESUMEN DE CAMBIOS ---`n"
-        $lines = Get-Content $filePath -Encoding Unicode
-        $currentKeyOffline = $null
-
-        foreach ($line in $lines) {
-            $line = $line.Trim()
-            if ($line -match "^\[(-?)(HKEY_.*|HKLM.*|HKCU.*|HKU.*)\]$") {
-                $isDelete = $matches[1] -eq "-"
-                $keyRaw = $matches[2]
-                
-                $keyOffline = $keyRaw.Replace("HKEY_LOCAL_MACHINE\SOFTWARE", "HKLM:\OfflineSoftware")
-                $keyOffline = $keyOffline.Replace("HKLM\SOFTWARE", "HKLM:\OfflineSoftware")
-                $keyOffline = $keyOffline.Replace("HKEY_LOCAL_MACHINE\SYSTEM", "HKLM:\OfflineSystem")
-                $keyOffline = $keyOffline.Replace("HKLM\SYSTEM", "HKLM:\OfflineSystem")
-                $keyOffline = $keyOffline.Replace("HKEY_CURRENT_USER", "HKLM:\OfflineUser")
-                $keyOffline = $keyOffline.Replace("HKCU", "HKLM:\OfflineUser")
-                $keyOffline = $keyOffline.Replace("HKEY_USERS\.DEFAULT", "HKLM:\OfflineDefaultUser")
-                $keyOffline = $keyOffline.Replace("HKU\.DEFAULT", "HKLM:\OfflineDefaultUser")
-
-                if (-not $keyOffline.StartsWith("HKLM:\")) { $keyOffline = $keyOffline -replace "^HKLM\\", "HKLM:\" }
-                $currentKeyOffline = $keyOffline
-
-                $existStr = if (Test-Path -LiteralPath $currentKeyOffline) { '(' + (Get-AIOString 'tweaks.state_exists') + ')' } else { '(' + (Get-AIOString 'tweaks.state_new') + ')' }
-                $report += "`n[CLAVE] $keyRaw $existStr`n"
-            }
-            elseif ($currentKeyOffline -and $line -match '^"(.+?)"=(.*)') {
-                $valName = $matches[1]
-                $newVal = $matches[2]
-                $currVal = "No existe"
-                try {
-                    if (Test-Path -LiteralPath $currentKeyOffline) {
-                        $p = Get-ItemProperty -LiteralPath $currentKeyOffline -Name $valName -ErrorAction SilentlyContinue
-                        if ($p) { $currVal = $p.$valName }
-                    }
-                } catch {}
-                $report += "   VALOR: $valName | Actual: $currVal -> Nuevo: $newVal`n"
-            }
-        }
-        return $report
-    }
 
     $btnImport.Add_Click({
         Show-RegQueue-GUI
@@ -812,12 +804,22 @@ function Show-Tweaks-Offline-GUI {
                                 if ($null -eq $tw.PrimaryValue -or $tw.PrimaryValue -eq "") {
                                     if (Test-Path -LiteralPath $psPath) { $stateCode = "ACTIVE" }
                                 } else {
-                                    $val = (Get-ItemProperty -LiteralPath $psPath -Name $tw.PrimaryValue -ErrorAction SilentlyContinue).($tw.PrimaryValue)
-                                    if ("$val" -eq "$($tw.ExpectedData)") { $stateCode = "ACTIVE" }
+                                    if (Test-Path -LiteralPath $psPath) {
+                                        $prop = Get-ItemProperty -LiteralPath $psPath -Name $tw.PrimaryValue -ErrorAction SilentlyContinue
+                                        if ($null -ne $prop -and $null -ne $prop.PSObject.Properties[$tw.PrimaryValue]) {
+                                            $val = $prop.($tw.PrimaryValue)
+                                            if ($null -ne $val -and "$val" -eq "$($tw.ExpectedData)") { $stateCode = "ACTIVE" }
+                                        }
+                                    }
                                 }
                             } else {
-                                $val = (Get-ItemProperty -LiteralPath $psPath -Name $tw.RegistryKey -ErrorAction SilentlyContinue).($tw.RegistryKey)
-                                if ("$val" -eq "$($tw.EnabledValue)") { $stateCode = "ACTIVE" }
+                                if (Test-Path -LiteralPath $psPath) {
+                                    $prop = Get-ItemProperty -LiteralPath $psPath -Name $tw.RegistryKey -ErrorAction SilentlyContinue
+                                    if ($null -ne $prop -and $null -ne $prop.PSObject.Properties[$tw.RegistryKey]) {
+                                        $val = $prop.($tw.RegistryKey)
+                                        if ($null -ne $val -and "$val" -eq "$($tw.EnabledValue)") { $stateCode = "ACTIVE" }
+                                    }
+                                }
                             }
                         } catch {}
 
@@ -900,6 +902,7 @@ function Show-Tweaks-Offline-GUI {
         $btnRestoreGlobal.Enabled = $false
         $btnSelectAllGlobal.Enabled = $false
         $btnSelectInactive.Enabled = $false
+        $btnImport.Enabled = $false
         
         $progressBar.Value = 0
         $progressBar.Maximum = $allCheckedItems.Count
@@ -915,77 +918,99 @@ function Show-Tweaks-Offline-GUI {
         $errors = 0
         $success = 0
         $count = 0
+        $hadPayloads = $false
 
         $hiveObj = [Microsoft.Win32.Registry]::LocalMachine
+        $cachedSubPath = $null
+        $cachedKeyObj  = $null
+        $swUi = [Diagnostics.Stopwatch]::StartNew()
+        $lastUiMs = -1000L
+
+        $closeCachedKey = {
+            if ($null -ne $cachedKeyObj) {
+                try { $cachedKeyObj.Dispose() } catch {}
+                $cachedKeyObj = $null
+                $cachedSubPath = $null
+            }
+        }
 
         try {
             foreach ($it in $allCheckedItems) {
-                
+
                 try {
-                    $t = $it.Tag 
+                    $t = $it.Tag
                     $targetPath = if ($t.Method -eq "RegistryPayload") { $t.PrimaryPath } else { $t.RegistryPath }
                     $pathRaw = Translate-OfflinePath -OnlinePath $targetPath
-                
+
                     if ($pathRaw) {
                         $psPath = $pathRaw -replace "^HKLM\\", "HKLM:\"
-                        $subPathNet = $pathRaw -replace "^HKLM\\", "" 
+                        $subPathNet = $pathRaw -replace "^HKLM\\", ""
 
                         if ($t.Method -eq "RegistryPayload") {
+                            . $closeCachedKey
                             try {
                                 if ($Mode -eq 'Apply') {
-                                    $tempReg = Join-Path $Script:Scratch_DIR "payload_apply_$([Guid]::NewGuid().ToString('N')).reg"
-                                    [System.IO.File]::WriteAllText($tempReg, $t.PayloadApply, [System.Text.Encoding]::Unicode)
-                                
-                                    Import-OfflineReg -FilePath $tempReg
-                                    Remove-Item $tempReg -Force -ErrorAction SilentlyContinue
+                                    Import-OfflineReg -RegContent $t.PayloadApply -SkipGC
+                                    $hadPayloads = $true
 
                                     $it.SubItems[1].Tag = "ACTIVE"; $it.SubItems[1].Text = Get-AIOString 'tweaks.state_active'
                                     $it.ForeColor = [System.Drawing.Color]::Cyan
-                                } 
+                                }
                                 else {
                                     if ($t.PayloadRestore -eq "DeleteKey") {
                                         $lastSlashIdx = $subPathNet.LastIndexOf("\")
                                         if ($lastSlashIdx -gt 0) {
                                             $parentPathNet = $subPathNet.Substring(0, $lastSlashIdx)
-                                            $parentPathPS = "HKLM:\$parentPathNet"
-                                        
-                                            Unlock-OfflineKey -KeyPath $parentPathPS
-                                            Unlock-OfflineKey -KeyPath $psPath
-
-                                            $checkKey = $hiveObj.OpenSubKey($subPathNet)
-                                            if ($null -ne $checkKey) {
-                                                $checkKey.Close() 
-                                                $hiveObj.DeleteSubKeyTree($subPathNet)
+                                            $parentPathPS  = "HKLM:\$parentPathNet"
+                                            $checkKey = $null
+                                            $deletedTree = $false
+                                            try {
+                                                $checkKey = $hiveObj.OpenSubKey($subPathNet, $false)
+                                                if ($null -ne $checkKey) {
+                                                    $checkKey.Dispose(); $checkKey = $null
+                                                    $hiveObj.DeleteSubKeyTree($subPathNet, $false)
+                                                    $deletedTree = $true
+                                                }
+                                            } catch [System.UnauthorizedAccessException], [System.Security.SecurityException] {
+                                                if ($null -ne $checkKey) { $checkKey.Dispose(); $checkKey = $null }
+                                                Unlock-OfflineKey -KeyPath $parentPathPS
+                                                Unlock-OfflineKey -KeyPath $psPath
+                                                $checkKey = $hiveObj.OpenSubKey($subPathNet, $false)
+                                                if ($null -ne $checkKey) {
+                                                    $checkKey.Dispose(); $checkKey = $null
+                                                    $hiveObj.DeleteSubKeyTree($subPathNet, $false)
+                                                    $deletedTree = $true
+                                                }
+                                            } finally {
+                                                if ($null -ne $checkKey) { $checkKey.Dispose(); $checkKey = $null }
+                                            }
+                                            if ($deletedTree) {
+                                                $Script:SDDL_Backups.Remove($subPathNet)
                                                 Write-Log -LogLevel INFO -Message "Tweak_Engine: Arbol de Payload borrado -> $subPathNet"
                                             }
-                                            Restore-KeyOwner -KeyPath $parentPathPS
                                         }
-                                    } 
+                                    }
                                     else {
                                         if ([string]::IsNullOrWhiteSpace($t.PayloadRestore)) {
                                             throw (Get-AIOString 'errors.e091' -FormatArgs @(($t.Name)))
                                         }
-                                        $tempReg = Join-Path $Script:Scratch_DIR "payload_restore_$([Guid]::NewGuid().ToString('N')).reg"
-                                        [System.IO.File]::WriteAllText($tempReg, $t.PayloadRestore, [System.Text.Encoding]::Unicode)
-                                    
-                                        Import-OfflineReg -FilePath $tempReg
-                                        Remove-Item $tempReg -Force -ErrorAction SilentlyContinue
-                                        Write-Log -LogLevel INFO -Message "Tweak_Engine: Payload revertido vía inyección .reg -> $subPathNet"
+                                        Import-OfflineReg -RegContent $t.PayloadRestore -SkipGC
+                                        $hadPayloads = $true
+                                        Write-Log -LogLevel INFO -Message "Tweak_Engine: Payload revertido vía inyección .reg en memoria -> $subPathNet"
                                     }
 
                                     $it.SubItems[1].Tag = "RESTORED"; $it.SubItems[1].Text = Get-AIOString 'tweaks.state_restored'
                                     $it.ForeColor = [System.Drawing.Color]::Silver
                                 }
-                                $it.Checked = $false 
+                                $it.Checked = $false
                                 $success++
-                                [System.Windows.Forms.Application]::DoEvents()
                             } catch {
                                 $errors++
                                 $it.SubItems[1].Tag = "ERROR"; $it.SubItems[1].Text = Get-AIOString 'tweaks.state_error'
                                 $it.ForeColor = [System.Drawing.Color]::Red
                                 Write-Log -LogLevel ERROR -Message "Tweak_Engine: Falla procesando Payload $($t.Name) - $($_.Exception.Message)"
                             }
-                            continue 
+                            continue
                         }
 
                         $valToSet = $null
@@ -1001,20 +1026,37 @@ function Show-Tweaks-Offline-GUI {
                         }
 
                         if ($isDeleteKey) {
-                            $parentPathPS = $null
+                            . $closeCachedKey
                             try {
                                 $lastSlashIdx = $subPathNet.LastIndexOf("\")
                                 if ($lastSlashIdx -gt 0) {
                                     $parentPathNet = $subPathNet.Substring(0, $lastSlashIdx)
                                     $parentPathPS  = "HKLM:\$parentPathNet"
 
-                                    Unlock-OfflineKey -KeyPath $parentPathPS
-                                    Unlock-OfflineKey -KeyPath $psPath
-
-                                    $checkKey = $hiveObj.OpenSubKey($subPathNet)
-                                    if ($null -ne $checkKey) {
-                                        $checkKey.Close()
-                                        $hiveObj.DeleteSubKeyTree($subPathNet)
+                                    $checkKey = $null
+                                    $deletedTree = $false
+                                    try {
+                                        $checkKey = $hiveObj.OpenSubKey($subPathNet, $false)
+                                        if ($null -ne $checkKey) {
+                                            $checkKey.Dispose(); $checkKey = $null
+                                            $hiveObj.DeleteSubKeyTree($subPathNet, $false)
+                                            $deletedTree = $true
+                                        }
+                                    } catch [System.UnauthorizedAccessException], [System.Security.SecurityException] {
+                                        if ($null -ne $checkKey) { $checkKey.Dispose(); $checkKey = $null }
+                                        Unlock-OfflineKey -KeyPath $parentPathPS
+                                        Unlock-OfflineKey -KeyPath $psPath
+                                        $checkKey = $hiveObj.OpenSubKey($subPathNet, $false)
+                                        if ($null -ne $checkKey) {
+                                            $checkKey.Dispose(); $checkKey = $null
+                                            $hiveObj.DeleteSubKeyTree($subPathNet, $false)
+                                            $deletedTree = $true
+                                        }
+                                    } finally {
+                                        if ($null -ne $checkKey) { $checkKey.Dispose(); $checkKey = $null }
+                                    }
+                                    if ($deletedTree) {
+                                        $Script:SDDL_Backups.Remove($subPathNet)
                                         Write-Log -LogLevel INFO -Message "Tweak_Engine: Arbol borrado nativamente -> $subPathNet"
                                     }
                                 }
@@ -1022,25 +1064,25 @@ function Show-Tweaks-Offline-GUI {
                                 $it.ForeColor = [System.Drawing.Color]::Silver
                                 $it.Checked = $false
                                 $success++
-                                [System.Windows.Forms.Application]::DoEvents()
                             } catch {
                                 $errors++
                                 $it.SubItems[1].Tag = "ERROR"; $it.SubItems[1].Text = Get-AIOString 'tweaks.state_error'
                                 $it.ForeColor = [System.Drawing.Color]::Red
                                 Write-Log -LogLevel ERROR -Message "Tweak_Engine: Falla borrando clave $($t.Name) - $($_.Exception.Message)"
-                            } finally {
-                                if ($null -ne $parentPathPS) { Restore-KeyOwner -KeyPath $parentPathPS }
                             }
                             continue
                         }
 
-                        $keyObj = $null
                         try {
-                            Unlock-OfflineKey -KeyPath $psPath
+                            # Reutilizar handle abierto si el tweak consecutivo apunta a la misma clave;
+                            # usar fast-path .NET y solo desbloquear ACL si el kernel niega acceso.
+                            if ($null -eq $cachedKeyObj -or -not [string]::Equals($cachedSubPath, $subPathNet, [System.StringComparison]::OrdinalIgnoreCase)) {
+                                . $closeCachedKey
+                                $cachedKeyObj = Open-AIOOfflineRegistryKey -SubPath $subPathNet -CreateIfMissing -RootHive $hiveObj
+                                $cachedSubPath = $subPathNet
+                            }
 
-                            $keyObj = $hiveObj.CreateSubKey($subPathNet)
-
-                            if ($null -ne $keyObj) {
+                            if ($null -ne $cachedKeyObj) {
                                 $targetRegKey = $t.RegistryKey
 
                                 if ($targetRegKey -match "^\(Default\)$|^\(Predeterminado\)$") {
@@ -1048,7 +1090,7 @@ function Show-Tweaks-Offline-GUI {
                                 }
 
                                 if ($isDeleteProperty) {
-                                    $keyObj.DeleteValue($targetRegKey, $false)
+                                    $cachedKeyObj.DeleteValue($targetRegKey, $false)
                                     Write-Log -LogLevel INFO -Message "Tweak_Engine: Valor borrado -> [$targetRegKey] en $subPathNet"
                                 } else {
                                     $type = switch ($t.RegistryType) {
@@ -1061,32 +1103,114 @@ function Show-Tweaks-Offline-GUI {
                                         Default        { [Microsoft.Win32.RegistryValueKind]::DWord }
                                     }
 
-                                    $safeVal = $valToSet
-                                    if ([string]::IsNullOrWhiteSpace($safeVal)) {
-                                        $safeVal = if ($type -eq [Microsoft.Win32.RegistryValueKind]::DWord -or
-                                                       $type -eq [Microsoft.Win32.RegistryValueKind]::QWord) { 0 } else { "" }
-                                    }
-
-                                    try {
-                                        if ($type -eq [Microsoft.Win32.RegistryValueKind]::DWord) {
-                                            $uintVal = if ($safeVal -match "^(?i)0x") { [Convert]::ToUInt32($safeVal, 16) } else { [uint32]$safeVal }
-                                            $safeVal = [BitConverter]::ToInt32([BitConverter]::GetBytes($uintVal), 0)
-                                        } elseif ($type -eq [Microsoft.Win32.RegistryValueKind]::QWord) {
-                                            $uint64Val = if ($safeVal -match "^(?i)0x") { [Convert]::ToUInt64($safeVal, 16) } else { [uint64]$safeVal }
-                                            $safeVal = [BitConverter]::ToInt64([BitConverter]::GetBytes($uint64Val), 0)
-                                        } elseif ($type -eq [Microsoft.Win32.RegistryValueKind]::MultiString) {
-                                            $safeVal = [string[]]$safeVal
-                                        } elseif ($type -eq [Microsoft.Win32.RegistryValueKind]::Binary) {
-                                            $safeVal = [byte[]]$safeVal
-                                        } elseif ($type -eq [Microsoft.Win32.RegistryValueKind]::String -or
-                                                  $type -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
-                                            $safeVal = [string]$safeVal
+                                    if ($type -eq [Microsoft.Win32.RegistryValueKind]::DWord) {
+                                        [int32]$dwVal = 0
+                                        if ($null -eq $valToSet -or ($valToSet -is [string] -and [string]::IsNullOrWhiteSpace($valToSet))) {
+                                            $dwVal = 0
+                                        } elseif ($valToSet -is [int32]) {
+                                            $dwVal = $valToSet
+                                        } elseif ($valToSet -is [uint32]) {
+                                            $dwVal = [BitConverter]::ToInt32([BitConverter]::GetBytes($valToSet), 0)
+                                        } elseif ($valToSet -is [string]) {
+                                            $strNum = $valToSet.Trim()
+                                            $parsedI32 = 0
+                                            $parsedU32 = [uint32]0
+                                            if ($strNum -match '^(?i)0x([0-9a-f]+)$') {
+                                                $u32 = [Convert]::ToUInt32($matches[1], 16)
+                                                $dwVal = [BitConverter]::ToInt32([BitConverter]::GetBytes($u32), 0)
+                                            } elseif ([int32]::TryParse($strNum, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedI32)) {
+                                                $dwVal = $parsedI32
+                                            } elseif ([uint32]::TryParse($strNum, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedU32)) {
+                                                $dwVal = [BitConverter]::ToInt32([BitConverter]::GetBytes($parsedU32), 0)
+                                            } else {
+                                                throw "Valor DWord invalido para $($t.Name): '$valToSet'"
+                                            }
+                                        } else {
+                                            $num64 = [int64]$valToSet
+                                            if ($num64 -lt 0) {
+                                                $dwVal = [int32]$num64
+                                            } else {
+                                                $u32 = [uint32]$num64
+                                                $dwVal = [BitConverter]::ToInt32([BitConverter]::GetBytes($u32), 0)
+                                            }
                                         }
-                                    } catch {
-                                        Write-Log -LogLevel WARN -Message "Tweak_Engine: Fallo casting para $($t.Name). Valor: '$valToSet'. Error: $($_.Exception.Message)"
+                                        $cachedKeyObj.SetValue($targetRegKey, $dwVal, $type)
+                                    } elseif ($type -eq [Microsoft.Win32.RegistryValueKind]::QWord) {
+                                        [int64]$qwVal = 0
+                                        if ($null -eq $valToSet -or ($valToSet -is [string] -and [string]::IsNullOrWhiteSpace($valToSet))) {
+                                            $qwVal = 0L
+                                        } elseif ($valToSet -is [int64]) {
+                                            $qwVal = $valToSet
+                                        } elseif ($valToSet -is [uint64]) {
+                                            $qwVal = [BitConverter]::ToInt64([BitConverter]::GetBytes($valToSet), 0)
+                                        } elseif ($valToSet -is [string]) {
+                                            $strNum = $valToSet.Trim()
+                                            $parsedI64 = [int64]0
+                                            $parsedU64 = [uint64]0
+                                            if ($strNum -match '^(?i)0x([0-9a-f]+)$') {
+                                                $u64 = [Convert]::ToUInt64($matches[1], 16)
+                                                $qwVal = [BitConverter]::ToInt64([BitConverter]::GetBytes($u64), 0)
+                                            } elseif ([int64]::TryParse($strNum, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedI64)) {
+                                                $qwVal = $parsedI64
+                                            } elseif ([uint64]::TryParse($strNum, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedU64)) {
+                                                $qwVal = [BitConverter]::ToInt64([BitConverter]::GetBytes($parsedU64), 0)
+                                            } else {
+                                                throw "Valor QWord invalido para $($t.Name): '$valToSet'"
+                                            }
+                                        } else {
+                                            $decNum = [decimal]$valToSet
+                                            if ($decNum -lt 0) {
+                                                $qwVal = [int64]$decNum
+                                            } else {
+                                                $u64 = [uint64]$decNum
+                                                $qwVal = [BitConverter]::ToInt64([BitConverter]::GetBytes($u64), 0)
+                                            }
+                                        }
+                                        $cachedKeyObj.SetValue($targetRegKey, $qwVal, $type)
+                                    } elseif ($type -eq [Microsoft.Win32.RegistryValueKind]::Binary) {
+                                        [byte[]]$binVal = [byte[]]@()
+                                        if ($null -eq $valToSet) {
+                                            $binVal = [byte[]]@()
+                                        } elseif ($valToSet -is [byte[]]) {
+                                            $binVal = $valToSet
+                                        } elseif ($valToSet -is [System.Collections.Generic.List[byte]]) {
+                                            $binVal = $valToSet.ToArray()
+                                        } elseif ($valToSet -is [string]) {
+                                            $trimmedBin = $valToSet.Trim()
+                                            if ($trimmedBin -ne '') {
+                                                $hexClean = $trimmedBin -replace '[\s,-]+', ''
+                                                if (($hexClean.Length % 2) -eq 0 -and $hexClean -match '^[0-9a-fA-F]+$') {
+                                                    $bList = [System.Collections.Generic.List[byte]]::new()
+                                                    for ($bi = 0; $bi -lt $hexClean.Length; $bi += 2) {
+                                                        $bList.Add([Convert]::ToByte($hexClean.Substring($bi, 2), 16))
+                                                    }
+                                                    $binVal = $bList.ToArray()
+                                                } else {
+                                                    $binVal = [byte[]]$valToSet
+                                                }
+                                            }
+                                        } else {
+                                            $binVal = [byte[]]$valToSet
+                                        }
+                                        $cachedKeyObj.SetValue($targetRegKey, $binVal, $type)
+                                    } elseif ($type -eq [Microsoft.Win32.RegistryValueKind]::MultiString) {
+                                        [string[]]$msVal = [string[]]@()
+                                        if ($null -eq $valToSet) {
+                                            $msVal = [string[]]@()
+                                        } elseif ($valToSet -is [string[]]) {
+                                            $msVal = $valToSet
+                                        } elseif ($valToSet -is [System.Collections.Generic.List[string]]) {
+                                            $msVal = $valToSet.ToArray()
+                                        } elseif ($valToSet -is [string]) {
+                                            if ($valToSet -ne '') { $msVal = [string[]]@($valToSet) }
+                                        } else {
+                                            $msVal = [string[]]$valToSet
+                                        }
+                                        $cachedKeyObj.SetValue($targetRegKey, $msVal, $type)
+                                    } else {
+                                        $strVal = if ($null -eq $valToSet) { '' } else { [string]$valToSet }
+                                        $cachedKeyObj.SetValue($targetRegKey, $strVal, $type)
                                     }
-
-                                    $keyObj.SetValue($targetRegKey, $safeVal, $type)
                                 }
                             } else {
                                 throw (Get-AIOString 'errors.e027' -FormatArgs @($subPathNet))
@@ -1101,16 +1225,13 @@ function Show-Tweaks-Offline-GUI {
                             }
                             $it.Checked = $false
                             $success++
-                            [System.Windows.Forms.Application]::DoEvents()
 
                         } catch {
+                            . $closeCachedKey
                             $errors++
                             $it.SubItems[1].Tag = "ERROR"; $it.SubItems[1].Text = Get-AIOString 'tweaks.state_error'
                             $it.ForeColor = [System.Drawing.Color]::Red
                             Write-Log -LogLevel ERROR -Message "Tweak_Engine: Falla critica procesando $($t.Name) ($Mode) - $($_.Exception.Message)"
-                        } finally {
-                            if ($null -ne $keyObj) { $keyObj.Close(); $keyObj = $null }
-                            Restore-KeyOwner -KeyPath $psPath
                         }
 
                     } else {
@@ -1121,10 +1242,15 @@ function Show-Tweaks-Offline-GUI {
                     # Contar el objeto solo despues de terminar su procesamiento.
                     $count++
                     $progressBar.Value = [Math]::Min($count, $progressBar.Maximum)
-                    $form.Refresh()
-                    [System.Windows.Forms.Application]::DoEvents()
+                    if (($swUi.ElapsedMilliseconds - $lastUiMs) -ge 100 -or $count -eq $allCheckedItems.Count) {
+                        $lastUiMs = $swUi.ElapsedMilliseconds
+                        $form.Refresh()
+                        [System.Windows.Forms.Application]::DoEvents()
+                    }
                 }
             }
+
+            . $closeCachedKey
 
             Write-Log -LogLevel ACTION -Message "Tweak_Engine: Proceso finalizado. Exitos: $success | Errores: $errors"
 
@@ -1134,15 +1260,24 @@ function Show-Tweaks-Offline-GUI {
             }
 
             $lblStatus.Text = Get-AIOString 'servicios.status_done'
+            $form.Refresh()
             [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.process_report' $success $errors), (Get-AIOString 'servicios.report_title'), 'OK', 'Information')
 
         } finally {
+            . $closeCachedKey
+            if ($Script:SDDL_Backups.Count -gt 0) {
+                try { Restore-AllOfflineSDDL } catch {}
+            }
+            if ($hadPayloads) {
+                [GC]::Collect()
+            }
             $progressBar.Visible = $false
             $form.Cursor = [System.Windows.Forms.Cursors]::Default
             $btnApplyGlobal.Enabled = $true
             $btnRestoreGlobal.Enabled = $true
             $btnSelectAllGlobal.Enabled = $true
             $btnSelectInactive.Enabled = $true
+            $btnImport.Enabled = $true
         }
     }
 
@@ -1169,25 +1304,37 @@ function Show-Tweaks-Offline-GUI {
             $lblStatus.Text = Get-AIOString 'tweaks.status_unloading'
             $form.Refresh()
             Start-Sleep -Milliseconds 500 
-            Unmount-Hives 
+            if (-not $script:TweaksHivesUnmounted) {
+                $script:TweaksHivesUnmounted = $true
+                Unmount-Hives
+            }
         }
     })
     
     $form.ShowDialog() | Out-Null
-
-    if ($null -ne $globalListViews) {
-        foreach ($lv in $globalListViews) {
-            if ($null -ne $lv.SmallImageList) { 
-                $lv.SmallImageList.Dispose() 
+    } finally {
+        try {
+            if (-not $script:TweaksHivesUnmounted) {
+                $script:TweaksHivesUnmounted = $true
+                Unmount-Hives
             }
-            $lv.Dispose()
+        } finally {
+            if ($null -ne $globalListViews) {
+                foreach ($lv in $globalListViews) {
+                    if ($null -ne $lv.SmallImageList) { 
+                        $lv.SmallImageList.Dispose() 
+                    }
+                    $lv.Dispose()
+                }
+                $globalListViews.Clear()
+                $globalListViews = $null
+            }
+
+            if ($null -ne $toolTip) { $toolTip.Dispose() }
+            if ($null -ne $form) { $form.Dispose() }
+
+            [GC]::Collect()
+            [GC]::WaitForPendingFinalizers()
         }
-        $globalListViews.Clear()
-        $globalListViews = $null
     }
-
-    $form.Dispose()
-
-    [GC]::Collect()
-    [GC]::WaitForPendingFinalizers()
 }

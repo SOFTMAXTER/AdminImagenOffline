@@ -108,8 +108,15 @@ public sealed class AIOIndexNativeReaderV1 : IDisposable {
     public int ExitCode { get { return process.ExitCode; } }
     public void WaitForExit() { process.WaitForExit(); }
     public void CancelAndWait() {
-        if (!process.HasExited) process.Kill();
-        process.WaitForExit();
+        try {
+            if (!process.HasExited) process.Kill();
+        } catch (InvalidOperationException) {
+        } catch (System.ComponentModel.Win32Exception) {
+        }
+        try {
+            process.WaitForExit();
+        } catch (InvalidOperationException) {
+        }
     }
     public void Dispose() { process.Dispose(); }
 }
@@ -563,7 +570,8 @@ function Show-AIOIndexIntegrator {
     $form.Size = New-Object Drawing.Size(1220, 820)
     $form.MinimumSize = New-Object Drawing.Size(960, 700)
     $form.StartPosition = 'CenterScreen'
-    $form.Font = New-Object Drawing.Font('Segoe UI', 9)
+    $formFont = New-Object Drawing.Font('Segoe UI', 9)
+    $form.Font = $formFont
     $form.AutoScaleMode = 'Dpi'
     # Paleta compartida visualmente con DeployVHD, Drivers y BootSetup.
     $form.BackColor = [Drawing.Color]::FromArgb(30, 30, 30)
@@ -827,7 +835,6 @@ function Show-AIOIndexIntegrator {
         param([string]$Action, [object]$Payload)
         $ui.State = [hashtable]::Synchronized(@{ Cancel = $false; Progress = 0; Status = 'Iniciando...'; LogPath = ''; NativePercent = -1.0; NativePhase = ''; NativePhaseKey = ''; NativeActive = $false; NativeSucceeded = $false })
         $ui.Action = $Action; $ui.Started = [Diagnostics.Stopwatch]::StartNew()
-        $ui.Worker = [PowerShell]::Create()
         $workerLang = if ($Script:AIOI18nActiveLanguage) { [string]$Script:AIOI18nActiveLanguage } elseif ($Script:UI_LANGUAGE) { [string]$Script:UI_LANGUAGE } else { 'auto' }
         $workerScript = {
             param($ModulePath, $Engine, $Action, $Payload, $State, $Lang)
@@ -840,9 +847,24 @@ function Show-AIOIndexIntegrator {
             . $ModulePath
             Invoke-AIOIndexWork $Engine $Action $Payload $State
         }
-        [void]$ui.Worker.AddScript($workerScript.ToString()).AddArgument($modulePath).AddArgument($engine).AddArgument($Action).AddArgument($Payload).AddArgument($ui.State).AddArgument($workerLang)
-        try { $ui.Handle = $ui.Worker.BeginInvoke() }
-        catch { $ui.Worker.Dispose(); $ui.Worker = $null; throw }
+        try {
+            $ui.Worker = [PowerShell]::Create()
+            [void]$ui.Worker.AddScript($workerScript.ToString()).AddArgument($modulePath).AddArgument($engine).AddArgument($Action).AddArgument($Payload).AddArgument($ui.State).AddArgument($workerLang)
+            $ui.Handle = $ui.Worker.BeginInvoke()
+        } catch {
+            if ($null -ne $ui.Worker) {
+                try { $ui.Worker.Dispose() } catch {}
+                $ui.Worker = $null
+            }
+            $ui.Handle = $null
+            if ($null -ne $ui.Started) { $ui.Started.Stop() }
+            foreach ($control in $editableControls) { $control.Enabled = $true }
+            & $updateMoveButtons
+            $cancel.Enabled = $false
+            $ui.ProgressBusy = $false
+            & $renderProgress; & $renderNativeProgress
+            throw
+        }
         foreach ($control in $editableControls) { $control.Enabled = $false }
         $cancel.Enabled = $true
         $status.ForeColor = [Drawing.Color]::Yellow
@@ -1026,5 +1048,5 @@ function Show-AIOIndexIntegrator {
         if ($ui.Worker) { $e.Cancel = $true; & $showError 'Hay una operacion en curso. Usa Cancelar proceso y espera a que termine antes de cerrar.' }
     })
     try { & $refreshPlan; $timer.Start(); [void]$form.ShowDialog() }
-    finally { $timer.Stop(); $timer.Dispose(); $tips.Dispose(); $form.Dispose() }
+    finally { $timer.Stop(); $timer.Dispose(); $tips.Dispose(); $form.Dispose(); if ($null -ne $formFont) { $formFont.Dispose() } }
 }

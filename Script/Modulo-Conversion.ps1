@@ -42,13 +42,44 @@
 # Please contact softmaxter@hotmail.com for commercial licensing inquiries.
 # ==============================================================================
 
+function Resolve-AIOConversionVhdImageName {
+    param(
+        [AllowNull()][string]$BaseName,
+        [AllowNull()][string]$BuildNumber,
+        [switch]$FromCatalog
+    )
+    if ([string]::IsNullOrWhiteSpace($BaseName)) { return '' }
+    $name = $BaseName.Trim()
+    $build = 0
+    [void][int]::TryParse(([string]$BuildNumber).Trim(), [ref]$build)
+
+    if ($FromCatalog) {
+        if ($name -notmatch '^Windows\s+Server\b') {
+            if ($build -ge 22000) {
+                if ($name -notmatch '^Windows\s+11\b') {
+                    $name = $name -replace '^Windows(?:\s+10)?\b', 'Windows 11'
+                }
+            } elseif ($build -ge 10240) {
+                if ($name -notmatch '^Windows\s+(?:10|11)\b') {
+                    $name = $name -replace '^Windows\b', 'Windows 10'
+                }
+            }
+        }
+    } else {
+        if ($build -ge 22000 -and $name -notmatch '^Windows\s+(?:11|Server)\b') {
+            $name = $name -replace '^Windows\s+10\b', 'Windows 11'
+        }
+    }
+    return $name
+}
+
 # =============================================
 #  FUNCIONES DE ACCION (Conversion de Imagen)
 # =============================================
 function Convert-VHD {
     Clear-Host
     Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_vhd_title') -Color Yellow
-    Write-Host (Get-AIOString 'conversion.vhd_intro') -ForegroundColor Gray
+    Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_intro') -ForegroundColor Gray
     
     Write-Log -LogLevel INFO -Message "ConvertVHD: Iniciando modulo de conversion inteligente de VHD/VHDX a WIM."
 
@@ -56,10 +87,10 @@ function Convert-VHD {
     if (-not (Get-Command "Mount-Vhd" -ErrorAction SilentlyContinue)) {
         Write-Log -LogLevel ERROR -Message "ConvertVHD: Faltan dependencias. El cmdlet 'Mount-Vhd' no esta disponible."
         Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_dependency_missing') -Color Red
-        Write-Host (Get-AIOString 'conversion.vhd_no_cmdlet') -ForegroundColor Red
-        Write-Host (Get-AIOString 'conversion.vhd_need_hyperv') -ForegroundColor Gray
+        Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_no_cmdlet') -ForegroundColor Red
+        Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_need_hyperv') -ForegroundColor Gray
         Write-Host ""
-        Write-Host (Get-AIOString 'conversion.vhd_fix_hint') -ForegroundColor Yellow
+        Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_fix_hint') -ForegroundColor Yellow
         Write-Host "Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-Management-PowerShell" -ForegroundColor Cyan
         Write-Host ""
         Pause; return
@@ -67,7 +98,7 @@ function Convert-VHD {
 
     # 2. Seleccion de Archivo
     Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_source_dest') -Step 1
-    Write-Host (Get-AIOString 'conversion.vhd_select_hint') -ForegroundColor Gray
+    Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_select_hint') -ForegroundColor Gray
     $path = Select-PathDialog -DialogType File -Title (Get-AIOString 'conversion.vhd_dialog_src') -Filter (Get-AIOString 'conversion.vhd_filter')
     if (-not $path) { 
         Write-Log -LogLevel INFO -Message "ConvertVHD: El usuario cancelo la seleccion del archivo de origen."
@@ -77,7 +108,14 @@ function Convert-VHD {
     Write-Log -LogLevel INFO -Message "ConvertVHD: Archivo origen seleccionado -> $VHD_FILE_PATH"
 
     # 3. Seleccion de Destino
-    $vhdFileObject = Get-Item -Path $VHD_FILE_PATH
+    try {
+        $vhdFileObject = Get-Item -LiteralPath $VHD_FILE_PATH -ErrorAction Stop
+    } catch {
+        Write-Log -LogLevel ERROR -Message "ConvertVHD: No se pudo acceder al archivo VHD '$VHD_FILE_PATH': $($_.Exception.Message)"
+        Write-AIOWrappedWarning $_.Exception.Message
+        Pause
+        return
+    }
     Write-AIOConversionField -Label 'Origen' -Value $VHD_FILE_PATH
     Write-AIOConversionField -Label 'Tamano origen' -Value (Format-AIOConversionSize -Bytes $vhdFileObject.Length)
     $DEFAULT_DEST_PATH = Join-Path $vhdFileObject.DirectoryName "$($vhdFileObject.BaseName).wim"
@@ -102,6 +140,8 @@ function Convert-VHD {
     $workRoot = $null
     $pendingWim = $null
     $cleanupSafe = $true
+    $hiveLocked = $false
+    $lockedTempHive = $null
     $winreSource = $null
     $winreHash = $null
     $injectWinRE = $false
@@ -219,7 +259,7 @@ function Convert-VHD {
                 $winreSource = $candidates[0].Path
             } elseif ($candidates.Count -gt 1) {
                 Write-Host ''
-                Write-Host (Get-AIOString 'conversion.vhd_multi_winre') -ForegroundColor Yellow
+                Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_multi_winre') -ForegroundColor Yellow
                 Write-Host ('  {0,-8} {1,-11} {2}' -f (Get-AIOString 'conversion.vhd_winre_col_copy'), (Get-AIOString 'conversion.vhd_winre_col_part'), (Get-AIOString 'conversion.vhd_winre_col_file')) -ForegroundColor Gray
                 for ($i = 0; $i -lt $candidates.Count; $i++) {
                     Write-Host ('  {0,-8} {1,-11} {2}' -f ('[' + ($i + 1) + ']'), $candidates[$i].PartitionNumber, $candidates[$i].Path) -ForegroundColor White
@@ -248,7 +288,7 @@ function Convert-VHD {
                 Write-AIOConversionField -Label 'WinRE' -Value 'Se incorporara a Windows\System32\Recovery' -Color Cyan
             }
         } else {
-            Write-Warning (Get-AIOString 'conversion.vhd_no_winre_warn')
+            Write-AIOWrappedWarning (Get-AIOString 'conversion.vhd_no_winre_warn')
             Write-Log -LogLevel WARN -Message 'ConvertVHD: Captura sin WinRE; archivo ausente en el VHD.'
         }
 
@@ -262,36 +302,65 @@ function Convert-VHD {
         $softwareHive = "$DRIVE_LETTER`:\Windows\System32\config\SOFTWARE"
 
         if (Test-Path -LiteralPath $softwareHive) {
-            $tempHive = "HKLM\TempVhdSoft_$([System.Guid]::NewGuid().ToString('N').Substring(0,8))"
+            $tempSubKey = "TempVhdSoft_$([System.Guid]::NewGuid().ToString('N').Substring(0,8))"
+            $tempHive = "HKLM\$tempSubKey"
+            $hiveLoaded = $false
+            $hiveUnloadFailed = $false
             try {
-                reg load $tempHive $softwareHive 2>$null | Out-Null
+                & reg.exe load $tempHive $softwareHive 2>$null | Out-Null
 
                 if ($LASTEXITCODE -eq 0) {
+                    $hiveLoaded = $true
                     $regData = Get-ItemProperty -Path "Registry::$tempHive\Microsoft\Windows NT\CurrentVersion" -ErrorAction SilentlyContinue
 
                     if ($regData) {
                         if ($regData.EditionID -and (Get-Command Get-WindowsEditionMetadata -ErrorAction SilentlyContinue)) {
                             $metadata = Get-WindowsEditionMetadata -QueryString $regData.EditionID
-                            $defaultName = $metadata.Name
+                            $defaultName = Resolve-AIOConversionVhdImageName -BaseName ([string]$metadata.Name) -BuildNumber ([string]$regData.CurrentBuildNumber) -FromCatalog
                             $defaultDesc = $metadata.Description
-                            if ($regData.CurrentBuildNumber -ge 22000) {
-                                $defaultName = $defaultName -replace "Windows ", "Windows 11 "
-                            } else {
-                                $defaultName = $defaultName -replace "Windows ", "Windows 10 "
-                            }
                         } elseif ($regData.ProductName) {
-                            $defaultName = $regData.ProductName
-                            if ($regData.CurrentBuildNumber -ge 22000) {
-                                $defaultName = $defaultName -replace "Windows 10", "Windows 11"
-                            }
+                            $defaultName = Resolve-AIOConversionVhdImageName -BaseName ([string]$regData.ProductName) -BuildNumber ([string]$regData.CurrentBuildNumber)
                         }
                     }
                 }
             } catch {
                 Write-Log -LogLevel WARN -Message "ConvertVHD: No se pudo auto-detectar la edicion en el registro offline."
             } finally {
-                reg unload $tempHive 2>$null | Out-Null
-                [GC]::Collect()
+                if ($hiveLoaded) {
+                    $unloaded = $false
+                    for ($attempt = 0; $attempt -lt 4 -and -not $unloaded; $attempt++) {
+                        [GC]::Collect()
+                        [GC]::WaitForPendingFinalizers()
+                        [GC]::Collect()
+                        & reg.exe unload $tempHive 2>$null | Out-Null
+                        if ($LASTEXITCODE -eq 0) {
+                            $unloaded = $true
+                            break
+                        }
+                        if (([System.Management.Automation.PSTypeName]'NativeRegistry').Type) {
+                            try {
+                                if (Get-Command Enable-Privileges -ErrorAction SilentlyContinue) {
+                                    try { Enable-Privileges -Privileges @('SeBackupPrivilege', 'SeRestorePrivilege') } catch {}
+                                }
+                                if ([NativeRegistry]::RegUnLoadKey([NativeRegistry]::HKEY_LOCAL_MACHINE, $tempSubKey) -eq 0) {
+                                    $unloaded = $true
+                                    break
+                                }
+                            } catch {}
+                        }
+                        if ($attempt -lt 3) { Start-Sleep -Milliseconds (150 * ($attempt + 1)) }
+                    }
+                    if (-not $unloaded) {
+                        $hiveUnloadFailed = $true
+                        $hiveLocked = $true
+                        $lockedTempHive = $tempHive
+                        $cleanupSafe = $false
+                        Write-Log -LogLevel ERROR -Message "ConvertVHD: No se pudo descargar la colmena temporal '$tempHive' tras 4 intentos (codigo=$LASTEXITCODE). Abortando captura y desmontaje del VHD para evitar corrupcion mientras permanece bloqueada."
+                    }
+                }
+            }
+            if ($hiveUnloadFailed) {
+                throw "No se pudo descargar la colmena temporal '$tempHive' del registro (el archivo SOFTWARE del VHD sigue bloqueado por el kernel). Se cancelo la captura DISM y el desmontaje automatico para proteger el VHD. Libera manualmente la colmena con 'reg unload $tempHive' y luego desmonta el VHD."
             }
         }
 
@@ -299,7 +368,7 @@ function Convert-VHD {
         Write-AIOConversionField -Label 'Nombre' -Value $defaultName
         Write-AIOConversionField -Label 'Descripcion' -Value $defaultDesc
         Write-Host ''
-        Write-Host (Get-AIOString 'conversion.vhd_default_hint') -ForegroundColor Gray
+        Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_default_hint') -ForegroundColor Gray
         $inputName = Read-Host (Get-AIOString 'conversion.vhd_name_prompt')
         $inputDesc = Read-Host (Get-AIOString 'conversion.vhd_desc_prompt')
         
@@ -315,28 +384,37 @@ function Convert-VHD {
         Write-AIOConversionField -Label 'Descripcion' -Value $IMAGE_DESC
         Write-AIOConversionField -Label 'Compresion' -Value 'Maxima (LZX / Compress:Max)'
         Write-Host ''
-        Write-Host (Get-AIOString 'conversion.vhd_time_note') -ForegroundColor Gray
+        Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_time_note') -ForegroundColor Gray
         $timer = [Diagnostics.Stopwatch]::StartNew()
         Write-Host (Get-AIOString 'conversion.vhd_trimming') -ForegroundColor Gray
         try { Optimize-Volume -DriveLetter $DRIVE_LETTER -ReTrim -ErrorAction Stop | Out-Null } catch {}
         
         # 5. Captura (DISM)
-        Write-Host (Get-AIOString 'conversion.vhd_capturing') -ForegroundColor Cyan
+        Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_capturing') -ForegroundColor Cyan
         Write-Host ''
         
-        dism /capture-image /imagefile:"$pendingWim" /capturedir:"$DRIVE_LETTER`:\" /name:"$IMAGE_NAME" /description:"$IMAGE_DESC" /compress:max /checkintegrity /ScratchDir:"$Script:Scratch_DIR"
+        $captureResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @(
+            '/Capture-Image',
+            "/ImageFile:$pendingWim",
+            "/CaptureDir:$DRIVE_LETTER`:\",
+            "/Name:$IMAGE_NAME",
+            "/Description:$IMAGE_DESC",
+            '/Compress:max',
+            '/CheckIntegrity',
+            "/ScratchDir:$Script:Scratch_DIR"
+        )
 
-        if ($LASTEXITCODE -ne 0) { throw (Get-AIOString 'errors.e230' -FormatArgs @($LASTEXITCODE)) }
+        if ($captureResult.ExitCode -ne 0) { throw (Get-AIOString 'errors.e230' -FormatArgs @($captureResult.ExitCode)) }
 
         Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_winre_finish') -Step 5
         if ($winreSource) {
             if ($injectWinRE) {
-                Write-Host (Get-AIOString 'conversion.vhd_adding_winre') -ForegroundColor Cyan
+                Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_adding_winre') -ForegroundColor Cyan
                 Add-AIOConversionWinREToWim -WimPath $pendingWim -WinREPath $winreSource -Index 1
             }
 
             # Comprobacion final por lectura binaria directa desde el WIM guardado, sin montaje ni copia temporal.
-            Write-Host (Get-AIOString 'conversion.vhd_verifying_winre') -ForegroundColor Gray
+            Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_verifying_winre') -ForegroundColor Gray
             $embeddedHash = Get-AIOUpdateWimFileSha256 -WimPath $pendingWim -Index 1 -ImagePath 'Windows/System32/Recovery/winre.wim'
             if ($embeddedHash -ne $winreHash) {
                 throw (Get-AIOString 'errors.e617')
@@ -355,31 +433,37 @@ function Convert-VHD {
             [IO.File]::Move($pendingWim, $DEST_WIM_PATH)
         }
         $pendingWim = $null
-        $Script:WIM_FILE_PATH = $DEST_WIM_PATH
+        if ($Script:IMAGE_MOUNTED -eq 0) {
+            $Script:WIM_FILE_PATH = $DEST_WIM_PATH
+        }
         $conversionCompleted = $true
         Write-Log -LogLevel INFO -Message "ConvertVHD: WIM publicado -> $DEST_WIM_PATH"
 
     } catch {
         Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_not_completed') -Color Red
-        Write-Host "  $($_.Exception.Message)" -ForegroundColor Red
+        Write-AIOWrappedHost "  $($_.Exception.Message)" -ForegroundColor Red
         Write-Log -LogLevel ERROR -Message "ConvertVHD: Excepcion critica durante la conversion - $($_.Exception.Message)"
     } finally {
-        # Retirar solo los accesos temporales creados por esta operacion.
-        foreach ($access in $temporaryAccessPaths) {
-            try {
-                Remove-PartitionAccessPath -InputObject $access.Partition -AccessPath $access.AccessPath -ErrorAction Stop
-            } catch {
-                $cleanupSafe = $false
-                Write-Warning (Get-AIOString 'conversion.vhd_remove_access_warn' $access.AccessPath $_.Exception.Message)
+        if ($hiveLocked) {
+            Write-Log -LogLevel WARN -Message "ConvertVHD: Desmontaje automatico del VHD omitido porque la colmena temporal '$lockedTempHive' sigue cargada. Se conserva el VHD montado para limpieza manual segura."
+        } else {
+            # Retirar solo los accesos temporales creados por esta operacion.
+            foreach ($access in $temporaryAccessPaths) {
+                try {
+                    Remove-PartitionAccessPath -InputObject $access.Partition -AccessPath $access.AccessPath -ErrorAction Stop
+                } catch {
+                    $cleanupSafe = $false
+                    Write-AIOWrappedWarning (Get-AIOString 'conversion.vhd_remove_access_warn' $access.AccessPath $_.Exception.Message)
+                }
             }
-        }
-        if ($mountedDisk) {
-            try {
-                Write-Host (Get-AIOString 'conversion.vhd_unmounting') -ForegroundColor Gray
-                Dismount-Vhd -Path $VHD_FILE_PATH -ErrorAction Stop
-            } catch {
-                $cleanupSafe = $false
-                Write-Warning (Get-AIOString 'conversion.vhd_unmount_warn' $_.Exception.Message)
+            if ($mountedDisk) {
+                try {
+                    Write-Host (Get-AIOString 'conversion.vhd_unmounting') -ForegroundColor Gray
+                    Dismount-Vhd -Path $VHD_FILE_PATH -ErrorAction Stop
+                } catch {
+                    $cleanupSafe = $false
+                    Write-AIOWrappedWarning (Get-AIOString 'conversion.vhd_unmount_warn' $_.Exception.Message)
+                }
             }
         }
         if ($pendingWim -and (Test-Path -LiteralPath $pendingWim)) {
@@ -500,10 +584,10 @@ function Get-AIOSwmSet {
 function Invoke-AIOSwmDism {
     param([string[]]$Arguments)
 
-    & dism.exe @Arguments
+    $result = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments $Arguments
 
-    if ($LASTEXITCODE -ne 0) {
-        throw (Get-AIOString 'errors.e035' -FormatArgs @(($Arguments[0]), $LASTEXITCODE))
+    if ($result.ExitCode -ne 0) {
+        throw (Get-AIOString 'errors.e035' -FormatArgs @(($Arguments[0]), $result.ExitCode))
     }
 }
 
@@ -545,7 +629,7 @@ function Assert-AIOConversionWinREIntegrity {
         throw (Get-AIOString 'errors.e574')
     }
 
-    Write-Host (Get-AIOString 'conversion.winre_verifying_wimlib') -ForegroundColor Gray
+    Write-AIOWrappedHost (Get-AIOString 'conversion.winre_verifying_wimlib') -ForegroundColor Gray
     Write-Log -LogLevel INFO -Message "ConvertVHD: wimlib-imagex verify '$WinREPath'."
     $timer = [Diagnostics.Stopwatch]::StartNew()
     # Solo lectura; sin --nocheck para que se verifiquen todos los datos.
@@ -599,8 +683,10 @@ function Add-AIOConversionWinREToWim {
     $process = New-Object System.Diagnostics.Process
     $process.StartInfo = $start
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    $started = $false
     try {
         if (-not $process.Start()) { throw (Get-AIOString 'errors.e501') }
+        $started = $true
         # Drenar stderr en paralelo evita bloquear la tuberia de salida.
         $errorsTask = $process.StandardError.ReadToEndAsync()
         $stdout = $process.StandardOutput.ReadToEnd()
@@ -616,8 +702,15 @@ function Add-AIOConversionWinREToWim {
     }
     finally {
         $timer.Stop()
-        if (-not $process.HasExited) { try { $process.Kill(); [void]$process.WaitForExit(5000) } catch {} }
-        $process.Dispose()
+        if ($started) {
+            try {
+                if (-not $process.HasExited) {
+                    $process.Kill()
+                    [void]$process.WaitForExit(5000)
+                }
+            } catch {}
+        }
+        if ($null -ne $process) { $process.Dispose() }
     }
 }
 
@@ -716,7 +809,7 @@ function Publish-AIOConversionFiles {
                     throw (Get-AIOString 'errors.e097')
                 }
                 [IO.File]::Move($entry.Destination, $entry.Source)
-            } catch { Write-Warning (Get-AIOString 'conversion.partial_output_warn' $entry.Destination $_.Exception.Message) }
+            } catch { Write-AIOWrappedWarning (Get-AIOString 'conversion.partial_output_warn' $entry.Destination $_.Exception.Message) }
         }
         throw (Get-AIOString 'errors.e541' -FormatArgs @($failure, $Journal))
     }
@@ -798,8 +891,8 @@ function Convert-ImageFormat {
                 if ($answer -eq '0') { Write-Host (Get-AIOString 'conversion.cancelled_indented') -ForegroundColor Yellow; return }
                 if ($answer -eq '') { $sizeMB = 3800; break }
             } until ([int]::TryParse($answer, [ref]$sizeMB) -and $sizeMB -ge 1 -and $sizeMB -le 32768)
-            Write-Host (Get-AIOString 'conversion.swm_indivisible_note') -ForegroundColor Gray
-            if ($sizeMB -le 4095) { Write-Host (Get-AIOString 'conversion.swm_fat32_note') -ForegroundColor Gray }
+            Write-AIOWrappedHost (Get-AIOString 'conversion.swm_indivisible_note') -ForegroundColor Gray
+            if ($sizeMB -le 4095) { Write-AIOWrappedHost (Get-AIOString 'conversion.swm_fat32_note') -ForegroundColor Gray }
         }
         $allInOrder = ($indices.Count -eq $images.Count -and ($indices -join ',') -eq (($images | ForEach-Object ImageIndex) -join ','))
         $useIntermediateWim = ($Mode -eq 'ToSWM' -and ($sourceFile.Extension -ieq '.esd' -or -not $allInOrder -or $sourceInfo.CompressionType -eq 3))
@@ -818,7 +911,7 @@ function Convert-ImageFormat {
         Write-AIOConversionField -Label 'Compresion' -Value $compressionLabel
         if ($Mode -eq 'ToSWM') { Write-AIOConversionField -Label 'Tamano/parte' -Value ("{0} MB (objetivo)" -f $sizeMB) }
         Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_in_progress') -Step 4
-        Write-Host (Get-AIOString 'conversion.dism_percent_note') -ForegroundColor Gray
+        Write-AIOWrappedHost (Get-AIOString 'conversion.dism_percent_note') -ForegroundColor Gray
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $workRoot = Join-Path $destinationDirectory ('AIOConversion_' + [guid]::NewGuid().ToString('N'))
         New-Item -Path $workRoot -ItemType Directory -ErrorAction Stop | Out-Null
@@ -875,12 +968,12 @@ function Convert-ImageFormat {
                 Write-Host ('    {0}  ({1})' -f $file.Name, (Format-AIOConversionSize -Bytes $file.Length)) -ForegroundColor White
             }
             if ($outputDetails.Count -gt 5) { Write-Host (Get-AIOString 'conversion.more_files' ($outputDetails.Count - 5)) -ForegroundColor Gray }
-            Write-Host (Get-AIOString 'conversion.keep_parts_together') -ForegroundColor Yellow
+            Write-AIOWrappedHost (Get-AIOString 'conversion.keep_parts_together') -ForegroundColor Yellow
         } elseif ($Script:IMAGE_MOUNTED -eq 0) { $Script:WIM_FILE_PATH = $destination }
         Write-Log -LogLevel INFO -Message "ConvertSWM: $Mode completado; $($filesToPublish.Count) archivo(s) verificados."
     } catch {
         Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_not_finished') -Color Red
-        Write-Host (Get-AIOString 'conversion.reason_prefix' $_.Exception.Message) -ForegroundColor Red
+        Write-AIOWrappedHost (Get-AIOString 'conversion.reason_prefix' $_.Exception.Message) -ForegroundColor Red
         Write-Log -LogLevel ERROR -Message "ConvertSWM: $($_.Exception.Message)"
     } finally {
         if ($timer -and $timer.IsRunning) { $timer.Stop() }
@@ -889,12 +982,12 @@ function Convert-ImageFormat {
                 foreach ($folder in @($workRoot, $scratch)) {
                     if ($folder -and (Test-Path -LiteralPath $folder)) {
                         try { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop }
-                        catch { Write-Warning (Get-AIOString 'conversion.temp_pending' $folder) }
+                        catch { Write-AIOWrappedWarning (Get-AIOString 'conversion.temp_pending' $folder) }
                     }
                 }
             } else {
-                Write-Warning (Get-AIOString 'conversion.incomplete_warn' $workRoot)
-                if ($scratch) { Write-Warning (Get-AIOString 'conversion.scratch_warn' $scratch) }
+                Write-AIOWrappedWarning (Get-AIOString 'conversion.incomplete_warn' $workRoot)
+                if ($scratch) { Write-AIOWrappedWarning (Get-AIOString 'conversion.scratch_warn' $scratch) }
             }
         }
     }

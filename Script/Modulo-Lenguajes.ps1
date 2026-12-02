@@ -100,7 +100,7 @@ $script:AIOLangAdkInfo = $null
 $script:AIOLangExpandPath = Join-Path $script:AIOLangNativeSystemDirectory 'expand.exe'
 $script:AIOLangSessionRoot = $null
 $script:AIOLangDismTranscript = $null
-$script:AIOLangCurrentPhase = 'Inicializacion'
+$script:AIOLangCurrentPhase = 'Inicialización'
 $script:AIOLangLastDiagnosticPath = $null
 $script:AIOLangLastPersistentLogPath = $null
 $script:AIOLangLastTerminalState = $null
@@ -217,6 +217,51 @@ function Write-AIOLangLog {
     }
 }
 
+function Write-AIOLangWrappedHost {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0)]
+        [AllowEmptyString()]
+        [AllowNull()]
+        [string[]]$Text,
+
+        [Parameter(Mandatory = $false)]
+        [Alias('Color')]
+        [string]$ForegroundColor = '',
+
+        [Parameter(Mandatory = $false)]
+        [string]$BackgroundColor = '',
+
+        [Parameter(Mandatory = $false)]
+        [int]$Indent = 0,
+
+        [Parameter(Mandatory = $false)]
+        [string]$FirstPrefix = '',
+
+        [Parameter(Mandatory = $false)]
+        [string]$NextPrefix = '',
+
+        [Parameter(Mandatory = $false)]
+        [int]$MaxWidth = 0,
+
+        [Parameter(Mandatory = $false)]
+        [switch]$NoAutoHang
+    )
+
+    if (Get-Command -Name Write-AIOWrappedHost -ErrorAction SilentlyContinue) {
+        Write-AIOWrappedHost @PSBoundParameters
+        return
+    }
+    if ($null -eq $Text -or $Text.Count -eq 0) { return }
+    $whParams = @{}
+    if (-not [string]::IsNullOrWhiteSpace($ForegroundColor)) { $whParams['ForegroundColor'] = $ForegroundColor }
+    if (-not [string]::IsNullOrWhiteSpace($BackgroundColor)) { $whParams['BackgroundColor'] = $BackgroundColor }
+    $prefix = if ($PSBoundParameters.ContainsKey('FirstPrefix')) { $FirstPrefix } elseif ($Indent -gt 0) { ' ' * $Indent } else { '' }
+    foreach ($line in $Text) {
+        Write-Host ("$prefix$line") @whParams
+    }
+}
+
 function Add-AIOLangOperation {
     [CmdletBinding()]
     param(
@@ -302,27 +347,27 @@ function Show-AIOLangTerminalSummary {
     Write-Host "`n=======================================================" -ForegroundColor $color
     Write-Host (" {0}" -f $title) -ForegroundColor $color
     Write-Host '=======================================================' -ForegroundColor $color
-    if ($state.Message) { Write-Host (Get-AIOString 'actualizaciones.state_msg' $state.Message) -ForegroundColor White }
-    if ($state.Phase) { Write-Host (Get-AIOString 'actualizaciones.state_phase' $state.Phase) -ForegroundColor White }
-    if ($state.MediaRoot) { Write-Host (Get-AIOString 'actualizaciones.state_media' $state.MediaRoot) -ForegroundColor White }
-    Write-Host (Get-AIOString 'actualizaciones.state_mutated' ([bool]$state.MediaMutationStarted)) -ForegroundColor White
+    if ($state.Message) { Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.state_msg' $state.Message) -ForegroundColor White }
+    if ($state.Phase) { Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.state_phase' $state.Phase) -ForegroundColor White }
+    if ($state.MediaRoot) { Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.state_media' $state.MediaRoot) -ForegroundColor White }
+    Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.state_mutated' ([bool]$state.MediaMutationStarted)) -ForegroundColor White
     if ($Status -eq 'Failed' -or $state.RestorationStatus -ne 'No requerida') {
         $restoreColor = if ($state.RestorationStatus -like 'Restaurado*') { 'Green' } elseif ($state.RestorationStatus -like 'Fallo*') { 'Red' } else { 'Yellow' }
-        Write-Host (Get-AIOString 'actualizaciones.state_restore' $state.RestorationStatus) -ForegroundColor $restoreColor
+        Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.state_restore' $state.RestorationStatus) -ForegroundColor $restoreColor
     }
-    if ($state.BackupRoot) { Write-Host (Get-AIOString 'actualizaciones.state_backup' $state.BackupRoot) -ForegroundColor Gray }
-    if ($state.ReportJson) { Write-Host (Get-AIOString 'actualizaciones.state_json' $state.ReportJson) -ForegroundColor Gray }
-    if ($state.ReportHtml) { Write-Host (Get-AIOString 'actualizaciones.state_html' $state.ReportHtml) -ForegroundColor Gray }
-    if ($state.DiagnosticPath) { Write-Host (Get-AIOString 'actualizaciones.state_diag' $state.DiagnosticPath) -ForegroundColor Yellow }
-    if ($state.LogPath) { Write-Host (Get-AIOString 'actualizaciones.state_dism_log' $state.LogPath) -ForegroundColor DarkGray }
-    if ($state.ErrorLine) { Write-Host (Get-AIOString 'actualizaciones.state_line' $state.ErrorLine) -ForegroundColor DarkRed }
-    if ($state.ErrorCode) { Write-Host (Get-AIOString 'actualizaciones.state_code' $state.ErrorCode) -ForegroundColor DarkRed }
+    if ($state.BackupRoot) { Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.state_backup' $state.BackupRoot) -ForegroundColor Gray }
+    if ($state.ReportJson) { Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.state_json' $state.ReportJson) -ForegroundColor Gray }
+    if ($state.ReportHtml) { Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.state_html' $state.ReportHtml) -ForegroundColor Gray }
+    if ($state.DiagnosticPath) { Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.state_diag' $state.DiagnosticPath) -ForegroundColor Yellow }
+    if ($state.LogPath) { Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.state_dism_log' $state.LogPath) -ForegroundColor DarkGray }
+    if ($state.ErrorLine) { Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.state_line' $state.ErrorLine) -ForegroundColor DarkRed }
+    if ($state.ErrorCode) { Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.state_code' $state.ErrorCode) -ForegroundColor DarkRed }
 
     $completed = @($state.CompletedTargets | Where-Object { $null -ne $_ })
     if ($completed.Count -gt 0) {
         Write-Host (Get-AIOString 'actualizaciones.ops_completed') -ForegroundColor Cyan
         foreach ($item in @($completed | Select-Object -First 10)) {
-            Write-Host "   [OK] $item" -ForegroundColor Green
+            Write-AIOLangWrappedHost "   [OK] $item" -ForegroundColor Green
         }
         if ($completed.Count -gt 10) {
             Write-Host (Get-AIOString 'actualizaciones.ops_more' ($completed.Count - 10)) -ForegroundColor DarkGray
@@ -341,6 +386,7 @@ function Select-AIOLangFolder {
         return Select-PathDialog -DialogType Folder -Title $Title
     }
 
+    $dialog = $null
     try {
         Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
         $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
@@ -350,7 +396,10 @@ function Select-AIOLangFolder {
         }
     }
     catch {
-        Write-Host (Get-AIOString 'lenguajes.gui_selector_err' $_.Exception.Message) -ForegroundColor Yellow
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.gui_selector_err' $_.Exception.Message) -ForegroundColor Yellow
+    }
+    finally {
+        if ($dialog) { $dialog.Dispose() }
     }
 
     $manual = (Read-Host $Title).Trim().Trim('"')
@@ -383,7 +432,7 @@ function Read-AIOLangYesNo {
         if ($answer -in @('N', 'NO')) { return $false }
 
         if ([string]::IsNullOrWhiteSpace($answer)) {
-            Write-Host (Get-AIOString 'lenguajes.yn_explicit_no_enter') -ForegroundColor Yellow
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.yn_explicit_no_enter') -ForegroundColor Yellow
         }
         else {
             Write-Host (Get-AIOString 'actualizaciones.yn_invalid') -ForegroundColor Red
@@ -555,16 +604,21 @@ function Invoke-AIOLangDism {
 
     $safeContext = ($Context -replace '[^A-Za-z0-9_.-]', '_')
     if ($safeContext.Length -gt 72) { $safeContext = $safeContext.Substring(0, 72) }
+    $isTempDismLog = $false
     $dismLog = if ($script:AIOLangSessionRoot) {
         Join-Path $script:AIOLangSessionRoot ("DISM_{0}_{1}.log" -f (Get-Date -Format 'HHmmssfff'), $safeContext)
     }
     else {
+        $isTempDismLog = $true
         Join-Path $env:TEMP ("AIO_LANG_DISM_{0}.log" -f [guid]::NewGuid().ToString('N'))
     }
 
     $effectiveArguments = @('/English') + $Arguments
     if (@($effectiveArguments | Where-Object { $_ -match '^/LogPath:' }).Count -eq 0) {
         $effectiveArguments += "/LogPath:$dismLog"
+    }
+    else {
+        $isTempDismLog = $false
     }
 
     Write-AIOLangLog -Level ACTION -Message "$Context | dism.exe $($effectiveArguments -join ' ')"
@@ -577,80 +631,89 @@ function Invoke-AIOLangDism {
 
     $captured = New-Object System.Collections.Generic.List[string]
     $process = $null
+    $dismSucceeded = $false
     try {
-        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-        $startInfo.FileName = $script:AIOLangDismPath
-        $startInfo.Arguments = $nativeArgumentLine
-        $startInfo.UseShellExecute = $false
-        $startInfo.CreateNoWindow = [bool]$Quiet
-        if ($Quiet) {
-            $startInfo.RedirectStandardOutput = $true
-            $startInfo.RedirectStandardError = $true
-        }
+        try {
+            $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+            $startInfo.FileName = $script:AIOLangDismPath
+            $startInfo.Arguments = $nativeArgumentLine
+            $startInfo.UseShellExecute = $false
+            $startInfo.CreateNoWindow = [bool]$Quiet
+            if ($Quiet) {
+                $startInfo.RedirectStandardOutput = $true
+                $startInfo.RedirectStandardError = $true
+            }
 
-        $process = New-Object System.Diagnostics.Process
-        $process.StartInfo = $startInfo
-        if (-not $process.Start()) { throw (Get-AIOString 'errors.e498') }
+            $process = New-Object System.Diagnostics.Process
+            $process.StartInfo = $startInfo
+            if (-not $process.Start()) { throw (Get-AIOString 'errors.e498') }
 
-        $stdoutTask = $null
-        $stderrTask = $null
-        if ($Quiet) {
-            $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-            $stderrTask = $process.StandardError.ReadToEndAsync()
-        }
+            $stdoutTask = $null
+            $stderrTask = $null
+            if ($Quiet) {
+                $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+                $stderrTask = $process.StandardError.ReadToEndAsync()
+            }
 
-        $process.WaitForExit()
-        $exitCode = [int]$process.ExitCode
-        if ($Quiet) {
-            $stdout = $stdoutTask.Result
-            $stderr = $stderrTask.Result
-            foreach ($line in @($stdout -split "`r?`n") + @($stderr -split "`r?`n")) {
-                if (-not [string]::IsNullOrWhiteSpace($line)) {
-                    [void]$captured.Add($line.TrimEnd())
+            $process.WaitForExit()
+            $exitCode = [int]$process.ExitCode
+            if ($Quiet) {
+                $stdout = $stdoutTask.Result
+                $stderr = $stderrTask.Result
+                foreach ($line in @($stdout -split "`r?`n") + @($stderr -split "`r?`n")) {
+                    if (-not [string]::IsNullOrWhiteSpace($line)) {
+                        [void]$captured.Add($line.TrimEnd())
+                    }
                 }
             }
         }
-    }
-    catch {
-        $message = Get-AIOString 'lenguajes.dism_start_err' $Context $_.Exception.Message
+        catch {
+            $message = Get-AIOString 'lenguajes.dism_start_err' $Context $_.Exception.Message
+            Write-AIOLangLog -Level ERROR -Message $message
+            Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context $Context -State 'FailedToStart' -Details $message
+            if (-not $NoThrow) { throw $message }
+            return [pscustomobject]@{
+                Success = $false; State = 'FailedToStart'; ExitCode = -1; UnsignedCode = [uint32]::MaxValue
+                Output = [string[]]$captured.ToArray(); LogPath = $dismLog; Context = $Context
+            }
+        }
+        finally {
+            if ($process) { $process.Dispose() }
+        }
+
+        $unsigned = Convert-AIOLangExitCodeToUInt32 -ExitCode $exitCode
+        $notApplicable = ($unsigned -eq $script:AIOLangHResultNotApplicable)
+        $success = ($exitCode -in $SuccessCodes) -or ($AllowNotApplicable -and $notApplicable)
+        Add-AIOLangDismTranscriptLine -Line ("FIN | {0} | Codigo={1} | Hex=0x{2}" -f $Context, $exitCode, ('{0:X8}' -f $unsigned))
+
+        if ($success) {
+            $dismSucceeded = $true
+            $state = if ($notApplicable) { 'NotApplicable' } else { 'Success' }
+            $level = if ($notApplicable) { 'WARN' } else { 'INFO' }
+            Write-AIOLangLog -Level $level -Message "$Context finalizo con codigo $exitCode."
+            Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context $Context -State $state -Details @{ ExitCode = $exitCode; LogPath = $dismLog }
+            return [pscustomobject]@{
+                Success = $true; State = $state; ExitCode = $exitCode; UnsignedCode = $unsigned
+                Output = [string[]]$captured.ToArray(); LogPath = $dismLog; Context = $Context
+            }
+        }
+
+        $hexCode = '0x{0:X8}' -f $unsigned
+        $description = Get-AIOLangExitCodeText -ExitCode $exitCode
+        $message = "$Context fallo. Codigo DISM: $exitCode ($hexCode). $description"
         Write-AIOLangLog -Level ERROR -Message $message
-        Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context $Context -State 'FailedToStart' -Details $message
+        Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context $Context -State 'Failed' -Details @{ ExitCode = $exitCode; HexCode = $hexCode; Description = $description; LogPath = $dismLog }
         if (-not $NoThrow) { throw $message }
+
         return [pscustomobject]@{
-            Success = $false; State = 'FailedToStart'; ExitCode = -1; UnsignedCode = [uint32]::MaxValue
+            Success = $false; State = 'Failed'; ExitCode = $exitCode; UnsignedCode = $unsigned
             Output = [string[]]$captured.ToArray(); LogPath = $dismLog; Context = $Context
         }
     }
     finally {
-        if ($process) { $process.Dispose() }
-    }
-
-    $unsigned = Convert-AIOLangExitCodeToUInt32 -ExitCode $exitCode
-    $notApplicable = ($unsigned -eq $script:AIOLangHResultNotApplicable)
-    $success = ($exitCode -in $SuccessCodes) -or ($AllowNotApplicable -and $notApplicable)
-    Add-AIOLangDismTranscriptLine -Line ("FIN | {0} | Codigo={1} | Hex=0x{2}" -f $Context, $exitCode, ('{0:X8}' -f $unsigned))
-
-    if ($success) {
-        $state = if ($notApplicable) { 'NotApplicable' } else { 'Success' }
-        $level = if ($notApplicable) { 'WARN' } else { 'INFO' }
-        Write-AIOLangLog -Level $level -Message "$Context finalizo con codigo $exitCode."
-        Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context $Context -State $state -Details @{ ExitCode = $exitCode; LogPath = $dismLog }
-        return [pscustomobject]@{
-            Success = $true; State = $state; ExitCode = $exitCode; UnsignedCode = $unsigned
-            Output = [string[]]$captured.ToArray(); LogPath = $dismLog; Context = $Context
+        if ($isTempDismLog -and $dismSucceeded -and (Test-Path -LiteralPath $dismLog -PathType Leaf)) {
+            Remove-Item -LiteralPath $dismLog -Force -ErrorAction SilentlyContinue
         }
-    }
-
-    $hexCode = '0x{0:X8}' -f $unsigned
-    $description = Get-AIOLangExitCodeText -ExitCode $exitCode
-    $message = "$Context fallo. Codigo DISM: $exitCode ($hexCode). $description"
-    Write-AIOLangLog -Level ERROR -Message $message
-    Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context $Context -State 'Failed' -Details @{ ExitCode = $exitCode; HexCode = $hexCode; Description = $description; LogPath = $dismLog }
-    if (-not $NoThrow) { throw $message }
-
-    return [pscustomobject]@{
-        Success = $false; State = 'Failed'; ExitCode = $exitCode; UnsignedCode = $unsigned
-        Output = [string[]]$captured.ToArray(); LogPath = $dismLog; Context = $Context
     }
 }
 
@@ -693,6 +756,26 @@ function Test-AIOLangMediaWritable {
     }
 }
 
+function Clear-AIOLangReadOnlyAttribute {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)] [string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+    $current = [System.IO.File]::GetAttributes($Path)
+    if (([int]$current -band [int][System.IO.FileAttributes]::ReadOnly) -eq 0) { return }
+    $settableMask = [int](
+        [System.IO.FileAttributes]::Hidden -bor
+        [System.IO.FileAttributes]::System -bor
+        [System.IO.FileAttributes]::Archive -bor
+        [System.IO.FileAttributes]::Temporary -bor
+        [System.IO.FileAttributes]::Offline -bor
+        [System.IO.FileAttributes]::NotContentIndexed
+    )
+    $remaining = [int]$current -band $settableMask
+    $newAttributes = if ($remaining -eq 0) { [System.IO.FileAttributes]::Normal } else { [System.IO.FileAttributes]$remaining }
+    [System.IO.File]::SetAttributes($Path, $newAttributes)
+}
+
 function Mount-AIOLangImage {
     [CmdletBinding()]
     param(
@@ -708,6 +791,10 @@ function Mount-AIOLangImage {
         throw (Get-AIOString 'errors.e169' -FormatArgs @($MountPath))
     }
     Initialize-AIOLangDirectory -Path $MountPath -Empty
+
+    if (-not $ReadOnly) {
+        Clear-AIOLangReadOnlyAttribute -Path $ImagePath
+    }
 
     # Registrar antes de invocar DISM. Si DISM monta la imagen y una validacion
     # posterior falla, la rutina global de recuperacion aun podra descartarla.
@@ -773,13 +860,18 @@ function Clear-AIOLangMountedImages {
         # Si /Mount-Image fallo antes de crear el montaje, solo liberar la
         # ruta cuando DISM confirme que ya no figura en su registro.
         try {
-            $mounted = @(Get-WindowsImage -Mounted -ErrorAction Stop)
-            $pending = @($mounted | Where-Object {
-                ([string]$_.Path).TrimEnd('\', '/') -ieq $mountPath.TrimEnd('\', '/')
-            })
-            if ($pending.Count -eq 0) {
-                [void]$script:AIOLangMountedPaths.Remove($mountPath)
-                continue
+            $query = Invoke-AIOLangDism -Arguments @('/Get-MountedImageInfo') -Context "Comprobar montaje pendiente $mountPath" -SuccessCodes @(0) -Quiet -NoThrow
+            if ($query.Success) {
+                $mountedDirs = @($query.Output | ForEach-Object {
+                    if ([string]$_ -match '(?i)^\s*Mount (?:Dir|Directory)\s*:\s*(.*?)\s*$') { $matches[1].Trim() }
+                })
+                $pending = @($mountedDirs | Where-Object {
+                    ([string]$_).TrimEnd('\', '/') -ieq $mountPath.TrimEnd('\', '/')
+                })
+                if ($pending.Count -eq 0) {
+                    [void]$script:AIOLangMountedPaths.Remove($mountPath)
+                    continue
+                }
             }
         }
         catch { Write-AIOLangLog -Level WARN -Message "No se pudo comprobar el estado de '${mountPath}': $($_.Exception.Message)" }
@@ -808,15 +900,30 @@ function Expand-AIOLangCabNative {
     $before = @(Get-ChildItem -LiteralPath $Destination -Recurse -File -ErrorAction SilentlyContinue).Count
     $attempts = New-Object System.Collections.Generic.List[object]
 
-    foreach ($filePattern in @($FilePatterns | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
-        # No usar -i: expand.exe conserva la estructura de directorios del CAB.
-        $output = @(& $script:AIOLangExpandPath $CabPath ("-F:$filePattern") $Destination 2>&1)
-        $exitCode = [int]$LASTEXITCODE
-        [void]$attempts.Add([pscustomobject]@{
-            Pattern  = $filePattern
-            ExitCode = $exitCode
-            Output   = [string[]]$output
-        })
+    $previousErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        foreach ($filePattern in @($FilePatterns | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+            # No usar -i: expand.exe conserva la estructura de directorios del CAB.
+            $global:LASTEXITCODE = 0
+            $output = @(& $script:AIOLangExpandPath $CabPath ("-F:$filePattern") $Destination 2>&1 | ForEach-Object { [string]$_ })
+            $exitCode = [int]$global:LASTEXITCODE
+            [void]$attempts.Add([pscustomobject]@{
+                Pattern  = $filePattern
+                ExitCode = $exitCode
+                Output   = [string[]]$output
+            })
+        }
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+
+    $failedAttempts = @($attempts | Where-Object { $_.ExitCode -ne 0 })
+    if ($failedAttempts.Count -gt 0) {
+        $details = @($failedAttempts | ForEach-Object { "Patron '$($_.Pattern)' codigo $($_.ExitCode)" }) -join '; '
+        throw (Get-AIOString 'errors.e626' -FormatArgs @($CabPath, $details))
     }
 
     $after = @(Get-ChildItem -LiteralPath $Destination -Recurse -File -ErrorAction SilentlyContinue).Count
@@ -882,7 +989,7 @@ function Get-AIOLangImageDetailFromDism {
         $line = [string]$rawLine
         if ($line -match '^\s*Languages\s*:\s*$') { $inLanguages = $true; continue }
         if ($inLanguages) {
-            if ($line -match '^\s+([a-z]{2,3}(?:-[a-z]{4})?-[a-z]{2})(?:\s+\(Default\))?\s*$') {
+            if ($line -match '(?i)^\s+([a-z]{2,3}(?:-[a-z]{4})?-(?:[a-z]{2}|\d{3})(?:-[a-z0-9]{5,8})?)(?:\s+\(Default\))?\s*$') {
                 $locale = Normalize-AIOLangLocale -Locale $matches[1]
                 if ($locale -and $locale -notin $languages) { [void]$languages.Add($locale) }
                 if ($line -match '(?i)\(Default\)') { $defaultLanguage = $locale }
@@ -1306,30 +1413,30 @@ function Show-AIOLangAdkStatus {
 
     $mediaArchitectureNames = @($MediaArchitectures | Where-Object { $_ -and $_ -ne 'Unknown' } | Select-Object -Unique)
     $mediaArchitectureText = if ($mediaArchitectureNames.Count -gt 0) { $mediaArchitectureNames -join ', ' } else { 'N/D' }
-    Write-Host (Get-AIOString 'lenguajes.media_archs' $mediaArchitectureText) -ForegroundColor White
+    Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.media_archs' $mediaArchitectureText) -ForegroundColor White
 
     $adkInstalled = if ($AdkInfo.PSObject.Properties['AdkInstalled']) { [bool]$AdkInfo.AdkInstalled } else { [bool]$AdkInfo.Detected }
     if ($adkInstalled) {
-        Write-Host (Get-AIOString 'lenguajes.adk_installed') -ForegroundColor Green
-        if ($AdkInfo.Root -and [string]$AdkInfo.Root -match '(?i)Windows Kits') { Write-Host (Get-AIOString 'lenguajes.adk_root' $AdkInfo.Root) -ForegroundColor White }
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.adk_installed') -ForegroundColor Green
+        if ($AdkInfo.Root -and [string]$AdkInfo.Root -match '(?i)Windows Kits') { Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.adk_root' $AdkInfo.Root) -ForegroundColor White }
     }
     else {
-        Write-Host (Get-AIOString 'lenguajes.adk_missing') -ForegroundColor Yellow
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.adk_missing') -ForegroundColor Yellow
     }
 
     if ($AdkInfo.WinPERoot) {
         $architectures = if (@($AdkInfo.WinPEArchitectures).Count -gt 0) { @($AdkInfo.WinPEArchitectures) -join ', ' } else { 'N/D' }
-        Write-Host (Get-AIOString 'lenguajes.winpe_found') -ForegroundColor Green
-        Write-Host (Get-AIOString 'lenguajes.winpe_archs' $architectures) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.winpe_path' $AdkInfo.WinPERoot) -ForegroundColor DarkGray
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_found') -ForegroundColor Green
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_archs' $architectures) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_path' $AdkInfo.WinPERoot) -ForegroundColor DarkGray
     }
     else {
-        Write-Host (Get-AIOString 'lenguajes.winpe_missing') -ForegroundColor DarkYellow
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_missing') -ForegroundColor DarkYellow
     }
 
     $versionText = if ($AdkInfo.ActiveDismVersion) { [string]$AdkInfo.ActiveDismVersion } else { 'N/D' }
-    Write-Host (Get-AIOString 'lenguajes.dism_active' $AdkInfo.ActiveDismSource $versionText) -ForegroundColor White
-    Write-Host (Get-AIOString 'lenguajes.dism_path' $AdkInfo.ActiveDismPath) -ForegroundColor DarkGray
+    Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.dism_active' $AdkInfo.ActiveDismSource $versionText) -ForegroundColor White
+    Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.dism_path' $AdkInfo.ActiveDismPath) -ForegroundColor DarkGray
 }
 
 function Get-AIOLangServicingBuildEvidence {
@@ -1392,19 +1499,113 @@ function Find-AIOLangWimlib {
 
 function Invoke-AIOLangWimlibRead {
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)] [string[]]$Arguments)
+    param(
+        [Parameter(Mandatory = $true)] [string[]]$Arguments,
+        [int]$TimeoutSeconds = 60
+    )
     $wimlib = Find-AIOLangWimlib
-    if (-not $wimlib) { return [pscustomobject]@{ Success = $false; Output = @(); ExitCode = -1 } }
-    # Invocacion directa con argumentos separados; compatible con Windows PowerShell 5.1.
-    $ErrorActionPreference = 'Continue'
-    $PSNativeCommandUseErrorActionPreference = $false
-    try {
-        $global:LASTEXITCODE = -1
-        $output = @(& $wimlib @Arguments 2>&1 | ForEach-Object { [string]$_ })
-        $code = $global:LASTEXITCODE
-        return [pscustomobject]@{ Success = ($code -eq 0); Output = [string[]]$output; ExitCode = $code }
+    if (-not $wimlib) {
+        return [pscustomobject]@{ Success = $false; Output = [string[]]@(); StdErr = [string[]]@(); ExitCode = -1 }
     }
-    catch { return [pscustomobject]@{ Success = $false; Output = @($_.Exception.Message); ExitCode = -1 } }
+
+    $process = $null
+    try {
+        $argLine = (@($Arguments | ForEach-Object {
+            ConvertTo-AIOLangNativeArgument -Argument ([string]$_)
+        }) -join ' ')
+
+        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $startInfo.FileName = $wimlib
+        $startInfo.Arguments = $argLine
+        $startInfo.UseShellExecute = $false
+        $startInfo.CreateNoWindow = $true
+        $startInfo.RedirectStandardInput = $true
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $startInfo
+        if (-not $process.Start()) {
+            return [pscustomobject]@{
+                Success  = $false
+                Output   = [string[]]@('No se pudo iniciar wimlib-imagex.')
+                StdErr   = [string[]]@('No se pudo iniciar wimlib-imagex.')
+                ExitCode = -1
+            }
+        }
+        try { $process.StandardInput.Close() } catch {}
+
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+
+        $exited = if ($TimeoutSeconds -gt 0) {
+            $process.WaitForExit($TimeoutSeconds * 1000)
+        }
+        else {
+            $process.WaitForExit()
+            $true
+        }
+
+        if (-not $exited) {
+            try { $process.Kill() } catch {}
+            try { [void]$process.WaitForExit(3000) } catch {}
+            return [pscustomobject]@{
+                Success  = $false
+                Output   = [string[]]@("Tiempo de espera agotado ($TimeoutSeconds s) en wimlib-imagex.")
+                StdErr   = [string[]]@("Tiempo de espera agotado ($TimeoutSeconds s) en wimlib-imagex.")
+                ExitCode = -2
+            }
+        }
+        try { $process.WaitForExit() } catch {}
+
+        $code = [int]$process.ExitCode
+        $stdout = try { $stdoutTask.GetAwaiter().GetResult() } catch { '' }
+        $stderr = try { $stderrTask.GetAwaiter().GetResult() } catch { '' }
+
+        $stdoutLines = New-Object System.Collections.Generic.List[string]
+        if (-not [string]::IsNullOrEmpty($stdout)) {
+            foreach ($line in @($stdout -split "`r?`n")) {
+                if (-not [string]::IsNullOrWhiteSpace($line)) {
+                    [void]$stdoutLines.Add($line.TrimEnd())
+                }
+            }
+        }
+
+        $stderrLines = New-Object System.Collections.Generic.List[string]
+        if (-not [string]::IsNullOrEmpty($stderr)) {
+            foreach ($line in @($stderr -split "`r?`n")) {
+                if (-not [string]::IsNullOrWhiteSpace($line)) {
+                    [void]$stderrLines.Add($line.TrimEnd())
+                }
+            }
+        }
+
+        $outputLines = New-Object System.Collections.Generic.List[string]
+        foreach ($line in $stdoutLines) { [void]$outputLines.Add($line) }
+        if ($code -ne 0) {
+            foreach ($line in $stderrLines) { [void]$outputLines.Add($line) }
+        }
+
+        return [pscustomobject]@{
+            Success  = ($code -eq 0)
+            Output   = [string[]]$outputLines.ToArray()
+            StdErr   = [string[]]$stderrLines.ToArray()
+            ExitCode = $code
+        }
+    }
+    catch {
+        return [pscustomobject]@{
+            Success  = $false
+            Output   = [string[]]@($_.Exception.Message)
+            StdErr   = [string[]]@($_.Exception.Message)
+            ExitCode = -1
+        }
+    }
+    finally {
+        if ($process) {
+            try { $process.Dispose() } catch {}
+        }
+    }
 }
 
 function Set-AIOLangImageServicingMetadata {
@@ -1557,18 +1758,60 @@ function Normalize-AIOLangLocale {
     param([AllowNull()] [string]$Locale)
 
     if ([string]::IsNullOrWhiteSpace($Locale)) { return $null }
-    $parts = $Locale.Trim().Replace('_', '-').Split('-')
+    $parts = @($Locale.Trim().Replace('_', '-').Split('-') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($parts.Count -eq 0) { return $null }
     if ($parts.Count -eq 1) { return $parts[0].ToLowerInvariant() }
-    if ($parts.Count -eq 2) {
-        if ($parts[1].Length -eq 4) {
-            return ('{0}-{1}' -f $parts[0].ToLowerInvariant(), ($parts[1].Substring(0,1).ToUpperInvariant() + $parts[1].Substring(1).ToLowerInvariant()))
+
+    $normalized = New-Object System.Collections.Generic.List[string]
+    [void]$normalized.Add($parts[0].ToLowerInvariant())
+    for ($i = 1; $i -lt $parts.Count; $i++) {
+        $subtag = $parts[$i]
+        if ($subtag -match '^[a-zA-Z]{4}$') {
+            [void]$normalized.Add($subtag.Substring(0, 1).ToUpperInvariant() + $subtag.Substring(1).ToLowerInvariant())
         }
-        return ('{0}-{1}' -f $parts[0].ToLowerInvariant(), $parts[1].ToUpperInvariant())
+        elseif ($subtag -match '^[a-zA-Z]{2}$') {
+            [void]$normalized.Add($subtag.ToUpperInvariant())
+        }
+        elseif ($subtag -match '^\d{3}$') {
+            [void]$normalized.Add($subtag)
+        }
+        else {
+            [void]$normalized.Add($subtag.ToLowerInvariant())
+        }
     }
-    if ($parts.Count -ge 3) {
-        return ('{0}-{1}-{2}' -f $parts[0].ToLowerInvariant(), ($parts[1].Substring(0,1).ToUpperInvariant() + $parts[1].Substring(1).ToLowerInvariant()), $parts[2].ToUpperInvariant())
+    return ($normalized.ToArray() -join '-')
+}
+
+function Test-AIOLangValidLocale {
+    [CmdletBinding()]
+    param([AllowNull()] [string]$Locale)
+
+    if ([string]::IsNullOrWhiteSpace($Locale)) { return $false }
+    $trimmed = $Locale.Trim().Replace('_', '-')
+    if ($trimmed -in @('qps-ploc', 'qps-plocm', 'qps-ploca')) {
+        return $true
     }
-    return $Locale
+    if ($trimmed -notmatch '(?i)^[a-z]{2,3}(?:-[a-z]{4})?-(?:[a-z]{2}|\d{3})(?:-[a-z0-9]{5,8})?$') {
+        return $false
+    }
+
+    if (-not $script:AIOLangKnownCultureNames) {
+        $set = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        try {
+            foreach ($culture in [System.Globalization.CultureInfo]::GetCultures([System.Globalization.CultureTypes]::AllCultures)) {
+                if (-not [string]::IsNullOrWhiteSpace($culture.Name)) {
+                    [void]$set.Add($culture.Name)
+                }
+            }
+        }
+        catch {}
+        foreach ($extra in @('es-419', 'ca-ES-valencia', 'sr-Latn-RS', 'sr-Cyrl-RS', 'sr-Latn-CS', 'sr-Cyrl-CS', 'zh-CN', 'zh-HK', 'zh-TW', 'zh-Hans-CN', 'zh-Hant-TW', 'qps-ploc', 'qps-plocm', 'qps-ploca')) {
+            [void]$set.Add($extra)
+        }
+        $script:AIOLangKnownCultureNames = $set
+    }
+
+    return $script:AIOLangKnownCultureNames.Contains($trimmed)
 }
 
 function Get-AIOLangLocaleFromText {
@@ -1576,9 +1819,19 @@ function Get-AIOLangLocaleFromText {
     param([AllowNull()] [string]$Text)
 
     if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
-    $matches = [regex]::Matches($Text, '(?i)(?<![a-z])([a-z]{2,3}(?:-[a-z]{4})?-[a-z]{2})(?![a-z])')
-    if ($matches.Count -gt 0) {
-        return Normalize-AIOLangLocale -Locale $matches[$matches.Count - 1].Groups[1].Value
+    # Lookahead con solapamiento para que prefijos de 2-3 letras (p. ej. OCR-en-us,
+    # IME-ja-jp, TTS-es-mx, FOD-es-es) no consuman el inicio del codigo de idioma.
+    $regexMatches = [regex]::Matches($Text, '(?i)(?<![a-z0-9])(?=(?<full>(?<base>(?:qps[-_]ploc[ma]?|[a-z]{2,3}(?:[-_][a-z]{4})?[-_](?:[a-z]{2}|\d{3})))(?:[-_](?<variant>[a-z0-9]{5,8}))?(?![a-z0-9])))')
+    for ($i = $regexMatches.Count - 1; $i -ge 0; $i--) {
+        $m = $regexMatches[$i]
+        $fullCandidate = $m.Groups['full'].Value
+        $baseCandidate = $m.Groups['base'].Value
+        if ($m.Groups['variant'].Success -and (Test-AIOLangValidLocale -Locale $fullCandidate)) {
+            return Normalize-AIOLangLocale -Locale $fullCandidate
+        }
+        if (Test-AIOLangValidLocale -Locale $baseCandidate) {
+            return Normalize-AIOLangLocale -Locale $baseCandidate
+        }
     }
     return $null
 }
@@ -1608,6 +1861,101 @@ function Get-AIOLangVersionFromText {
     return $null
 }
 
+function Expand-AIOLangEsdMetadataWimlib {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [string]$EsdPath,
+        [Parameter(Mandatory = $true)] [string]$Destination
+    )
+
+    if (-not (Find-AIOLangWimlib)) { return $false }
+
+    $info = Invoke-AIOLangWimlibRead -Arguments @('info', $EsdPath, '--header') -TimeoutSeconds 20
+    if (-not $info.Success) { return $false }
+
+    [int]$imageCount = 0
+    foreach ($rawLine in @($info.Output)) {
+        if ([string]$rawLine -match '(?i)^\s*Image\s+Count\s*=\s*(\d+)\s*$') {
+            $imageCount = [int]$matches[1]
+            break
+        }
+    }
+    if ($imageCount -le 0) { return $false }
+
+    $matchedAny = $false
+    for ($index = 1; $index -le $imageCount; $index++) {
+        $listing = Invoke-AIOLangWimlibRead -Arguments @('dir', $EsdPath, [string]$index) -TimeoutSeconds 30
+        if (-not $listing.Success) { return $false }
+
+        $langCfgPaths = New-Object System.Collections.Generic.List[string]
+        $updateMumPaths = New-Object System.Collections.Generic.List[string]
+        $otherMumPaths = New-Object System.Collections.Generic.List[string]
+        foreach ($entry in @($listing.Output)) {
+            $line = [string]$entry
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            if ($line -match '(?i)(^|[\\/])langcfg\.ini$') {
+                [void]$langCfgPaths.Add($line)
+            }
+            elseif ($line -match '(?i)(^|[\\/])update\.mum$') {
+                [void]$updateMumPaths.Add($line)
+            }
+            elseif ($line -match '(?i)(^|[\\/])[^\\/]+\.mum$') {
+                [void]$otherMumPaths.Add($line)
+            }
+        }
+
+        $targets = New-Object System.Collections.Generic.List[string]
+        foreach ($p in $langCfgPaths) { [void]$targets.Add($p) }
+        foreach ($p in $updateMumPaths) { [void]$targets.Add($p) }
+
+        # Si el indice ya contiene update.mum, basta con extraer ese manifiesto
+        # principal (y langcfg.ini) en lugar de miles de sub-manifiestos CBS.
+        if ($updateMumPaths.Count -eq 0 -and $otherMumPaths.Count -gt 0) {
+            $selectedMums = if ($otherMumPaths.Count -le 20) {
+                $otherMumPaths.ToArray()
+            }
+            else {
+                @($otherMumPaths.ToArray() | Sort-Object @{ Expression = {
+                    if ($_ -match '(?i)languagepack|common-foundation|languagefeatures|internationalfeatures|languageexperience|languagecomponents|winpe') { 0 } else { 1 }
+                }}, @{ Expression = { ($_ -split '[\\/]').Count } }, { $_ } | Select-Object -First 20)
+            }
+            foreach ($p in @($selectedMums)) { [void]$targets.Add([string]$p) }
+        }
+
+        if ($targets.Count -eq 0) { continue }
+
+        $applyRoot = if ($imageCount -eq 1) { $Destination } else { Join-Path $Destination ("Index_{0}" -f $index) }
+        Initialize-AIOLangDirectory -Path $applyRoot -Empty
+
+        $extractArgs = New-Object System.Collections.Generic.List[string]
+        [void]$extractArgs.Add('extract')
+        [void]$extractArgs.Add($EsdPath)
+        [void]$extractArgs.Add([string]$index)
+        foreach ($targetPath in $targets) {
+            [void]$extractArgs.Add($targetPath)
+        }
+        [void]$extractArgs.Add("--dest-dir=$applyRoot")
+        [void]$extractArgs.Add('--no-acls')
+        [void]$extractArgs.Add('--no-attributes')
+        [void]$extractArgs.Add('--no-globs')
+        [void]$extractArgs.Add('--preserve-dir-structure')
+        [void]$extractArgs.Add('--quiet')
+
+        $extract = Invoke-AIOLangWimlibRead -Arguments ([string[]]$extractArgs.ToArray()) -TimeoutSeconds 30
+        if (-not $extract.Success) { return $false }
+        $matchedAny = $true
+    }
+
+    if ($matchedAny) {
+        $extractedCount = @(Get-ChildItem -LiteralPath $Destination -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Extension -ieq '.mum' -or $_.Name -ieq 'langcfg.ini'
+        }).Count
+        if ($extractedCount -eq 0) { return $false }
+    }
+
+    return $true
+}
+
 function Get-AIOLangArchiveMetadataFiles {
     [CmdletBinding()]
     param(
@@ -1624,7 +1972,17 @@ function Get-AIOLangArchiveMetadataFiles {
                 [void](Expand-AIOLangCabNative -CabPath $PackagePath -Destination $Destination -FilePatterns @('*.mum', 'langcfg.ini') -AllowEmpty)
             }
             '.esd' {
-                [void](Expand-AIOLangEsdNative -EsdPath $PackagePath -Destination $Destination)
+                $handledByWimlib = $false
+                try {
+                    $handledByWimlib = Expand-AIOLangEsdMetadataWimlib -EsdPath $PackagePath -Destination $Destination
+                }
+                catch {
+                    $handledByWimlib = $false
+                }
+                if (-not $handledByWimlib) {
+                    Initialize-AIOLangDirectory -Path $Destination -Empty
+                    [void](Expand-AIOLangEsdNative -EsdPath $PackagePath -Destination $Destination)
+                }
             }
             default { return $false }
         }
@@ -1647,8 +2005,11 @@ function Read-AIOLangAssemblyIdentity {
     if ([string]::IsNullOrWhiteSpace($text)) { return $null }
 
     $name = $null; $arch = $null; $language = $null; $version = $null; $token = $null
+    $declaredLocale = $null
+    $xmlParsed = $false
     try {
         [xml]$xml = $text
+        $xmlParsed = $true
         $node = $xml.SelectSingleNode("//*[local-name()='assemblyIdentity']")
         if ($node) {
             $name = [string]$node.name
@@ -1657,32 +2018,86 @@ function Read-AIOLangAssemblyIdentity {
             $version = [string]$node.version
             $token = [string]$node.publicKeyToken
         }
+
+        # Los FOD de idioma suelen declarar language="neutral" en assemblyIdentity
+        # y exponer su idioma real en <declareCapability>/<capabilityIdentity>
+        # o en <satelliteInfo>/<declare type="language" value="..."/>.
+        foreach ($capNode in @($xml.SelectNodes("//*[local-name()='declareCapability']//*[local-name()='capabilityIdentity']"))) {
+            if (-not $capNode) { continue }
+            $capLang = [string]$capNode.language
+            if (-not [string]::IsNullOrWhiteSpace($capLang) -and $capLang -notin @('neutral', '*', 'none') -and (Test-AIOLangValidLocale -Locale $capLang)) {
+                $declaredLocale = Normalize-AIOLangLocale -Locale $capLang
+                break
+            }
+        }
+        if (-not $declaredLocale) {
+            foreach ($satNode in @($xml.SelectNodes("//*[local-name()='satelliteInfo']//*[local-name()='declare']"))) {
+                if (-not $satNode -or [string]$satNode.type -ine 'language') { continue }
+                $satLang = [string]$satNode.value
+                if (-not [string]::IsNullOrWhiteSpace($satLang) -and $satLang -notin @('neutral', '*', 'none') -and (Test-AIOLangValidLocale -Locale $satLang)) {
+                    $declaredLocale = Normalize-AIOLangLocale -Locale $satLang
+                    break
+                }
+            }
+        }
     }
     catch {}
 
-    if (-not $name -and $text -match '(?is)<assemblyIdentity\b[^>]*\bname\s*=\s*["'']([^"'']+)') { $name = $matches[1] }
-    if (-not $arch -and $text -match '(?is)<assemblyIdentity\b[^>]*\bprocessorArchitecture\s*=\s*["'']([^"'']+)') { $arch = $matches[1] }
-    if (-not $language -and $text -match '(?is)<assemblyIdentity\b[^>]*\blanguage\s*=\s*["'']([^"'']+)') { $language = $matches[1] }
-    if (-not $version -and $text -match '(?is)<assemblyIdentity\b[^>]*\bversion\s*=\s*["'']([^"'']+)') { $version = $matches[1] }
-    if (-not $token -and $text -match '(?is)<assemblyIdentity\b[^>]*\bpublicKeyToken\s*=\s*["'']([^"'']+)') { $token = $matches[1] }
+    if (-not $xmlParsed) {
+        if (-not $name -and $text -match '(?is)<assemblyIdentity\b[^>]*\bname\s*=\s*["'']([^"'']+)') { $name = $matches[1] }
+        if (-not $arch -and $text -match '(?is)<assemblyIdentity\b[^>]*\bprocessorArchitecture\s*=\s*["'']([^"'']+)') { $arch = $matches[1] }
+        if (-not $language -and $text -match '(?is)<assemblyIdentity\b[^>]*\blanguage\s*=\s*["'']([^"'']+)') { $language = $matches[1] }
+        if (-not $version -and $text -match '(?is)<assemblyIdentity\b[^>]*\bversion\s*=\s*["'']([^"'']+)') { $version = $matches[1] }
+        if (-not $token -and $text -match '(?is)<assemblyIdentity\b[^>]*\bpublicKeyToken\s*=\s*["'']([^"'']+)') { $token = $matches[1] }
+        if (-not $declaredLocale -and $text -match '(?is)<declareCapability\b[^>]*>(?:(?!</declareCapability>).)*?<capabilityIdentity\b[^>]*\blanguage\s*=\s*["'']([^"'']+)') {
+            $cand = $matches[1]
+            if (-not [string]::IsNullOrWhiteSpace($cand) -and $cand -notin @('neutral', '*', 'none') -and (Test-AIOLangValidLocale -Locale $cand)) {
+                $declaredLocale = Normalize-AIOLangLocale -Locale $cand
+            }
+        }
+        if (-not $declaredLocale -and $text -match '(?is)<satelliteInfo\b[^>]*>(?:(?!</satelliteInfo>).)*?<declare\b[^>]*\btype\s*=\s*["'']language["''][^>]*\bvalue\s*=\s*["'']([^"'']+)') {
+            $cand = $matches[1]
+            if (-not [string]::IsNullOrWhiteSpace($cand) -and $cand -notin @('neutral', '*', 'none') -and (Test-AIOLangValidLocale -Locale $cand)) {
+                $declaredLocale = Normalize-AIOLangLocale -Locale $cand
+            }
+        }
+        if (-not $declaredLocale -and $text -match '(?is)<satelliteInfo\b[^>]*>(?:(?!</satelliteInfo>).)*?<declare\b[^>]*\bvalue\s*=\s*["'']([^"'']+)["''][^>]*\btype\s*=\s*["'']language["'']') {
+            $cand = $matches[1]
+            if (-not [string]::IsNullOrWhiteSpace($cand) -and $cand -notin @('neutral', '*', 'none') -and (Test-AIOLangValidLocale -Locale $cand)) {
+                $declaredLocale = Normalize-AIOLangLocale -Locale $cand
+            }
+        }
+    }
 
     if (-not $name) { return $null }
     $versionObject = $null
     try { if ($version) { $versionObject = [version]$version } } catch {}
-    $locale = if ($language -and $language -ne 'neutral' -and $language -ne '*') { Normalize-AIOLangLocale -Locale $language } else { Get-AIOLangLocaleFromText -Text $name }
+    $hasValidAssemblyLanguage = (-not [string]::IsNullOrWhiteSpace($language) -and $language -notin @('neutral', '*', 'none') -and (Test-AIOLangValidLocale -Locale $language))
+    $locale = if ($hasValidAssemblyLanguage) {
+        Normalize-AIOLangLocale -Locale $language
+    }
+    elseif ($declaredLocale) {
+        $declaredLocale
+    }
+    else {
+        Get-AIOLangLocaleFromText -Text $name
+    }
     $architecture = if ($arch) { Convert-AIOLangArchitectureName -Architecture $arch } else { Get-AIOLangArchitectureFromText -Text $name }
+    $packageLanguageSegment = if ($hasValidAssemblyLanguage) { $language } else { '' }
     $packageName = if ($token -and $arch -and $version) {
-        '{0}~{1}~{2}~{3}~{4}' -f $name, $token, $arch, $(if ($language -and $language -notin @('*', 'neutral')) { $language } else { '' }), $version
+        '{0}~{1}~{2}~{3}~{4}' -f $name, $token, $arch, $packageLanguageSegment, $version
     }
     else { $null }
 
     return [pscustomobject]@{
-        Name         = $name
-        Architecture = $architecture
-        Locale       = $locale
-        Version      = $versionObject
-        PackageName  = $packageName
-        MumPath      = $MumPath
+        Name            = $name
+        Architecture    = $architecture
+        RawArchitecture = $arch
+        Locale          = $locale
+        RawLanguage     = $language
+        Version         = $versionObject
+        PackageName     = $packageName
+        MumPath         = $MumPath
     }
 }
 
@@ -1696,7 +2111,13 @@ function Get-AIOLangPackageProductFamily {
     )
 
     if ($Category -eq 'WinPE') { return 'WinPE' }
-    $textValue = (([string]$IdentityName) + ' ' + $FilePath).ToLowerInvariant()
+    $identityText = ([string]$IdentityName).Trim().ToLowerInvariant()
+    if (-not [string]::IsNullOrWhiteSpace($identityText)) {
+        if ($identityText -match $script:AIOLangPolicy.ProductPatterns.Server) { return 'Server' }
+        if ($identityText -match $script:AIOLangPolicy.ProductPatterns.Client) { return 'Client' }
+        if ($identityText -match $script:AIOLangPolicy.ProductPatterns.WinPE) { return 'WinPE' }
+    }
+    $textValue = (([System.IO.Path]::GetFileName($FilePath)) + ' ' + $FilePath).ToLowerInvariant()
     if ($textValue -match $script:AIOLangPolicy.ProductPatterns.Server) { return 'Server' }
     if ($textValue -match $script:AIOLangPolicy.ProductPatterns.Client) { return 'Client' }
     if ($textValue -match $script:AIOLangPolicy.ProductPatterns.WinPE) { return 'WinPE' }
@@ -1792,13 +2213,14 @@ function Get-AIOLangPackageCategory {
     if (-not [string]::IsNullOrWhiteSpace($identityText)) {
         if ($identityText -match 'winpe[_/-]|winpe-') { return 'WinPE' }
         if ($identityText -match 'languagepack-package|language-pack|client-languagepack|server-languagepack|common-foundation-package') { return 'LanguagePack' }
-        if ($identityText -match 'languagefeatures-|internationalfeatures|languageexperience|languagecomponents') { return 'LanguageFOD' }
+        if ($identityText -match 'languagefeatures-|internationalfeatures|languageexperience|languagecomponents|fod-package') { return 'LanguageFOD' }
+        return 'Unknown'
     }
 
     $fallbackText = (([System.IO.Path]::GetFileName($FilePath) + ' ' + $FilePath) -replace '\\', '/').ToLowerInvariant()
     if ($fallbackText -match 'winpe[_/-]|winpe-|/winpe/') { return 'WinPE' }
     if ($fallbackText -match 'languagepack-package|language-pack|client-languagepack|server-languagepack|common-foundation-package|(?:^|/)lp\.(?:cab|esd)$') { return 'LanguagePack' }
-    if ($fallbackText -match 'languagefeatures-|internationalfeatures|languageexperience|languagecomponents') { return 'LanguageFOD' }
+    if ($fallbackText -match 'languagefeatures-|internationalfeatures|languageexperience|languagecomponents|fod-package') { return 'LanguageFOD' }
     if ($fallbackText -match '/(fod|featuresondemand|ondemand|languagesandoptionalfeatures)/|(?:^|[-_/])fod(?:[-_./]|$)') { return 'LanguageFOD' }
     return 'Unknown'
 }
@@ -1836,7 +2258,31 @@ function Get-AIOLangPreferredPackageIdentity {
     if (-not $Identities -or $Identities.Count -eq 0) { return $null }
     $fileStem = [System.IO.Path]::GetFileNameWithoutExtension($PackagePath).ToLowerInvariant()
 
-    $preferred = @($Identities | Sort-Object @{ Expression = {
+    $isWow64Identity = {
+        param($Identity)
+        $rawArch = if ($Identity.PSObject.Properties['RawArchitecture'] -and $Identity.RawArchitecture) { ([string]$Identity.RawArchitecture).ToLowerInvariant() } else { '' }
+        $arch = if ($Identity.PSObject.Properties['Architecture'] -and $Identity.Architecture) { ([string]$Identity.Architecture).ToLowerInvariant() } else { '' }
+        $pkgName = if ($Identity.PSObject.Properties['PackageName'] -and $Identity.PackageName) { ([string]$Identity.PackageName).ToLowerInvariant() } else { '' }
+        $idName = if ($Identity.PSObject.Properties['Name'] -and $Identity.Name) { ([string]$Identity.Name).ToLowerInvariant() } else { '' }
+        $mumName = if ($Identity.PSObject.Properties['MumPath'] -and $Identity.MumPath) { [System.IO.Path]::GetFileName([string]$Identity.MumPath).ToLowerInvariant() } else { '' }
+        return [bool](
+            $rawArch -eq 'wow64' -or
+            $arch -eq 'wow64' -or
+            $pkgName -match '(?i)~wow64~' -or
+            $idName -match '(?i)(?:^|[-_~])wow64(?:[-_~]|$)' -or
+            $mumName -match '(?i)(?:^|[-_~])wow64(?:[-_~]|$)'
+        )
+    }
+
+    $nativeCandidates = @($Identities | Where-Object { -not (& $isWow64Identity $_) })
+    $pool = if ($nativeCandidates.Count -gt 0) { $nativeCandidates } else { @($Identities) }
+
+    $preferred = @($pool | Sort-Object @{ Expression = {
+        $mumName = if ($_.PSObject.Properties['MumPath'] -and $_.MumPath) { [System.IO.Path]::GetFileName([string]$_.MumPath).ToLowerInvariant() } else { '' }
+        if ($mumName -eq 'update.mum') { 0 } else { 1 }
+    }}, @{ Expression = {
+        if (& $isWow64Identity $_) { 1 } else { 0 }
+    }}, @{ Expression = {
         $identityName = ([string]$_.Name).ToLowerInvariant()
         $score = 500
 
@@ -1860,7 +2306,11 @@ function Get-AIOLangPreferredPackageIdentity {
             elseif ($identityName -match 'winpe') { $score = 80 }
         }
         $score
-    }}, @{ Expression = { ([string]$_.Name).Length }; Descending = $false }, Name | Select-Object -First 1)
+    }}, @{ Expression = {
+        if ($_.PSObject.Properties['MumPath'] -and $_.MumPath) { ([string]$_.MumPath -split '[\\/]').Count } else { 999 }
+    }}, @{ Expression = { ([string]$_.Name).Length }; Descending = $false }, Name, @{ Expression = {
+        if ($_.PSObject.Properties['MumPath'] -and $_.MumPath) { [string]$_.MumPath } else { '' }
+    }} | Select-Object -First 1)
 
     if ($preferred.Count -gt 0) { return $preferred[0] }
     return $null
@@ -1882,7 +2332,9 @@ function Get-AIOLangPackageMetadata {
     }
     $nameText = $file.Name + ' ' + $file.DirectoryName
     $architecture = Get-AIOLangArchitectureFromText -Text $nameText
-    $locale = Get-AIOLangLocaleFromText -Text $nameText
+    $localeFromFileName = Get-AIOLangLocaleFromText -Text $file.Name
+    $localeFromDirectory = if (-not $localeFromFileName) { Get-AIOLangLocaleFromText -Text $file.DirectoryName } else { $null }
+    $locale = if ($localeFromFileName) { $localeFromFileName } else { $localeFromDirectory }
     $version = Get-AIOLangVersionFromText -Text $nameText
     $identityName = $null
     $packageName = $null
@@ -1892,50 +2344,71 @@ function Get-AIOLangPackageMetadata {
 
     $metaDir = Join-Path $MetadataRoot ([guid]::NewGuid().ToString('N'))
     $expanded = $false
-    try { $expanded = Get-AIOLangArchiveMetadataFiles -PackagePath $resolved -Destination $metaDir }
-    catch { $expanded = $false }
+    $preferred = $null
+    try {
+        try { $expanded = Get-AIOLangArchiveMetadataFiles -PackagePath $resolved -Destination $metaDir }
+        catch { $expanded = $false }
 
-    if ($expanded) {
-        $ini = Get-ChildItem -LiteralPath $metaDir -Recurse -File -Filter 'langcfg.ini' -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($ini) {
-            foreach ($line in Get-Content -LiteralPath $ini.FullName -ErrorAction SilentlyContinue) {
-                if ($line -match '(?i)^\s*Language\s*=\s*(.+?)\s*$') {
-                    $locale = Normalize-AIOLangLocale -Locale $matches[1]
-                    break
+        if ($expanded) {
+            $langCfgLocale = $null
+            $ini = Get-ChildItem -LiteralPath $metaDir -Recurse -File -Filter 'langcfg.ini' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($ini) {
+                foreach ($line in Get-Content -LiteralPath $ini.FullName -ErrorAction SilentlyContinue) {
+                    if ($line -match '(?i)^\s*Language\s*=\s*(.+?)\s*$') {
+                        $langCfgLocale = Normalize-AIOLangLocale -Locale $matches[1]
+                        if ($langCfgLocale) { $locale = $langCfgLocale }
+                        break
+                    }
                 }
             }
+
+            $identities = New-Object System.Collections.Generic.List[object]
+            foreach ($mum in @(Get-ChildItem -LiteralPath $metaDir -Recurse -File -Filter '*.mum' -ErrorAction SilentlyContinue | Sort-Object FullName)) {
+                $identity = Read-AIOLangAssemblyIdentity -MumPath $mum.FullName
+                if ($identity) { [void]$identities.Add($identity) }
+            }
+
+            $preferred = Get-AIOLangPreferredPackageIdentity -Identities ([object[]]$identities.ToArray()) -PackagePath $resolved
+
+            if ($preferred -and -not [string]::IsNullOrWhiteSpace([string]$preferred.Name)) {
+                $preferredName = [string]$preferred.Name
+                if ($preferredName -match $script:AIOLangPolicy.ProductPatterns.Server) { $detectedProductFamily = 'Server' }
+                elseif ($preferredName -match $script:AIOLangPolicy.ProductPatterns.Client) { $detectedProductFamily = 'Client' }
+                elseif ($preferredName -match $script:AIOLangPolicy.ProductPatterns.WinPE) { $detectedProductFamily = 'WinPE' }
+            }
+            if ($detectedProductFamily -eq 'Neutral') {
+                $identityNames = @($identities.ToArray() | Select-Object -ExpandProperty Name -Unique)
+                $allIdentityText = ($identityNames -join ' ')
+                if ($allIdentityText -match $script:AIOLangPolicy.ProductPatterns.Server) { $detectedProductFamily = 'Server' }
+                elseif ($allIdentityText -match $script:AIOLangPolicy.ProductPatterns.Client) { $detectedProductFamily = 'Client' }
+                elseif ($allIdentityText -match $script:AIOLangPolicy.ProductPatterns.WinPE) { $detectedProductFamily = 'WinPE' }
+            }
+
+            if ($preferred) {
+                $identityName = $preferred.Name
+                if ($preferred.Architecture -and $preferred.Architecture -ne 'Unknown') { $architecture = $preferred.Architecture }
+                if ($preferred.Locale) {
+                    $locale = $preferred.Locale
+                }
+                elseif (-not $langCfgLocale -and $preferred.PSObject.Properties['RawLanguage'] -and ([string]$preferred.RawLanguage -in @('neutral', '*', 'none', ''))) {
+                    # Un paquete neutral por manifiesto no debe heredar un token de
+                    # idioma desde carpetas padre del repositorio o del ADK.
+                    $locale = $localeFromFileName
+                }
+                if ($preferred.Version) { $version = $preferred.Version }
+                if ($preferred.PackageName) { $packageName = $preferred.PackageName }
+                $reason = 'Clasificacion por manifiesto CBS principal coincidente con el archivo.'
+            }
         }
-
-        $identities = New-Object System.Collections.Generic.List[object]
-        foreach ($mum in Get-ChildItem -LiteralPath $metaDir -Recurse -File -Filter '*.mum' -ErrorAction SilentlyContinue) {
-            $identity = Read-AIOLangAssemblyIdentity -MumPath $mum.FullName
-            if ($identity) { [void]$identities.Add($identity) }
-        }
-
-        $identityNames = @($identities.ToArray() | Select-Object -ExpandProperty Name -Unique)
-        $allIdentityText = ($identityNames -join ' ')
-        if ($allIdentityText -match $script:AIOLangPolicy.ProductPatterns.Server) { $detectedProductFamily = 'Server' }
-        elseif ($allIdentityText -match $script:AIOLangPolicy.ProductPatterns.Client) { $detectedProductFamily = 'Client' }
-        elseif ($allIdentityText -match $script:AIOLangPolicy.ProductPatterns.WinPE) { $detectedProductFamily = 'WinPE' }
-
-        $preferred = Get-AIOLangPreferredPackageIdentity -Identities ([object[]]$identities.ToArray()) -PackagePath $resolved
-
-        if ($preferred) {
-            $identityName = $preferred.Name
-            if ($preferred.Architecture -and $preferred.Architecture -ne 'Unknown') { $architecture = $preferred.Architecture }
-            if ($preferred.Locale) { $locale = $preferred.Locale }
-            if ($preferred.Version) { $version = $preferred.Version }
-            if ($preferred.PackageName) { $packageName = $preferred.PackageName }
-            $reason = 'Clasificacion por manifiesto CBS principal coincidente con el archivo.'
+        elseif ([System.IO.Path]::GetExtension($resolved).ToLowerInvariant() -eq '.esd') {
+            $supported = $false
+            $reason = 'No se pudo inspeccionar el ESD mediante DISM; el contenedor no expone indices aplicables o esta danado.'
         }
     }
-    elseif ([System.IO.Path]::GetExtension($resolved).ToLowerInvariant() -eq '.esd') {
-        $supported = $false
-        $reason = 'No se pudo inspeccionar el ESD mediante DISM; el contenedor no expone indices aplicables o esta danado.'
-    }
-
-    if (Test-Path -LiteralPath $metaDir) {
-        Remove-Item -LiteralPath $metaDir -Recurse -Force -ErrorAction SilentlyContinue
+    finally {
+        if (Test-Path -LiteralPath $metaDir) {
+            Remove-Item -LiteralPath $metaDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 
     $category = Get-AIOLangPackageCategory -IdentityName $identityName -FilePath $resolved
@@ -1957,22 +2430,35 @@ function Get-AIOLangPackageMetadata {
         }
     }
 
+    $productFamily = if ($category -eq 'WinPE') {
+        'WinPE'
+    }
+    elseif ($detectedProductFamily -ne 'Neutral') {
+        $detectedProductFamily
+    }
+    elseif ($expanded -and $preferred) {
+        'Neutral'
+    }
+    else {
+        Get-AIOLangPackageProductFamily -IdentityName $identityName -FilePath $resolved -Category $category
+    }
+
     $object = [pscustomobject]@{
-        FilePath     = $resolved
-        Name         = $file.Name
-        Extension    = $file.Extension.ToLowerInvariant()
-        Size         = [long]$file.Length
-        Category     = $category
-        Locale       = $locale
-        Architecture = $architecture
-        Version      = $version
-        Build        = $build
-        IdentityName = $identityName
-        PackageName  = $packageName
-        ProductFamily = $(if ($category -eq 'WinPE') { 'WinPE' } elseif ($detectedProductFamily -ne 'Neutral') { $detectedProductFamily } else { Get-AIOLangPackageProductFamily -IdentityName $identityName -FilePath $resolved -Category $category })
-        Priority     = Get-AIOLangPackagePriority -Category $category -IdentityName $identityName -FilePath $resolved
-        Supported    = $supported
-        Reason       = $reason
+        FilePath      = $resolved
+        Name          = $file.Name
+        Extension     = $file.Extension.ToLowerInvariant()
+        Size          = [long]$file.Length
+        Category      = $category
+        Locale        = $locale
+        Architecture  = $architecture
+        Version       = $version
+        Build         = $build
+        IdentityName  = $identityName
+        PackageName   = $packageName
+        ProductFamily = $productFamily
+        Priority      = Get-AIOLangPackagePriority -Category $category -IdentityName $identityName -FilePath $resolved
+        Supported     = $supported
+        Reason        = $reason
     }
     $script:AIOLangPackageMetadataCache[$metadataCacheKey] = $object
     return $object
@@ -2024,7 +2510,7 @@ function Get-AIOLangAdkWinPEPackageFiles {
             # Sin filtro de idioma se enumeran solo carpetas con formato locale,
             # no todo el arbol neutral del ADK.
             foreach ($directory in @(Get-ChildItem -LiteralPath $ocRoot -Directory -ErrorAction SilentlyContinue | Where-Object {
-                $_.Name -match '^[a-z]{2,3}(?:-[a-z]{4})?-[a-z]{2}$'
+                Test-AIOLangValidLocale -Locale $_.Name
             })) {
                 foreach ($path in [System.IO.Directory]::EnumerateFiles($directory.FullName, '*.cab', [System.IO.SearchOption]::AllDirectories)) {
                     $key = $path.ToLowerInvariant()
@@ -2370,7 +2856,7 @@ function Show-AIOLangInventorySummary {
     }
 
     if ($showCompatibilityLegend) {
-        Write-Host (Get-AIOString 'lenguajes.fmt_compat_media') -ForegroundColor DarkGray
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.fmt_compat_media') -ForegroundColor DarkGray
     }
 
     $targetArchitectures = @($TargetImages | ForEach-Object { Convert-AIOLangArchitectureName -Architecture $_.Architecture } | Where-Object { $_ } | Select-Object -Unique)
@@ -2379,14 +2865,14 @@ function Show-AIOLangInventorySummary {
         $targetArchitectures.Count -gt 0 -and $_.Architecture -notin $targetArchitectures
     } | Select-Object -ExpandProperty Architecture -Unique | Sort-Object)
     if ($hiddenArchitectures.Count -gt 0) {
-        Write-Host (Get-AIOString 'lenguajes.hidden_archs' ($hiddenArchitectures -join ', ')) -ForegroundColor DarkGray
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.hidden_archs' ($hiddenArchitectures -join ', ')) -ForegroundColor DarkGray
     }
 
     $unsupported = @($Inventory | Where-Object { -not $_.Supported })
     if ($unsupported.Count -gt 0) {
-        Write-Host (Get-AIOString 'lenguajes.unsupported_warn' $unsupported.Count) -ForegroundColor Yellow
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.unsupported_warn' $unsupported.Count) -ForegroundColor Yellow
         foreach ($item in $unsupported | Select-Object -First 12) {
-            Write-Host "   - $($item.Name): $($item.Reason)" -ForegroundColor DarkGray
+            Write-AIOLangWrappedHost "   - $($item.Name): $($item.Reason)" -ForegroundColor DarkGray
         }
     }
 }
@@ -2502,10 +2988,26 @@ function Select-AIOLangLocales {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)] [object[]]$Inventory,
-        [object[]]$TargetImages
+        [object[]]$TargetImages,
+        [AllowNull()] [AllowEmptyCollection()] [object[]]$BootImages = @()
     )
 
-    $targetArchitectures = @($TargetImages | ForEach-Object { Convert-AIOLangArchitectureName -Architecture $_.Architecture } | Where-Object { $_ } | Select-Object -Unique)
+    $setupBootTarget = $null
+    $mediaProductFamily = 'Unknown'
+    if (@($TargetImages).Count -gt 0) {
+        $selectedProductFamilies = @($TargetImages | ForEach-Object {
+            if ($_.PSObject.Properties['ProductFamily'] -and $_.ProductFamily) { [string]$_.ProductFamily }
+            else { Get-AIOLangImageProductFamily -Image $_ }
+        } | Where-Object { $_ -and $_ -ne 'WinPE' } | Select-Object -Unique)
+        if ($selectedProductFamilies.Count -eq 1) { $mediaProductFamily = [string]$selectedProductFamilies[0] }
+    }
+    if (@($BootImages).Count -gt 0) {
+        $setupBootIndex = Get-AIOLangSetupBootImageIndex -Images $BootImages
+        $setupBootTarget = @($BootImages | Where-Object { [int]$_.ImageIndex -eq $setupBootIndex } | Select-Object -First 1)[0]
+    }
+
+    $coverageImagesForArch = @($TargetImages) + $(if ($setupBootTarget) { @($setupBootTarget) } else { @() })
+    $targetArchitectures = @($coverageImagesForArch | ForEach-Object { Convert-AIOLangArchitectureName -Architecture $_.Architecture } | Where-Object { $_ } | Select-Object -Unique)
     $candidateLocales = @($Inventory | Where-Object {
         $_.Category -eq 'LanguagePack' -and $_.Locale -and $_.Supported -and
         ($targetArchitectures.Count -eq 0 -or $_.Architecture -in $targetArchitectures)
@@ -2517,7 +3019,12 @@ function Select-AIOLangLocales {
                 $family = if ($_.PSObject.Properties['ProductFamily'] -and $_.ProductFamily) { [string]$_.ProductFamily } else { Get-AIOLangImageProductFamily -Image $_ }
                 -not (Get-AIOLangBestPackage -Packages $Inventory -Locale $localeCandidate -Architecture $_.Architecture -Build $_.Build -Category 'LanguagePack' -ProductFamily $family -ServicingBuilds (Get-AIOLangImageServicingBuilds -Image $_))
             })
-            $missingTarget.Count -eq 0
+            if ($missingTarget.Count -gt 0) { return $false }
+            if ($setupBootTarget) {
+                $bootSetupPkg = Get-AIOLangBestPackage -Packages $Inventory -Locale $localeCandidate -Architecture $setupBootTarget.Architecture -Build $setupBootTarget.Build -Category 'LanguagePack' -ProductFamily $mediaProductFamily -ServicingBuilds (Get-AIOLangImageServicingBuilds -Image $setupBootTarget)
+                if (-not $bootSetupPkg) { return $false }
+            }
+            return $true
         })
     }
     else { $locales = $candidateLocales }
@@ -2553,7 +3060,7 @@ function Select-AIOLangLocales {
         Write-Host ("   [{0}] {1,-12} | Arquitecturas: {2,-12} | FOD: {3,7} | WinPE: {4,7}" -f ($i + 1), $locale, ($architectures -join ', '), $fodText, $winPeText) -ForegroundColor White
     }
 
-    Write-Host (Get-AIOString 'lenguajes.fmt_compat_other') -ForegroundColor DarkGray
+    Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.fmt_compat_other') -ForegroundColor DarkGray
 
     while ($true) {
         $answer = (Read-Host (Get-AIOString 'lenguajes.langs_prompt')).Trim().ToUpperInvariant()
@@ -2611,7 +3118,8 @@ function Assert-AIOLangPackageCoverage {
         [Parameter(Mandatory = $true)] [object[]]$Inventory,
         [Parameter(Mandatory = $true)] [object[]]$Images,
         [Parameter(Mandatory = $true)] [int[]]$Indexes,
-        [Parameter(Mandatory = $true)] [string[]]$Locales
+        [Parameter(Mandatory = $true)] [string[]]$Locales,
+        [AllowNull()] [AllowEmptyCollection()] [object[]]$BootImages = @()
     )
 
     $selectedImages = @($Images | Where-Object { [int]$_.ImageIndex -in $Indexes })
@@ -2625,6 +3133,25 @@ function Assert-AIOLangPackageCoverage {
             }
         }
     }
+
+    if (@($BootImages).Count -gt 0) {
+        $setupBootIndex = Get-AIOLangSetupBootImageIndex -Images $BootImages
+        $setupBootImage = @($BootImages | Where-Object { [int]$_.ImageIndex -eq $setupBootIndex } | Select-Object -First 1)[0]
+        if ($setupBootImage) {
+            $selectedProductFamilies = @($selectedImages | ForEach-Object {
+                if ($_.PSObject.Properties['ProductFamily'] -and $_.ProductFamily) { [string]$_.ProductFamily }
+                else { Get-AIOLangImageProductFamily -Image $_ }
+            } | Where-Object { $_ -and $_ -ne 'WinPE' } | Select-Object -Unique)
+            $mediaProductFamily = if ($selectedProductFamilies.Count -eq 1) { [string]$selectedProductFamilies[0] } else { 'Unknown' }
+            foreach ($locale in $Locales) {
+                $setupPackage = Get-AIOLangBestPackage -Packages $Inventory -Locale $locale -Architecture $setupBootImage.Architecture -Build $setupBootImage.Build -Category 'LanguagePack' -ProductFamily $mediaProductFamily -ServicingBuilds (Get-AIOLangImageServicingBuilds -Image $setupBootImage)
+                if (-not $setupPackage) {
+                    [void]$missing.Add("$locale / $($setupBootImage.Architecture) / build $($setupBootImage.Build) (boot.wim Setup indice $($setupBootImage.ImageIndex))")
+                }
+            }
+        }
+    }
+
     if ($missing.Count -gt 0) {
         throw (Get-AIOString 'errors.e263' -FormatArgs @(($missing -join '; ')))
     }
@@ -2813,27 +3340,27 @@ function Show-AIOLangWinPECompatibilityDiagnostics {
         }
 
         if ($report.PSObject.Properties['AdkOnlyMatch'] -and $report.AdkOnlyMatch) {
-            Write-Host (Get-AIOString 'lenguajes.winpe_not_allowed' $report.Context $report.Architecture $requiredText) -ForegroundColor Yellow
-            Write-Host (Get-AIOString 'lenguajes.winpe_not_allowed_hint') -ForegroundColor DarkYellow
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_not_allowed' $report.Context $report.Architecture $requiredText) -ForegroundColor Yellow
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_not_allowed_hint') -ForegroundColor DarkYellow
         }
         elseif ($report.AvailableCount -gt 0) {
             $buildText = if (@($report.AvailableBuilds).Count -gt 0) { @($report.AvailableBuilds) -join ', ' } else { 'N/D' }
             $familyText = if (@($report.AvailableFamilies).Count -gt 0) { @($report.AvailableFamilies) -join ', ' } else { 'N/D' }
             $sourceText = if (@($report.AvailableSources).Count -gt 0) { @($report.AvailableSources) -join ', ' } else { 'N/D' }
-            Write-Host (Get-AIOString 'lenguajes.incompat_fmt' $report.Context $report.Architecture $requiredText $buildText $familyText) -ForegroundColor Yellow
-            Write-Host (Get-AIOString 'lenguajes.winpe_source_locales' $sourceText (@($report.Locales) -join ', ')) -ForegroundColor DarkYellow
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.incompat_fmt' $report.Context $report.Architecture $requiredText $buildText $familyText) -ForegroundColor Yellow
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_source_locales' $sourceText (@($report.Locales) -join ', ')) -ForegroundColor DarkYellow
         }
         else {
-            Write-Host (Get-AIOString 'lenguajes.winpe_missing_cab' $report.Context $report.Architecture $requiredText) -ForegroundColor Yellow
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_missing_cab' $report.Context $report.Architecture $requiredText) -ForegroundColor Yellow
         }
     }
 
     $requiredFamilies = @($mismatches | Select-Object -ExpandProperty RequiredFamily -Unique | Sort-Object)
     $requiredArchitectures = @($mismatches | Select-Object -ExpandProperty Architecture -Unique | Sort-Object)
-    Write-Host (Get-AIOString 'lenguajes.winpe_action' ($requiredFamilies -join ', ') ($requiredArchitectures -join ', ')) -ForegroundColor Cyan
-    Write-Host (Get-AIOString 'lenguajes.winpe_repo_hint' $RepositoryRoot) -ForegroundColor DarkCyan
+    Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_action' ($requiredFamilies -join ', ') ($requiredArchitectures -join ', ')) -ForegroundColor Cyan
+    Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_repo_hint' $RepositoryRoot) -ForegroundColor DarkCyan
     if ($AdkInfo -and $AdkInfo.ActiveDismSource -eq 'ADK') {
-        Write-Host (Get-AIOString 'lenguajes.winpe_dism_note' $AdkInfo.ActiveDismVersion) -ForegroundColor DarkGray
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_dism_note' $AdkInfo.ActiveDismVersion) -ForegroundColor DarkGray
     }
 }
 
@@ -2911,19 +3438,21 @@ function Save-AIOLangEastAsianFontPayload {
         [Parameter(Mandatory = $true)] [object[]]$Payloads,
         [Parameter(Mandatory = $true)] [string]$Architecture,
         [Parameter(Mandatory = $true)] [string[]]$Locales,
-        [Parameter(Mandatory = $true)] [string]$CacheRoot
+        [Parameter(Mandatory = $true)] [string]$CacheRoot,
+        [int]$Build = 0
     )
 
     $eastAsian = @($Locales | ForEach-Object { Normalize-AIOLangLocale -Locale $_ } | Where-Object { $_ -and (Test-AIOLangEastAsianLocale -Locale $_) } | Select-Object -Unique)
     if ($eastAsian.Count -eq 0) { return @() }
 
-    $archRoot = Join-Path $CacheRoot $Architecture
+    $archFolder = if ($Build -gt 0) { "{0}_{1}" -f $Architecture, $Build } else { $Architecture }
+    $archRoot = Join-Path $CacheRoot $archFolder
     $bootSource = Join-Path $MountPath 'Windows\Boot\Fonts'
     $bootCache = Join-Path $archRoot 'BootFonts'
     if (-not (Test-Path -LiteralPath $bootSource -PathType Container)) {
         throw (Get-AIOString 'errors.e387' -FormatArgs @($Architecture))
     }
-    if (-not (Test-Path -LiteralPath $bootCache -PathType Container)) {
+    if (-not (Test-Path -LiteralPath $bootCache -PathType Container) -or @(Get-ChildItem -LiteralPath $bootCache -File -ErrorAction SilentlyContinue).Count -eq 0) {
         Initialize-AIOLangDirectory -Path $bootCache -Empty
         Copy-AIOLangTree -Source $bootSource -Destination $bootCache
     }
@@ -2954,12 +3483,20 @@ function Save-AIOLangEastAsianFontPayload {
         $support = [pscustomobject]@{
             Locale = $locale
             Architecture = $Architecture
+            Build = $Build
             BootFontsRoot = $bootCache
             BootFontCount = $bootCount
             SystemFontsRoot = $systemCache
             SystemFontNames = [string[]]$captured.ToArray()
         }
-        foreach ($payload in @($Payloads | Where-Object { $_.Architecture -eq $Architecture -and $_.Locale -eq $locale })) {
+        $matchingPayloads = @($Payloads | Where-Object {
+            $_.Architecture -eq $Architecture -and $_.Locale -eq $locale -and
+            ($Build -le 0 -or $null -eq $_.Build -or [int]$_.Build -eq $Build)
+        })
+        if ($matchingPayloads.Count -eq 0) {
+            $matchingPayloads = @($Payloads | Where-Object { $_.Architecture -eq $Architecture -and $_.Locale -eq $locale })
+        }
+        foreach ($payload in $matchingPayloads) {
             $payload | Add-Member -MemberType NoteProperty -Name EastAsianFontSupport -Value $support -Force
         }
         [void]$results.Add($support)
@@ -2975,12 +3512,33 @@ function Add-AIOLangEastAsianFontSupport {
         [Parameter(Mandatory = $true)] [object[]]$Payloads,
         [Parameter(Mandatory = $true)] [string]$Architecture,
         [Parameter(Mandatory = $true)] [string[]]$Locales,
-        [Parameter(Mandatory = $true)] [string]$Context
+        [Parameter(Mandatory = $true)] [string]$Context,
+        [int]$Build = 0,
+        [AllowNull()] [AllowEmptyCollection()] [int[]]$ServicingBuilds = @()
     )
 
-    $supports = @($Payloads | Where-Object {
-        $_.Architecture -eq $Architecture -and $_.Locale -in $Locales -and $_.PSObject.Properties['EastAsianFontSupport'] -and $null -ne $_.EastAsianFontSupport
-    } | ForEach-Object { $_.EastAsianFontSupport } | Sort-Object Locale -Unique)
+    $archPayloads = @($Payloads | Where-Object {
+        $_.Architecture -eq $Architecture -and $_.Locale -in $Locales -and
+        $_.PSObject.Properties['EastAsianFontSupport'] -and $null -ne $_.EastAsianFontSupport
+    })
+    $selectedSupports = New-Object System.Collections.Generic.List[object]
+    foreach ($locale in @($Locales | Select-Object -Unique)) {
+        $localePayloads = @($archPayloads | Where-Object { $_.Locale -eq $locale })
+        if ($localePayloads.Count -eq 0) { continue }
+        $chosenPayload = if ($Build -gt 0) {
+            $compat = @($localePayloads | Where-Object {
+                $null -ne $_.Build -and (Test-AIOLangBuildCompatibility -TargetBuild $Build -PackageBuild $_.Build -ServicingBuilds $ServicingBuilds)
+            } | Sort-Object @{ Expression = { if ([int]$_.Build -eq $Build) { 0 } else { 1 } } }, @{ Expression = { [int]$_.Build }; Descending = $true } | Select-Object -First 1)
+            if ($compat.Count -gt 0) { $compat[0] } else { $localePayloads[0] }
+        }
+        else {
+            $localePayloads[0]
+        }
+        if ($chosenPayload -and $chosenPayload.EastAsianFontSupport) {
+            [void]$selectedSupports.Add($chosenPayload.EastAsianFontSupport)
+        }
+    }
+    $supports = [object[]]$selectedSupports.ToArray()
     if ($supports.Count -eq 0) {
         return [pscustomobject]@{ Applied = $false; FileCount = 0; Locales = [string[]]@(); SystemFontNames = [string[]]@() }
     }
@@ -2991,9 +3549,14 @@ function Add-AIOLangEastAsianFontSupport {
     Initialize-AIOLangDirectory -Path $systemDestination
     $files = New-Object System.Collections.Generic.List[string]
     $processed = New-Object System.Collections.Generic.List[string]
+    $copiedBootRoots = @{}
     foreach ($support in $supports) {
-        if (Test-Path -LiteralPath $support.BootFontsRoot -PathType Container) {
-            Copy-AIOLangTree -Source $support.BootFontsRoot -Destination $bootDestination
+        if ($support.BootFontsRoot -and (Test-Path -LiteralPath $support.BootFontsRoot -PathType Container)) {
+            $bootRootKey = ([string]$support.BootFontsRoot).TrimEnd('\', '/').ToLowerInvariant()
+            if (-not $copiedBootRoots.ContainsKey($bootRootKey)) {
+                Copy-AIOLangTree -Source $support.BootFontsRoot -Destination $bootDestination -Protected
+                $copiedBootRoots[$bootRootKey] = $true
+            }
         }
         foreach ($fontName in @($support.SystemFontNames)) {
             $source = Join-Path $support.SystemFontsRoot $fontName
@@ -3111,11 +3674,25 @@ function Copy-AIOLangTree {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)] [string]$Source,
-        [Parameter(Mandatory = $true)] [string]$Destination
+        [Parameter(Mandatory = $true)] [string]$Destination,
+        [switch]$Protected
     )
 
     if (-not (Test-Path -LiteralPath $Source)) { return }
     Initialize-AIOLangDirectory -Path $Destination
+    if ($Protected) {
+        $sourceRoot = (Resolve-Path -LiteralPath $Source -ErrorAction Stop).Path.TrimEnd('\', '/')
+        foreach ($filePath in [System.IO.Directory]::EnumerateFiles($sourceRoot, '*', [System.IO.SearchOption]::AllDirectories)) {
+            $relative = $filePath.Substring($sourceRoot.Length).TrimStart('\', '/')
+            $targetPath = Join-Path $Destination $relative
+            $targetParent = Split-Path -Parent $targetPath
+            if (-not [string]::IsNullOrWhiteSpace($targetParent)) {
+                Initialize-AIOLangDirectory -Path $targetParent
+            }
+            Copy-AIOLangFileWithRetry -Source $filePath -Destination $targetPath
+        }
+        return
+    }
     Get-ChildItem -LiteralPath $Source -Force -ErrorAction SilentlyContinue | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $Destination -Recurse -Force -ErrorAction Stop
     }
@@ -3161,21 +3738,27 @@ function Merge-AIOLangSetupPayload {
         Write-AIOLangLog -Level WARN -Message "No se encontro el arbol Setup\\Sources para '$locale' dentro de '$($Payload.Package.Name)'."
     }
     foreach ($directory in $setupLocaleDirs) {
-        foreach ($child in Get-ChildItem -LiteralPath $directory.FullName -Force -ErrorAction SilentlyContinue) {
+        $children = @(Get-ChildItem -LiteralPath $directory.FullName -Force -ErrorAction SilentlyContinue)
+        $cliDir = $null
+        $svrDir = $null
+        $aszDir = $null
+
+        # Copiar primero los archivos genericos de la raiz del idioma para que
+        # las sobrecargas especificas de edicion (cli/svr/asz) prevalezcan.
+        foreach ($child in $children) {
             if ($child.PSIsContainer -and $child.Name -in @('dlmanifests','etwproviders','replacementmanifests','tdb')) { continue }
-            if ($child.PSIsContainer -and $child.Name -eq 'cli') {
-                Copy-AIOLangTree -Source $child.FullName -Destination $sourcesLocale
-                continue
-            }
-            if ($child.PSIsContainer -and $child.Name -eq 'svr') {
-                if ($Server) { Copy-AIOLangTree -Source $child.FullName -Destination $sourcesLocale }
-                continue
-            }
-            if ($child.PSIsContainer -and $child.Name -eq 'asz') {
-                if ($AzureStackHci) { Copy-AIOLangTree -Source $child.FullName -Destination $sourcesLocale }
-                continue
-            }
+            if ($child.PSIsContainer -and $child.Name -eq 'cli') { $cliDir = $child; continue }
+            if ($child.PSIsContainer -and $child.Name -eq 'svr') { $svrDir = $child; continue }
+            if ($child.PSIsContainer -and $child.Name -eq 'asz') { $aszDir = $child; continue }
             Copy-Item -LiteralPath $child.FullName -Destination $sourcesLocale -Recurse -Force -ErrorAction Stop
+        }
+
+        if (-not $Server -and -not $AzureStackHci) {
+            if ($cliDir) { Copy-AIOLangTree -Source $cliDir.FullName -Destination $sourcesLocale }
+        }
+        else {
+            if ($Server -and $svrDir) { Copy-AIOLangTree -Source $svrDir.FullName -Destination $sourcesLocale }
+            if ($AzureStackHci -and $aszDir) { Copy-AIOLangTree -Source $aszDir.FullName -Destination $sourcesLocale }
         }
     }
 
@@ -3250,7 +3833,10 @@ function Write-AIOLangAtomicText {
     $encoding = New-Object System.Text.UTF8Encoding($true)
     try {
         [System.IO.File]::WriteAllText($temporary, $Text, $encoding)
-        if (Test-Path -LiteralPath $Path -PathType Leaf) { [System.IO.File]::Replace($temporary, $Path, $null) }
+        if (Test-Path -LiteralPath $Path -PathType Leaf) {
+            Clear-AIOLangReadOnlyAttribute -Path $Path
+            [System.IO.File]::Replace($temporary, $Path, [NullString]::Value)
+        }
         else { [System.IO.File]::Move($temporary, $Path) }
     }
     finally {
@@ -3297,7 +3883,10 @@ function Copy-AIOLangFileVerified {
         $destinationStream.Dispose(); $destinationStream = $null
         $sourceStream.Dispose(); $sourceStream = $null
         if ($length -ne [int64]$sourceItem.Length) { throw (Get-AIOString 'errors.e312' -FormatArgs @($Source)) }
-        if (Test-Path -LiteralPath $Destination -PathType Leaf) { [System.IO.File]::Replace($temporary, $Destination, $null) }
+        if (Test-Path -LiteralPath $Destination -PathType Leaf) {
+            Clear-AIOLangReadOnlyAttribute -Path $Destination
+            [System.IO.File]::Replace($temporary, $Destination, [NullString]::Value)
+        }
         else { [System.IO.File]::Move($temporary, $Destination) }
         [System.IO.File]::SetLastWriteTimeUtc($Destination, $sourceItem.LastWriteTimeUtc)
         Clear-AIOLangFileHashCache -Path $Destination
@@ -3332,19 +3921,25 @@ function Get-AIOLangRepositoryPackageFiles {
 
 function Get-AIOLangFileHashSafe {
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)] [string]$Path)
+    param(
+        [Parameter(Mandatory = $true)] [string]$Path,
+        [switch]$BypassCache
+    )
 
-    try { return Get-AIOLangFileHashRequired -Path $Path }
+    try { return Get-AIOLangFileHashRequired -Path $Path -BypassCache:$BypassCache }
     catch { return $null }
 }
 
 
 function Get-AIOLangFileHashRequired {
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)] [string]$Path)
+    param(
+        [Parameter(Mandatory = $true)] [string]$Path,
+        [switch]$BypassCache
+    )
 
     $key = Get-AIOLangFileCacheKey -Path $Path
-    if ($script:AIOLangFileHashCache.ContainsKey($key)) {
+    if (-not $BypassCache -and $script:AIOLangFileHashCache.ContainsKey($key)) {
         $script:AIOLangOptimizationStats.HashCacheHits++
         return [string]$script:AIOLangFileHashCache[$key]
     }
@@ -3373,7 +3968,10 @@ function Get-AIOLangTextSha256 {
 
 function Get-AIOLangDirectoryTreeHash {
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)] [string]$Path)
+    param(
+        [Parameter(Mandatory = $true)] [string]$Path,
+        [switch]$BypassCache
+    )
 
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { throw (Get-AIOString 'errors.e397' -FormatArgs @($Path)) }
     $root = (Resolve-Path -LiteralPath $Path -ErrorAction Stop).Path.TrimEnd('\')
@@ -3384,7 +3982,7 @@ function Get-AIOLangDirectoryTreeHash {
     foreach ($path in $paths) {
         $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
         $relative = $path.Substring($root.Length).TrimStart('\').Replace('/', '\').ToLowerInvariant()
-        $hash = Get-AIOLangFileHashRequired -Path $path
+        $hash = Get-AIOLangFileHashRequired -Path $path -BypassCache:$BypassCache
         [void]$lines.Add(('{0}|{1}|{2}' -f $relative, [int64]$item.Length, $hash))
         $totalBytes += [int64]$item.Length
     }
@@ -3522,7 +4120,7 @@ function Get-AIOLangBackupTargets {
     $relativePaths = New-Object System.Collections.Generic.List[string]
     foreach ($path in @(
         'sources\install.wim', 'sources\install.esd', 'sources\boot.wim',
-        'sources\lang.ini', 'sources\setup.exe', 'setup.exe',
+        'sources\lang.ini', 'sources\setup.exe', 'sources\setuphost.exe', 'setup.exe',
         'boot\fonts', 'efi\microsoft\boot\fonts',
         'sources\dlmanifests', 'sources\replacementmanifests',
         'sources\etwproviders', 'support\logging'
@@ -3542,13 +4140,29 @@ function Get-AIOLangBackupLayout {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)] [string]$MediaRoot)
 
-    $media = (Resolve-Path -LiteralPath $MediaRoot -ErrorAction Stop).Path.TrimEnd('\')
-    $mediaParent = Split-Path -Parent $media
-    $mediaLeaf = Split-Path -Leaf $media
-    if ([string]::IsNullOrWhiteSpace($mediaLeaf)) { $mediaLeaf = 'MediaWindows' }
+    $resolved = (Resolve-Path -LiteralPath $MediaRoot -ErrorAction Stop).Path
+    $pathRoot = [System.IO.Path]::GetPathRoot($resolved)
+    $isRoot = ($resolved.TrimEnd('\', '/') -ieq $pathRoot.TrimEnd('\', '/'))
+
+    if ($isRoot) {
+        $media = if ($pathRoot.EndsWith('\')) { $pathRoot } else { "$pathRoot\" }
+        $mediaParent = $media
+        $driveToken = ($pathRoot -replace '[^A-Za-z0-9_-]', '')
+        $mediaLeaf = if ([string]::IsNullOrWhiteSpace($driveToken)) { 'MediaWindows' } else { "Drive_$driveToken" }
+    }
+    else {
+        $media = $resolved.TrimEnd('\', '/')
+        $mediaParent = Split-Path -Parent $media
+        $mediaLeaf = Split-Path -Leaf $media
+        if ([string]::IsNullOrWhiteSpace($mediaParent)) { $mediaParent = $pathRoot }
+        if ([string]::IsNullOrWhiteSpace($mediaLeaf)) { $mediaLeaf = 'MediaWindows' }
+    }
+
+    $safeLeaf = ($mediaLeaf -replace '[<>:"/\\|?*]', '_').Trim()
+    if ([string]::IsNullOrWhiteSpace($safeLeaf)) { $safeLeaf = 'MediaWindows' }
 
     $backupBase = Join-Path $mediaParent 'AdminImagenOffline_Backup'
-    $sessionRoot = Join-Path (Join-Path $backupBase $mediaLeaf) (Get-Date -Format 'yyyyMMdd_HHmmss')
+    $sessionRoot = Join-Path (Join-Path $backupBase $safeLeaf) (Get-Date -Format 'yyyyMMdd_HHmmss')
     $preflightRoot = Join-Path $sessionRoot 'Preflight'
 
     return [pscustomobject]@{
@@ -3594,7 +4208,8 @@ function Get-AIOLangBackupPlan {
         [Parameter(Mandatory = $true)] [string[]]$Locales
     )
 
-    $resolvedMedia = (Resolve-Path -LiteralPath $MediaRoot -ErrorAction Stop).Path.TrimEnd('\')
+    $resolvedMedia = (Resolve-Path -LiteralPath $MediaRoot -ErrorAction Stop).Path
+    if ($resolvedMedia -notmatch '^[A-Za-z]:\\$') { $resolvedMedia = $resolvedMedia.TrimEnd('\') }
     $entries = New-Object System.Collections.Generic.List[object]
     [int64]$totalBytes = 0
     [int]$totalFiles = 0
@@ -3774,10 +4389,10 @@ function New-AIOLangPreflightBackup {
     Write-Host '=======================================================' -ForegroundColor Cyan
     Write-Host (Get-AIOString 'actualizaciones.preflight_title') -ForegroundColor Cyan
     Write-Host '=======================================================' -ForegroundColor Cyan
-    Write-Host (Get-AIOString 'actualizaciones.preflight_files' $plan.TotalFiles) -ForegroundColor White
-    Write-Host (Get-AIOString 'lenguajes.preflight_size_fmt' (Format-AIOLangByteSize -Bytes $plan.TotalBytes)) -ForegroundColor White
-    Write-Host (Get-AIOString 'actualizaciones.preflight_dest' $backupRoot) -ForegroundColor White
-    Write-Host (Get-AIOString 'actualizaciones.preflight_hash') -ForegroundColor White
+    Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.preflight_files' $plan.TotalFiles) -ForegroundColor White
+    Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.preflight_size_fmt' (Format-AIOLangByteSize -Bytes $plan.TotalBytes)) -ForegroundColor White
+    Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.preflight_dest' $backupRoot) -ForegroundColor White
+    Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.preflight_hash') -ForegroundColor White
 
     $entries = New-Object System.Collections.Generic.List[object]
     [int64]$totalBytes = 0
@@ -3843,7 +4458,7 @@ function New-AIOLangPreflightBackup {
 
     Remove-Item -LiteralPath $incompletePath -Force -ErrorAction Stop
 
-    Write-Host (Get-AIOString 'actualizaciones.preflight_done' $hashedFileCount) -ForegroundColor Green
+    Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.preflight_done' $hashedFileCount) -ForegroundColor Green
     Write-AIOLangLog -Level INFO -Message "Respaldo Preflight creado en '$backupRoot' con $hashedFileCount archivo(s) cubiertos por SHA-256; indice=$entriesIndexSha256."
     Add-AIOLangOperation -Phase 'Preflight' -Context 'Crear respaldo del medio' -State 'Success' -Details @{ BackupRoot = $backupRoot; Entries = $entries.Count; TotalBytes = $totalBytes; HashedFileCount = $hashedFileCount; EntriesIndexSha256 = $entriesIndexSha256 }
 
@@ -4027,6 +4642,7 @@ function Restore-AIOLangPreflightBackup {
     Write-Progress -Activity 'Restaurando medio multilingue' -Status "0/$($entries.Count) elementos restaurados (0%)" -PercentComplete 0
 
     try {
+        Clear-AIOLangFileHashCache
         foreach ($entry in $entries) {
             $position++
             $relative = [string]$entry.RelativePath
@@ -4041,11 +4657,11 @@ function Restore-AIOLangPreflightBackup {
                 Copy-Item -LiteralPath $source -Destination $destination -Recurse -Force -ErrorAction Stop
                 
                 if ($entry.Type -eq 'File' -and $entry.Sha256) {
-                    $hash = Get-AIOLangFileHashSafe -Path $destination
+                    $hash = Get-AIOLangFileHashSafe -Path $destination -BypassCache
                     if ($hash -ne [string]$entry.Sha256) { throw (Get-AIOString 'errors.e352' -FormatArgs @($relative)) }
                 }
                 elseif ($entry.Type -eq 'Directory') {
-                    $tree = Get-AIOLangDirectoryTreeHash -Path $destination
+                    $tree = Get-AIOLangDirectoryTreeHash -Path $destination -BypassCache
                     if ([long]$tree.TotalBytes -ne [long]$entry.Size -or
                         [int]$tree.FileCount -ne [int]$entry.FileCount -or
                         [string]$tree.SHA256 -ne [string]$entry.Sha256) {
@@ -4089,12 +4705,12 @@ function Show-AIOLangRestoreMenu {
 
         $created = [string]$manifest.CreatedAt
         $entryCount = [int]$manifest.EntryCount
-        Write-Host (Get-AIOString 'actualizaciones.backup_lbl' $validated.Root) -ForegroundColor White
-        Write-Host " Creado   : $created" -ForegroundColor White
-        Write-Host " Elementos: $entryCount" -ForegroundColor White
-        Write-Host (Get-AIOString 'actualizaciones.dest_lbl' $target) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.backup_lbl' $validated.Root) -ForegroundColor White
+        Write-AIOLangWrappedHost " Creado   : $created" -ForegroundColor White
+        Write-AIOLangWrappedHost " Elementos: $entryCount" -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.dest_lbl' $target) -ForegroundColor White
         Write-Host ''
-        Write-Host (Get-AIOString 'lenguajes.restore_replace_warn') -ForegroundColor Yellow
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.restore_replace_warn') -ForegroundColor Yellow
         $confirmation = (Read-Host (Get-AIOString 'actualizaciones.restore_confirm_prompt')).Trim().ToUpperInvariant()
         if ($confirmation -ne 'RESTAURAR') {
             Write-Host (Get-AIOString 'actualizaciones.restore_cancelled') -ForegroundColor Yellow
@@ -4105,7 +4721,7 @@ function Show-AIOLangRestoreMenu {
         [void](Restore-AIOLangPreflightBackup -BackupRoot $validated.Root -MediaRoot $target -Force)
         Write-Host (Get-AIOString 'lenguajes.restore_done_short') -ForegroundColor Green
     }
-    catch { Write-Host (Get-AIOString 'lenguajes.err_inline' $_.Exception.Message) -ForegroundColor Red }
+    catch { Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.err_inline' $_.Exception.Message) -ForegroundColor Red }
     Wait-AIOLangUser
 }
 
@@ -4131,6 +4747,7 @@ function Invoke-AIOLangAtomicReplacement {
     try {
         $stagedCopy = Copy-AIOLangFileVerified -Source $sourceResolved -Destination $stagedNew
         if ($hadDestination) {
+            Clear-AIOLangReadOnlyAttribute -Path $DestinationPath
             [System.IO.File]::Replace($stagedNew, $DestinationPath, $temporaryOld, $true)
         }
         else {
@@ -4150,6 +4767,7 @@ function Invoke-AIOLangAtomicReplacement {
                 # Restaurar sin borrar primero el destino. Si el archivo esta
                 # bloqueado, File.Replace falla conservando el respaldo.
                 if (Test-Path -LiteralPath $DestinationPath -PathType Leaf) {
+                    Clear-AIOLangReadOnlyAttribute -Path $DestinationPath
                     [System.IO.File]::Replace($temporaryOld, $DestinationPath, $stagedNew, $true)
                 }
                 else { [System.IO.File]::Move($temporaryOld, $DestinationPath) }
@@ -4210,24 +4828,88 @@ function Convert-AIOLangEsdToWim {
 }
 
 
+function Get-AIOLangWimBootIndex {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)] [string]$WimPath)
+
+    if (-not (Test-Path -LiteralPath $WimPath -PathType Leaf)) { return 0 }
+
+    # Leer dwBootIndex directamente de la cabecera binaria MSWIM (offset 120, uint32 LE).
+    # Nota: en DISM /Get-ImageInfo, 'WIM Bootable' corresponde al flag WIMBoot (compact OS),
+    # no a dwBootIndex de arranque WinPE/Setup/WinRE.
+    $stream = $null
+    try {
+        $stream = New-Object System.IO.FileStream($WimPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        if ($stream.Length -ge 124) {
+            $header = New-Object byte[] 124
+            $read = $stream.Read($header, 0, 124)
+            if ($read -ge 124) {
+                $magic = [System.Text.Encoding]::ASCII.GetString($header, 0, 8)
+                $cbSize = [System.BitConverter]::ToUInt32($header, 8)
+                if ($magic -eq "MSWIM`0`0`0" -and $cbSize -ge 124) {
+                    return [int][System.BitConverter]::ToUInt32($header, 120)
+                }
+            }
+        }
+    }
+    catch {}
+    finally {
+        if ($stream) { $stream.Dispose() }
+    }
+
+    # Respaldo con wimlib si la lectura binaria no pudo determinar dwBootIndex.
+    try {
+        $info = Invoke-AIOLangWimlibRead -Arguments @('info', $WimPath, '--header')
+        if ($info.Success) {
+            foreach ($line in @($info.Output)) {
+                if ([string]$line -match '(?i)^\s*Boot Index\s*[:=]\s*(\d+)\s*$') {
+                    return [int]$matches[1]
+                }
+            }
+        }
+    }
+    catch {}
+
+    return 0
+}
+
 function Rebuild-AIOLangWim {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)] [string]$WimPath,
         [Parameter(Mandatory = $true)] [string]$ScratchPath,
-        [string]$Context = 'Reconstruir WIM'
+        [string]$Context = 'Reconstruir WIM',
+        [switch]$Bootable,
+        [int]$BootIndex = 0
     )
 
     $indexes = @(Get-AIOLangImageIndexes -ImagePath $WimPath)
+    $resolvedBootIndex = if ($BootIndex -gt 0) {
+        $BootIndex
+    }
+    else {
+        Get-AIOLangWimBootIndex -WimPath $WimPath
+    }
+    if ($resolvedBootIndex -le 0 -and $Bootable -and $indexes.Count -gt 0) {
+        $resolvedBootIndex = if ($indexes.Count -eq 1) { [int]$indexes[0] } else { [int]$indexes[$indexes.Count - 1] }
+    }
+    if ($resolvedBootIndex -gt 0) {
+        Write-AIOLangLog -Level INFO -Message "${Context}: conservando indice arrancable (/Bootable) en el indice $resolvedBootIndex."
+    }
+
     $temporary = Join-Path $ScratchPath (([System.IO.Path]::GetFileNameWithoutExtension($WimPath)) + '.rebuild.wim')
     if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
     $position = 0
     foreach ($index in $indexes) {
         $position++
-        [void](Invoke-AIOLangDism -Arguments @(
+        $exportArgs = @(
             '/Export-Image', "/SourceImageFile:$WimPath", "/SourceIndex:$index",
             "/DestinationImageFile:$temporary", '/Compress:max', '/CheckIntegrity'
-        ) -Context "$Context - indice $position/$($indexes.Count)")
+        )
+        if ($resolvedBootIndex -gt 0 -and $index -eq $resolvedBootIndex) {
+            $exportArgs += '/Bootable'
+        }
+        [void](Invoke-AIOLangDism -Arguments $exportArgs -Context "$Context - indice $position/$($indexes.Count)")
     }
     Invoke-AIOLangAtomicReplacement -SourcePath $temporary -DestinationPath $WimPath
 }
@@ -4391,7 +5073,7 @@ function Test-AIOLangNeutralParentPresent {
         if ($Package.IdentityName -match '(?i)^(WinPE-[A-Za-z0-9_-]+?)(?:-Package)?$') {
             $featureName = $matches[1]
         }
-        elseif ($Package.Name -match '(?i)^(WinPE-[A-Za-z0-9-]+?)(?:_[a-z]{2}-[a-z]{2,4})?\.cab$') {
+        elseif ($Package.Name -match '(?i)^(WinPE-[A-Za-z0-9-]+?)(?:_[a-z]{2,3}(?:-[a-z]{4})?-(?:[a-z]{2}|\d{3})(?:-[a-z0-9]{5,8})?)?\.cab$') {
             $featureName = $matches[1]
         }
 
@@ -4446,6 +5128,75 @@ function Test-AIOLangNeutralParentPresent {
     return $false
 }
 
+function Resolve-AIOLangInstallablePackagePath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [string]$PackagePath,
+        [string]$PackageName = ''
+    )
+
+    if ([System.IO.Path]::GetExtension($PackagePath) -ine '.esd') {
+        return [pscustomobject]@{
+            PackagePath      = $PackagePath
+            CleanupDirectory = $null
+        }
+    }
+
+    $displayName = if ([string]::IsNullOrWhiteSpace($PackageName)) { [System.IO.Path]::GetFileName($PackagePath) } else { $PackageName }
+    $cleanupDirectory = $null
+
+    if ($script:AIOLangSessionRoot) {
+        $cacheRoot = Join-Path $script:AIOLangSessionRoot 'ExpandedEsd'
+        Initialize-AIOLangDirectory -Path $cacheRoot
+        $cacheKeyHash = (Get-AIOLangTextSha256 -Text (Get-AIOLangFileCacheKey -Path $PackagePath)).Substring(0, 16)
+        $safeStem = ([System.IO.Path]::GetFileNameWithoutExtension($PackagePath) -replace '[^A-Za-z0-9_.-]', '_')
+        if ($safeStem.Length -gt 48) { $safeStem = $safeStem.Substring(0, 48) }
+        $destination = Join-Path $cacheRoot ("{0}_{1}" -f $safeStem, $cacheKeyHash)
+        $existingUpdateMum = Join-Path $destination 'update.mum'
+        if (-not (Test-Path -LiteralPath $existingUpdateMum -PathType Leaf)) {
+            $existingAnyMum = if (Test-Path -LiteralPath $destination -PathType Container) {
+                @(Get-ChildItem -LiteralPath $destination -Recurse -File -Filter '*.mum' -ErrorAction SilentlyContinue)
+            }
+            else { @() }
+            if ($existingAnyMum.Count -eq 0) {
+                [void](Expand-AIOLangEsdNative -EsdPath $PackagePath -Destination $destination)
+            }
+        }
+    }
+    else {
+        $base = if ($Script:Scratch_DIR -and (Test-Path -LiteralPath $Script:Scratch_DIR -PathType Container)) { $Script:Scratch_DIR } else { $env:TEMP }
+        $destination = Join-Path $base ('AIOL_ESD_' + [guid]::NewGuid().ToString('N'))
+        $cleanupDirectory = $destination
+        [void](Expand-AIOLangEsdNative -EsdPath $PackagePath -Destination $destination)
+    }
+
+    $rootUpdateMum = Join-Path $destination 'update.mum'
+    if (Test-Path -LiteralPath $rootUpdateMum -PathType Leaf) {
+        return [pscustomobject]@{
+            PackagePath      = $rootUpdateMum
+            CleanupDirectory = $cleanupDirectory
+        }
+    }
+
+    $mumCandidates = @(Get-ChildItem -LiteralPath $destination -Recurse -File -Filter 'update.mum' -ErrorAction SilentlyContinue |
+        Sort-Object @{ Expression = { ($_.FullName -split '[\\/]').Count } }, FullName)
+    if ($mumCandidates.Count -eq 0) {
+        $mumCandidates = @(Get-ChildItem -LiteralPath $destination -Recurse -File -Filter '*.mum' -ErrorAction SilentlyContinue |
+            Sort-Object @{ Expression = { ($_.FullName -split '[\\/]').Count } }, FullName)
+    }
+    if ($mumCandidates.Count -eq 0) {
+        if ($cleanupDirectory -and (Test-Path -LiteralPath $cleanupDirectory)) {
+            Remove-Item -LiteralPath $cleanupDirectory -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        throw (Get-AIOString 'errors.e447' -FormatArgs @($displayName))
+    }
+
+    return [pscustomobject]@{
+        PackagePath      = $mumCandidates[0].FullName
+        CleanupDirectory = $cleanupDirectory
+    }
+}
+
 function Add-AIOLangPackageToImage {
     [CmdletBinding()]
     param(
@@ -4471,34 +5222,43 @@ function Add-AIOLangPackageToImage {
     }
     $parentPresent = if ($PSBoundParameters.ContainsKey('InstalledInventory')) { Test-AIOLangNeutralParentPresent -MountPath $MountPath -Package $Package -InstalledInventory $InstalledInventory } else { Test-AIOLangNeutralParentPresent -MountPath $MountPath -Package $Package }
     if (-not $parentPresent) {
-        Write-Host (Get-AIOString 'lenguajes.skip_neutral_missing' $Package.Name) -ForegroundColor DarkYellow
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.skip_neutral_missing' $Package.Name) -ForegroundColor DarkYellow
         Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context $Context -State 'SkippedMissingParent' -Details $Package.Name
         return [pscustomobject]@{ Success = $true; State = 'SkippedMissingParent'; ExitCode = 0 }
     }
 
-    # Get-PackageInfo admite CAB. Los manifiestos expandidos de un ESD
-    # conservan la comprobacion nativa de Add-Package y la verificacion CBS
-    # posterior; no asumir que Get-PackageInfo admite un archivo .mum.
-    if ([System.IO.Path]::GetExtension($PackagePath) -ieq '.cab') {
-        $info = Invoke-AIOLangDism -Arguments @("/Image:$MountPath", '/Get-PackageInfo', "/PackagePath:$PackagePath") -Context "$Context - comprobar aplicabilidad CBS" -Quiet
-        $applicability = @($info.Output | Where-Object { [string]$_ -match '^\s*Applicable\s*:\s*(Yes|No)\s*$' })
-        if ($applicability.Count -ne 1) { throw (Get-AIOString 'errors.e484' -FormatArgs @(($Package.Name), $MountPath)) }
-        if ([string]$applicability[0] -match ':\s*No\s*$') {
-            Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context $Context -State 'NotApplicable' -Details @{ Package = $Package.Name; MountPath = $MountPath; Evidence = [string]$applicability[0] }
-            if (-not $AllowNotApplicable) { throw (Get-AIOString 'errors.e009' -FormatArgs @(($Package.Name), $MountPath)) }
-            Write-Host (Get-AIOString 'lenguajes.skip_cbs_not_applicable' $Package.Name) -ForegroundColor DarkYellow
-            return [pscustomobject]@{ Success = $true; State = 'NotApplicable'; ExitCode = 0 }
+    $resolvedInstall = Resolve-AIOLangInstallablePackagePath -PackagePath $PackagePath -PackageName ([string]$Package.Name)
+    $effectivePackagePath = $resolvedInstall.PackagePath
+    try {
+        # Get-PackageInfo admite CAB. Los manifiestos expandidos de un ESD
+        # conservan la comprobacion nativa de Add-Package y la verificacion CBS
+        # posterior; no asumir que Get-PackageInfo admite un archivo .mum.
+        if ([System.IO.Path]::GetExtension($effectivePackagePath) -ieq '.cab') {
+            $info = Invoke-AIOLangDism -Arguments @("/Image:$MountPath", '/Get-PackageInfo', "/PackagePath:$effectivePackagePath") -Context "$Context - comprobar aplicabilidad CBS" -Quiet
+            $applicability = @($info.Output | Where-Object { [string]$_ -match '^\s*Applicable\s*:\s*(Yes|No)\s*$' })
+            if ($applicability.Count -ne 1) { throw (Get-AIOString 'errors.e484' -FormatArgs @(($Package.Name), $MountPath)) }
+            if ([string]$applicability[0] -match ':\s*No\s*$') {
+                Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context $Context -State 'NotApplicable' -Details @{ Package = $Package.Name; MountPath = $MountPath; Evidence = [string]$applicability[0] }
+                if (-not $AllowNotApplicable) { throw (Get-AIOString 'errors.e009' -FormatArgs @(($Package.Name), $MountPath)) }
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.skip_cbs_not_applicable' $Package.Name) -ForegroundColor DarkYellow
+                return [pscustomobject]@{ Success = $true; State = 'NotApplicable'; ExitCode = 0 }
+            }
+        }
+        else {
+            Write-AIOLangLog -Level INFO -Message "${Context}: manifiesto expandido ('$effectivePackagePath'); aplicabilidad a cargo de Add-Package y verificacion posterior de identidades CBS."
+        }
+
+        $scratch = if ($Script:Scratch_DIR) { $Script:Scratch_DIR } else { Join-Path $script:AIOLangSessionRoot 'Scratch' }
+        Initialize-AIOLangDirectory -Path $scratch
+        return Invoke-AIOLangDism -Arguments @(
+            "/Image:$MountPath", '/Add-Package', "/PackagePath:$effectivePackagePath", "/ScratchDir:$scratch"
+        ) -Context $Context -AllowNotApplicable:$AllowNotApplicable
+    }
+    finally {
+        if ($resolvedInstall.CleanupDirectory -and (Test-Path -LiteralPath $resolvedInstall.CleanupDirectory)) {
+            Remove-Item -LiteralPath $resolvedInstall.CleanupDirectory -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
-    else {
-        Write-AIOLangLog -Level INFO -Message "${Context}: manifiesto expandido; aplicabilidad a cargo de Add-Package y verificacion posterior de identidades CBS."
-    }
-
-    $scratch = if ($Script:Scratch_DIR) { $Script:Scratch_DIR } else { Join-Path $script:AIOLangSessionRoot 'Scratch' }
-    Initialize-AIOLangDirectory -Path $scratch
-    return Invoke-AIOLangDism -Arguments @(
-        "/Image:$MountPath", '/Add-Package', "/PackagePath:$PackagePath", "/ScratchDir:$scratch"
-    ) -Context $Context -AllowNotApplicable:$AllowNotApplicable
 }
 
 function Add-AIOLangLanguagePacks {
@@ -4537,14 +5297,31 @@ function Add-AIOLangFeaturePackages {
     $installedInventory = @(Get-AIOLangMountedPackageInventory -MountPath $MountPath)
     foreach ($package in $normalizedPackages) {
         $context = "$ContextPrefix - $($package.Locale) - $($package.IdentityName)"
-        $res = Add-AIOLangPackageToImage -MountPath $MountPath -Package $package -PackagePath $package.FilePath -Context $context -InstalledInventory $installedInventory -AllowNotApplicable
-        if ($res -and $res.Success -and ($res.State -in @('Success', 'AlreadyPresent'))) {
-            [void]$applied.Add($package)
-            # Actualizar el inventario solamente cuando DISM pudo cambiar el
-            # estado CBS. Esto permite que un satelite posterior detecte un
-            # padre neutral instalado durante la misma secuencia.
-            if ($res.State -eq 'Success') {
-                $installedInventory = @(Get-AIOLangMountedPackageInventory -MountPath $MountPath)
+        $resolvedInstall = $null
+        try {
+            $packagePathToInstall = $package.FilePath
+            if ([System.IO.Path]::GetExtension($package.FilePath) -ieq '.esd') {
+                $preMatch = Get-AIOLangPackageInstallMatch -MountPath $MountPath -Package $package -InstalledInventory $installedInventory
+                $preParent = if (-not $preMatch.Installed) { Test-AIOLangNeutralParentPresent -MountPath $MountPath -Package $package -InstalledInventory $installedInventory } else { $true }
+                if (-not $preMatch.Installed -and $preParent) {
+                    $resolvedInstall = Resolve-AIOLangInstallablePackagePath -PackagePath $package.FilePath -PackageName ([string]$package.Name)
+                    $packagePathToInstall = $resolvedInstall.PackagePath
+                }
+            }
+            $res = Add-AIOLangPackageToImage -MountPath $MountPath -Package $package -PackagePath $packagePathToInstall -Context $context -InstalledInventory $installedInventory -AllowNotApplicable
+            if ($res -and $res.Success -and ($res.State -in @('Success', 'AlreadyPresent'))) {
+                [void]$applied.Add($package)
+                # Actualizar el inventario solamente cuando DISM pudo cambiar el
+                # estado CBS. Esto permite que un satelite posterior detecte un
+                # padre neutral instalado durante la misma secuencia.
+                if ($res.State -eq 'Success') {
+                    $installedInventory = @(Get-AIOLangMountedPackageInventory -MountPath $MountPath)
+                }
+            }
+        }
+        finally {
+            if ($resolvedInstall -and $resolvedInstall.CleanupDirectory -and (Test-Path -LiteralPath $resolvedInstall.CleanupDirectory)) {
+                Remove-Item -LiteralPath $resolvedInstall.CleanupDirectory -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
     }
@@ -4650,7 +5427,7 @@ function Invoke-AIOLangComponentCleanup {
     $state = Get-AIOLangPendingServicingState -MountPath $MountPath
     if (-not $state.Known -or $state.Pending) {
         $status = if ($state.Pending) { 'SkippedPendingActions' } else { 'SkippedUnknownServicingState' }
-        Write-Host " [APLAZADO] ${Context}: $($state.Reason)" -ForegroundColor Yellow
+        Write-AIOLangWrappedHost " [APLAZADO] ${Context}: $($state.Reason)" -ForegroundColor Yellow
         Write-AIOLangLog -Level WARN -Message "${Context}: $status; $($state.Reason)"
         Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context $Context -State $status -Details $state
         return
@@ -4712,32 +5489,47 @@ function Update-AIOLangWinREImage {
     })
     $packages = @(Get-AIOLangPackagesForImage -Inventory $winREInventory -Image $descriptor -Locales $Locales -Category 'WinPE')
     if ($packages.Count -eq 0) { throw (Get-AIOString 'errors.e429' -FormatArgs @($Architecture, $Build)) }
+    $winREPlan = Get-AIOLangWinPELocalizationMode -Inventory $winREInventory -TargetImages @($descriptor) -Locales $Locales
+    if (-not $winREPlan.Complete) {
+        $missingParts = New-Object System.Collections.Generic.List[string]
+        if (@($winREPlan.MissingBase).Count -gt 0) { [void]$missingParts.Add("LP base faltante: $(@($winREPlan.MissingBase) -join ', ')") }
+        if (@($winREPlan.MissingFontSupport).Count -gt 0) { [void]$missingParts.Add("FontSupport faltante: $(@($winREPlan.MissingFontSupport) -join ', ')") }
+        $detail = $missingParts -join '; '
+        Write-AIOLangLog -Level WARN -Message "winre.wim ($Architecture / build $Build) no cuenta con cobertura WinPE completa: $detail."
+        throw ((Get-AIOString 'errors.e429' -FormatArgs @($Architecture, $Build)) + $(if ($detail) { " ($detail)" } else { '' }))
+    }
 
-    Mount-AIOLangImage -ImagePath $WinREPath -Index 1 -MountPath $MountPath -ScratchPath $ScratchPath -Context 'Montar winre.wim'
-    $committed = $false
+    $previousPhase = $script:AIOLangCurrentPhase
+    $script:AIOLangCurrentPhase = 'WinRE'
     try {
-        $script:AIOLangCurrentPhase = 'WinRE'
-        $appliedWinRE = @(Add-AIOLangFeaturePackages -MountPath $MountPath -Packages $packages -ContextPrefix 'Integrar idioma en WinRE')
-        Set-AIOLangInternationalSettings -MountPath $MountPath -DefaultLocale $DefaultLocale -ContextPrefix 'Configurar WinRE'
-        if ($appliedWinRE.Count -gt 0) {
-            [void](Assert-AIOLangInstalledPackages -MountPath $MountPath -Packages $appliedWinRE -Context 'Verificar paquetes de idioma en WinRE')
+        Mount-AIOLangImage -ImagePath $WinREPath -Index 1 -MountPath $MountPath -ScratchPath $ScratchPath -Context 'Montar winre.wim'
+        $committed = $false
+        try {
+            $appliedWinRE = @(Add-AIOLangFeaturePackages -MountPath $MountPath -Packages $packages -ContextPrefix 'Integrar idioma en WinRE')
+            Set-AIOLangInternationalSettings -MountPath $MountPath -DefaultLocale $DefaultLocale -ContextPrefix 'Configurar WinRE'
+            if ($appliedWinRE.Count -gt 0) {
+                [void](Assert-AIOLangInstalledPackages -MountPath $MountPath -Packages $appliedWinRE -Context 'Verificar paquetes de idioma en WinRE')
+            }
+            [void](Assert-AIOLangMountedWinPELocalization -MountPath $MountPath -Locales $Locales -Context 'Verificar idiomas de WinRE')
+            if ($Cleanup) { Invoke-AIOLangComponentCleanup -MountPath $MountPath -Context 'Limpiar winre.wim' -ResetBase:$ResetBase }
+            [void](Dismount-AIOLangImage -MountPath $MountPath -Mode Commit -Context 'Guardar winre.wim')
+            $committed = $true
         }
-        [void](Assert-AIOLangMountedWinPELocalization -MountPath $MountPath -Locales $Locales -Context 'Verificar idiomas de WinRE')
-        if ($Cleanup) { Invoke-AIOLangComponentCleanup -MountPath $MountPath -Context 'Limpiar winre.wim' -ResetBase:$ResetBase }
-        [void](Dismount-AIOLangImage -MountPath $MountPath -Mode Commit -Context 'Guardar winre.wim')
-        $committed = $true
+        finally {
+            if (-not $committed -and $MountPath -in $script:AIOLangMountedPaths) {
+                [void](Dismount-AIOLangImage -MountPath $MountPath -Mode Discard -Context 'Descartar winre.wim por error' -NoThrow)
+            }
+        }
+
+        if ($OptimizeWims) {
+            Rebuild-AIOLangWim -WimPath $WinREPath -ScratchPath $ScratchPath -Context 'Optimizar winre.wim' -Bootable
+        }
+        else {
+            Add-AIOLangOperation -Phase 'WinRE' -Context 'Optimizar winre.wim' -State 'SkippedByUser' -Details @{ OptimizeWims = $false }
+        }
     }
     finally {
-        if (-not $committed -and $MountPath -in $script:AIOLangMountedPaths) {
-            [void](Dismount-AIOLangImage -MountPath $MountPath -Mode Discard -Context 'Descartar winre.wim por error' -NoThrow)
-        }
-    }
-
-    if ($OptimizeWims) {
-        Rebuild-AIOLangWim -WimPath $WinREPath -ScratchPath $ScratchPath -Context 'Optimizar winre.wim'
-    }
-    else {
-        Add-AIOLangOperation -Phase 'WinRE' -Context 'Optimizar winre.wim' -State 'SkippedByUser' -Details @{ OptimizeWims = $false }
+        $script:AIOLangCurrentPhase = $previousPhase
     }
 }
 
@@ -5148,10 +5940,15 @@ function Update-AIOLangInstallWim {
 
     $winreCache = @{}
     $selectedImages = @($Images | Where-Object { [int]$_.ImageIndex -in $Indexes } | Sort-Object ImageIndex)
+    $lastPositionByArchBuild = @{}
+    for ($i = 0; $i -lt $selectedImages.Count; $i++) {
+        $archBuildKey = "{0}|{1}" -f $selectedImages[$i].Architecture, ([int]$selectedImages[$i].Build)
+        $lastPositionByArchBuild[$archBuildKey] = $i
+    }
     for ($position = 0; $position -lt $selectedImages.Count; $position++) {
         $image = $selectedImages[$position]
         $index = [int]$image.ImageIndex
-        $script:AIOLangCurrentPhase = "install.wim indice $index"
+        $script:AIOLangCurrentPhase = "install.wim índice $index"
         Mount-AIOLangImage -ImagePath $InstallWim -Index $index -MountPath $MountPath -ScratchPath $ScratchPath -Context "Montar install.wim - indice $index/$($Images.Count)"
         $committed = $false
         try {
@@ -5166,7 +5963,7 @@ function Update-AIOLangInstallWim {
                     $appliedFod = @(Add-AIOLangFeaturePackages -MountPath $MountPath -Packages $fodPackages -ContextPrefix "FOD indice $index")
                 }
                 else {
-                    Write-Host (Get-AIOString 'lenguajes.no_compat_fod') -ForegroundColor DarkYellow
+                    Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.no_compat_fod') -ForegroundColor DarkYellow
                 }
             }
 
@@ -5174,11 +5971,12 @@ function Update-AIOLangInstallWim {
             [void](Assert-AIOLangInstalledPackages -MountPath $MountPath -Packages $expectedPackages -Context "Verificar paquetes install.wim indice $index")
 
             # En modo sin localizacion WinPE completa, se conservan las fuentes de
-            # Asia oriental desde install.wim. Se capturan una sola vez desde el
-            # ultimo indice seleccionado, despues de integrar LP/FOD, para reutilizarlas
-            # en el indice Setup de boot.wim cuando se entra en SetupResourcesOnly.
-            if ($UpdateBootWim -and $position -eq ($selectedImages.Count - 1)) {
-                [void](Save-AIOLangEastAsianFontPayload -MountPath $MountPath -Payloads $Payloads -Architecture $image.Architecture -Locales $Locales -CacheRoot $EastAsianFontCacheRoot)
+            # Asia oriental desde install.wim. Se capturan por cada combinacion
+            # arquitectura/build seleccionada (en el ultimo indice de cada una),
+            # despues de integrar LP/FOD, para reutilizarlas en boot.wim.
+            $archBuildKey = "{0}|{1}" -f $image.Architecture, ([int]$image.Build)
+            if ($UpdateBootWim -and $position -eq $lastPositionByArchBuild[$archBuildKey]) {
+                [void](Save-AIOLangEastAsianFontPayload -MountPath $MountPath -Payloads $Payloads -Architecture $image.Architecture -Locales $Locales -CacheRoot $EastAsianFontCacheRoot -Build ([int]$image.Build))
             }
 
             $distribution = if ($position -eq ($selectedImages.Count - 1)) { $MediaRoot } else { $null }
@@ -5296,12 +6094,27 @@ function Get-AIOLangPreferredPayloadFile {
 
 function Get-AIOLangLangIniLocalesFromPath {
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)] [string]$Path)
+    param(
+        [Parameter(Mandatory = $true)] [string]$Path,
+        [int[]]$AllowedValues = @(3)
+    )
 
     $locales = New-Object System.Collections.Generic.List[string]
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return [string[]]@() }
-    foreach ($line in Get-Content -LiteralPath $Path -ErrorAction Stop) {
-        if ($line -match '^\s*([a-z]{2,3}-[a-z0-9]{2,8}(?:-[a-z0-9]{2,8})?)\s*=') {
+
+    $inAvailableUiSection = $false
+    foreach ($rawLine in Get-Content -LiteralPath $Path -ErrorAction Stop) {
+        $line = ([string]$rawLine).Trim()
+        if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith(';') -or $line.StartsWith('#')) { continue }
+        if ($line -match '^\[(.+?)\]$') {
+            $sectionName = $matches[1].Trim()
+            $inAvailableUiSection = ($sectionName -ieq 'Available UI Languages')
+            continue
+        }
+        if (-not $inAvailableUiSection) { continue }
+        if ($line -match '^(?i)([a-z]{2,3}(?:-[a-z]{4})?-(?:[a-z]{2}|\d{3})(?:-[a-z0-9]{5,8})?)\s*=\s*(\d+)\s*$') {
+            $value = [int]$matches[2]
+            if (@($AllowedValues).Count -gt 0 -and $value -notin $AllowedValues) { continue }
             $locale = Normalize-AIOLangLocale -Locale $matches[1]
             if ($locale -and $locale -notin $locales) { [void]$locales.Add($locale) }
         }
@@ -5323,7 +6136,7 @@ function Copy-AIOLangMediaLangIniToBootImage {
     $destinationDirectory = Join-Path $MountPath 'sources'
     Initialize-AIOLangDirectory -Path $destinationDirectory
     Copy-AIOLangFileWithRetry -Source $source -Destination (Join-Path $destinationDirectory 'lang.ini')
-    Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context 'Copiar lang.ini al indice Setup de boot.wim' -State 'Success' -Details @{ Source = $source }
+    Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context 'Copiar lang.ini al índice Setup de boot.wim' -State 'Success' -Details @{ Source = $source }
 }
 
 function Get-AIOLangIntlLocalesFromMount {
@@ -5474,7 +6287,7 @@ function Get-AIOLangMountedBootImageRole {
         }
     }
 
-    if ($reasons.Count -eq 0 -and [int]$Image.ImageIndex -eq $FallbackSetupIndex) {
+    if ($FallbackSetupIndex -gt 0 -and $reasons.Count -eq 0 -and [int]$Image.ImageIndex -eq $FallbackSetupIndex) {
         [void]$reasons.Add('FallbackSetupIndex')
     }
 
@@ -5504,6 +6317,7 @@ function Test-AIOLangBootWimLocalization {
         $updatesByIndex[[int]$update.Index] = $update
     }
     $hasUpdatePlan = [bool]($updatesByIndex.Count -gt 0)
+    $foundConfirmedSetupIndex = $false
 
     foreach ($image in $images) {
         $index = [int]$image.ImageIndex
@@ -5526,8 +6340,12 @@ function Test-AIOLangBootWimLocalization {
         Mount-AIOLangImage -ImagePath $BootWim -Index $index -MountPath $MountPath -ScratchPath $ScratchPath -Context "Verificar localizacion boot.wim indice $index" -ReadOnly
         $mounted = $true
         try {
-            $role = Get-AIOLangMountedBootImageRole -MountPath $MountPath -Image $image -FallbackSetupIndex $fallbackSetupIndex
-            $isSetup = [bool]$role.IsSetup
+            $effectiveFallback = if ($foundConfirmedSetupIndex) { 0 } else { $fallbackSetupIndex }
+            $role = Get-AIOLangMountedBootImageRole -MountPath $MountPath -Image $image -FallbackSetupIndex $effectiveFallback
+            if ($role.IsSetup -and ('FallbackSetupIndex' -notin @($role.Reasons))) {
+                $foundConfirmedSetupIndex = $true
+            }
+            $isSetup = if ($plannedUpdate -and $plannedUpdate.PSObject.Properties['SetupImage']) { [bool]$plannedUpdate.SetupImage } else { [bool]$role.IsSetup }
 
             if ($plannedUpdate -and [string]$plannedUpdate.Mode -eq 'FontSupportOnly') {
                 $fontResult = Assert-AIOLangEastAsianFontSupport -MountPath $MountPath -ExpectedFontFiles @($plannedUpdate.EastAsianFontFiles) -Locales @($plannedUpdate.EastAsianLocales) -Context "Verificacion final fuentes EA boot.wim indice $index" -Mode 'FontSupportOnly'
@@ -5571,6 +6389,8 @@ function Merge-AIOLangPayloadIntoBootImage {
         [Parameter(Mandatory = $true)] [object[]]$Payloads,
         [Parameter(Mandatory = $true)] [string]$Architecture,
         [Parameter(Mandatory = $true)] [string[]]$Locales,
+        [int]$Build = 0,
+        [AllowNull()] [AllowEmptyCollection()] [int[]]$ServicingBuilds = @(),
         [switch]$SetupImage,
         [switch]$Server,
         [switch]$AzureStackHci
@@ -5586,7 +6406,24 @@ function Merge-AIOLangPayloadIntoBootImage {
     $copied = 0
     $processedLocales = New-Object System.Collections.Generic.List[string]
 
-    foreach ($payload in @($Payloads | Where-Object { $_.Architecture -eq $Architecture -and $_.Locale -in $Locales })) {
+    $archPayloads = @($Payloads | Where-Object { $_.Architecture -eq $Architecture -and $_.Locale -in $Locales })
+    $selectedPayloads = New-Object System.Collections.Generic.List[object]
+    foreach ($locale in @($Locales | Select-Object -Unique)) {
+        $localePayloads = @($archPayloads | Where-Object { $_.Locale -eq $locale })
+        if ($localePayloads.Count -eq 0) { continue }
+        $chosen = if ($Build -gt 0) {
+            $compat = @($localePayloads | Where-Object {
+                $null -ne $_.Build -and (Test-AIOLangBuildCompatibility -TargetBuild $Build -PackageBuild $_.Build -ServicingBuilds $ServicingBuilds)
+            } | Sort-Object @{ Expression = { if ([int]$_.Build -eq $Build) { 0 } else { 1 } } }, @{ Expression = { [int]$_.Build }; Descending = $true }, @{ Expression = { if ($_.Package -and $_.Package.Version) { $_.Package.Version } else { [version]'0.0.0.0' } }; Descending = $true } | Select-Object -First 1)
+            if ($compat.Count -gt 0) { $compat[0] } else { $localePayloads[0] }
+        }
+        else {
+            $localePayloads[0]
+        }
+        if ($chosen) { [void]$selectedPayloads.Add($chosen) }
+    }
+
+    foreach ($payload in $selectedPayloads) {
         $localeDestination = Join-Path $MountPath ("sources\$($payload.Locale)")
         Initialize-AIOLangDirectory -Path $localeDestination
         $coreCopied = New-Object System.Collections.Generic.List[string]
@@ -5665,7 +6502,7 @@ function Sync-AIOLangBootFiles {
         Copy-AIOLangTree -Source $mountedBootFonts -Destination (Join-Path $MediaRoot 'efi\microsoft\boot\fonts')
     }
 
-    Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context "Sincronizar archivos de boot.wim indice $Index" -State 'Success' -Details @{ Locales = $Locales; SetupImage = [bool]$SetupImage }
+    Add-AIOLangOperation -Phase $script:AIOLangCurrentPhase -Context "Sincronizar archivos de boot.wim índice $Index" -State 'Success' -Details @{ Locales = $Locales; SetupImage = [bool]$SetupImage }
 }
 
 function Update-AIOLangBootWim {
@@ -5685,17 +6522,27 @@ function Update-AIOLangBootWim {
 
     $images = @(Get-AIOLangBootImageMetadata -BootWim $BootWim)
     $fallbackSetupIndex = Get-AIOLangSetupBootImageIndex -Images $images
+    $explicitSetupImages = @($images | Where-Object {
+        ([string]$_.ImageName -match '(?i)\bsetup\b') -or
+        ([string]$_.ImageDescription -match '(?i)\bsetup\b')
+    })
+    $hasExplicitMetadataSetup = ($explicitSetupImages.Count -gt 0)
+    $hasEastAsianLocales = (@($Locales | Where-Object { Test-AIOLangEastAsianLocale -Locale $_ }).Count -gt 0)
     $localizationPlan = Get-AIOLangWinPELocalizationMode -Inventory $Inventory -TargetImages $images -Locales $Locales
     $useFullWinPE = ([string]$localizationPlan.Mode -eq 'FullWinPE')
     Write-AIOLangLog -Level INFO -Message ("Modo de localizacion boot.wim: {0}; LP base faltantes={1}; FontSupport faltantes={2}." -f $localizationPlan.Mode, (@($localizationPlan.MissingBase) -join ','), (@($localizationPlan.MissingFontSupport) -join ','))
     $results = New-Object System.Collections.Generic.List[object]
+    $foundConfirmedSetupIndex = $false
     foreach ($image in $images) {
         $index = [int]$image.ImageIndex
-        # SetupResourcesOnly solo modifica el indice Setup identificado por
-        # metadatos (normalmente el 2). Omitir los demas antes de montar,
-        # incluso para fuentes EA; NotModified tambien evita el montaje final.
-        if (-not $useFullWinPE -and $index -ne $fallbackSetupIndex) {
-            Write-Host (Get-AIOString 'lenguajes.boot_skip_nonsetup' $index $fallbackSetupIndex) -ForegroundColor DarkYellow
+        # En SetupResourcesOnly, solo omitir antes de montar cuando:
+        # 1) los metadatos identifican explicitamente el indice Setup (no un
+        #    simple fallback que podria fallar en medios no ingleses o
+        #    personalizados), y
+        # 2) no hay idiomas de Asia oriental que requieran FontSupportOnly en
+        #    los indices WinPE auxiliares.
+        if (-not $useFullWinPE -and $hasExplicitMetadataSetup -and -not $hasEastAsianLocales -and $index -ne $fallbackSetupIndex) {
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.boot_skip_nonsetup' $index $fallbackSetupIndex) -ForegroundColor DarkYellow
             Write-AIOLangLog -Level INFO -Message "boot.wim indice ${index}: montaje omitido por SetupResourcesOnly; indice Setup=$fallbackSetupIndex."
             [void]$results.Add([pscustomobject]@{
                 Index = $index; Mode = 'NotModified'; SetupImage = $false; PackageCount = 0
@@ -5704,12 +6551,16 @@ function Update-AIOLangBootWim {
             })
             continue
         }
-        $script:AIOLangCurrentPhase = "boot.wim indice $index"
+        $script:AIOLangCurrentPhase = "boot.wim índice $index"
         Mount-AIOLangImage -ImagePath $BootWim -Index $index -MountPath $MountPath -ScratchPath $ScratchPath -Context "Montar boot.wim indice $index/$($images.Count)"
         $committed = $false
         try {
             $packagesRoot = Join-Path $MountPath 'Windows\Servicing\Packages'
-            $role = Get-AIOLangMountedBootImageRole -MountPath $MountPath -Image $image -FallbackSetupIndex $fallbackSetupIndex
+            $effectiveFallback = if ($foundConfirmedSetupIndex) { 0 } else { $fallbackSetupIndex }
+            $role = Get-AIOLangMountedBootImageRole -MountPath $MountPath -Image $image -FallbackSetupIndex $effectiveFallback
+            if ($role.IsSetup -and ('FallbackSetupIndex' -notin @($role.Reasons))) {
+                $foundConfirmedSetupIndex = $true
+            }
             $isSetup = [bool]$role.IsSetup
             $setupMums = if (Test-Path -LiteralPath $packagesRoot -PathType Container) {
                 @([System.IO.Directory]::EnumerateFiles($packagesRoot, '*.mum', [System.IO.SearchOption]::TopDirectoryOnly) | Where-Object {
@@ -5740,18 +6591,18 @@ function Update-AIOLangBootWim {
                 $appliedWinPE = @(Add-AIOLangFeaturePackages -MountPath $MountPath -Packages ([object[]]$packageList.ToArray()) -ContextPrefix "WinPE indice $index")
             }
             else {
-                $eaFonts = Add-AIOLangEastAsianFontSupport -MountPath $MountPath -Payloads $Payloads -Architecture $image.Architecture -Locales $Locales -Context "Fuentes EA boot.wim indice $index"
+                $eaFonts = Add-AIOLangEastAsianFontSupport -MountPath $MountPath -Payloads $Payloads -Architecture $image.Architecture -Locales $Locales -Context "Fuentes EA boot.wim indice $index" -Build ([int]$image.Build) -ServicingBuilds (Get-AIOLangImageServicingBuilds -Image $image)
             }
 
             if (-not $fullWinPE -and -not $isSetup -and -not $eaFonts.Applied) {
-                Write-Host (Get-AIOString 'lenguajes.boot_skip_no_ea' $index) -ForegroundColor DarkYellow
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.boot_skip_no_ea' $index) -ForegroundColor DarkYellow
                 [void](Dismount-AIOLangImage -MountPath $MountPath -Mode Discard -Context "Cerrar boot.wim indice $index sin cambios")
                 $committed = $true
                 [void]$results.Add([pscustomobject]@{ Index = $index; Mode = 'NotModified'; SetupImage = $false; PackageCount = 0; EastAsianFontFiles = [string[]]@(); EastAsianLocales = [string[]]@(); Detection = [string[]]$role.Reasons })
                 continue
             }
             elseif (-not $fullWinPE -and -not $isSetup -and $eaFonts.Applied) {
-                Write-Host (Get-AIOString 'lenguajes.ea_fonts_idx' $index (@($eaFonts.Locales) -join ', ')) -ForegroundColor Yellow
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.ea_fonts_idx' $index (@($eaFonts.Locales) -join ', ')) -ForegroundColor Yellow
                 $fontVerification = Assert-AIOLangEastAsianFontSupport -MountPath $MountPath -ExpectedFontFiles @($eaFonts.SystemFontNames) -Locales @($eaFonts.Locales) -Context "Verificar fuentes EA boot.wim indice $index" -Mode 'FontSupportOnly'
                 Sync-AIOLangBootFiles -MountPath $MountPath -MediaRoot $MediaRoot -Index $index -Locales $Locales -SetupImage:$false
                 [void](Dismount-AIOLangImage -MountPath $MountPath -Mode Commit -Context "Guardar boot.wim indice $index")
@@ -5764,13 +6615,13 @@ function Update-AIOLangBootWim {
                 continue
             }
             elseif (-not $fullWinPE) {
-                Write-Host (Get-AIOString 'lenguajes.setup_res_only_mode') -ForegroundColor Yellow
-                if ($eaFonts.Applied) { Write-Host (Get-AIOString 'lenguajes.ea_fonts_add' (@($eaFonts.Locales) -join ', ')) -ForegroundColor Yellow }
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.setup_res_only_mode') -ForegroundColor Yellow
+                if ($eaFonts.Applied) { Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.ea_fonts_add' (@($eaFonts.Locales) -join ', ')) -ForegroundColor Yellow }
                 Write-AIOLangLog -Level INFO -Message "boot.wim indice ${index}: SetupResourcesOnly sin localizacion WinPE completa."
             }
 
             if ($isSetup) {
-                [void](Merge-AIOLangPayloadIntoBootImage -MountPath $MountPath -Payloads $Payloads -Architecture $image.Architecture -Locales $Locales -SetupImage -Server:$isServerSetup -AzureStackHci:$isAzureStackHci)
+                [void](Merge-AIOLangPayloadIntoBootImage -MountPath $MountPath -Payloads $Payloads -Architecture $image.Architecture -Locales $Locales -Build ([int]$image.Build) -ServicingBuilds (Get-AIOLangImageServicingBuilds -Image $image) -SetupImage -Server:$isServerSetup -AzureStackHci:$isAzureStackHci)
             }
 
             if ($fullWinPE) {
@@ -5882,15 +6733,11 @@ function Get-AIOLangMediaVerification {
     }
 
     $langIniPath = Join-Path $MediaRoot 'sources\lang.ini'
-    $langIniLocales = New-Object System.Collections.Generic.List[string]
-    if (Test-Path -LiteralPath $langIniPath -PathType Leaf) {
-        foreach ($line in Get-Content -LiteralPath $langIniPath -ErrorAction SilentlyContinue) {
-            if ($line -match '^\s*([a-z]{2,3}-[a-z0-9]{2,8}(?:-[a-z0-9]{2,8})?)\s*=') {
-                $normalized = Normalize-AIOLangLocale -Locale $matches[1]
-                if ($normalized -and $normalized -notin $langIniLocales) { [void]$langIniLocales.Add($normalized) }
-            }
-        }
+    $langIniLocales = if (Test-Path -LiteralPath $langIniPath -PathType Leaf) {
+        try { @(Get-AIOLangLangIniLocalesFromPath -Path $langIniPath -AllowedValues @(3)) }
+        catch { @() }
     }
+    else { @() }
 
     $missingLangIniLocales = @($Locales | Where-Object { $_ -notin $langIniLocales })
 
@@ -5911,7 +6758,7 @@ function Get-AIOLangMediaVerification {
         BootWimHash        = $(if (Test-Path -LiteralPath $bootWim) { Get-AIOLangFileHashSafe -Path $bootWim } else { $null })
         BootImages         = $bootImages
         LangIniPresent      = Test-Path -LiteralPath $langIniPath -PathType Leaf
-        LangIniLocales      = [string[]]$langIniLocales.ToArray()
+        LangIniLocales      = [string[]]@($langIniLocales)
         MissingLangIniLocales = [string[]]$missingLangIniLocales
         DefaultLocale       = $DefaultLocale
         DefaultInLangIni    = [bool]($DefaultLocale -in $langIniLocales)
@@ -5933,64 +6780,199 @@ function Export-AIOLangReport {
     $htmlPath = Join-Path $targetDirectory ("Idiomas_$stamp.html")
     Write-AIOLangAtomicJson -Path $jsonPath -InputObject $Report -Depth 12
 
-    $operationRows = foreach ($operation in @($Report.Operations)) {
-        '<tr><td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td></tr>' -f
-            [System.Net.WebUtility]::HtmlEncode([string]$operation.Timestamp),
-            [System.Net.WebUtility]::HtmlEncode([string]$operation.Phase),
-            [System.Net.WebUtility]::HtmlEncode([string]$operation.Context),
-            [System.Net.WebUtility]::HtmlEncode([string]$operation.State)
+    $htmlEncode = {
+        param([AllowNull()]$Value)
+        if ($null -eq $Value) { return '' }
+        return [System.Net.WebUtility]::HtmlEncode([string]$Value)
     }
-    $languages = [System.Net.WebUtility]::HtmlEncode((@($Report.Configuration.Locales) -join ', '))
-    $indexes = [System.Net.WebUtility]::HtmlEncode((@($Report.Configuration.Indexes) -join ', '))
-    $media = [System.Net.WebUtility]::HtmlEncode([string]$Report.Configuration.MediaRoot)
-    $status = [System.Net.WebUtility]::HtmlEncode([string]$Report.Status)
+
+    $formatLangState = {
+        param([AllowNull()][string]$RawState)
+        switch -Regex ([string]$RawState) {
+            '^(?i)Success$'                      { return (Get-AIOString 'lenguajes.html_status_success') }
+            '^(?i)Completed$'                    { return (Get-AIOString 'lenguajes.html_status_completed') }
+            '^(?i)Installed$'                    { return (Get-AIOString 'lenguajes.html_status_installed') }
+            '^(?i)Install\s*Pending$'            { return (Get-AIOString 'lenguajes.html_status_install_pending') }
+            '^(?i)Verified$'                     { return (Get-AIOString 'lenguajes.html_status_verified') }
+            '^(?i)VerifiedSetupResourcesOnly$'   { return (Get-AIOString 'lenguajes.html_status_verified_setup_only') }
+            '^(?i)VerifiedEastAsianFonts$'       { return (Get-AIOString 'lenguajes.html_status_verified_ea') }
+            '^(?i)Applied$'                      { return (Get-AIOString 'lenguajes.html_status_applied') }
+            '^(?i)Committed$'                    { return (Get-AIOString 'lenguajes.html_status_committed') }
+            '^(?i)Exported$'                     { return (Get-AIOString 'lenguajes.html_status_exported') }
+            '^(?i)Optimized$'                    { return (Get-AIOString 'lenguajes.html_status_optimized') }
+            '^(?i)Restored$'                     { return (Get-AIOString 'lenguajes.html_status_restored') }
+            '^(?i)Created$'                      { return (Get-AIOString 'lenguajes.html_status_created') }
+            '^(?i)Updated$'                      { return (Get-AIOString 'lenguajes.html_status_updated') }
+            '^(?i)Staged$'                       { return (Get-AIOString 'lenguajes.html_status_staged') }
+            '^(?i)Skipped$'                      { return (Get-AIOString 'lenguajes.html_status_skipped') }
+            '^(?i)SkippedByUser$'                { return (Get-AIOString 'lenguajes.html_status_skipped_user') }
+            '^(?i)SkippedMissingParent$'         { return (Get-AIOString 'lenguajes.html_status_skipped_parent') }
+            '^(?i)SkippedPendingActions$'        { return (Get-AIOString 'lenguajes.html_status_skipped_pending') }
+            '^(?i)SkippedUnknownServicingState$' { return (Get-AIOString 'lenguajes.html_status_skipped_unknown_servicing') }
+            '^(?i)AlreadyInstalled$'             { return (Get-AIOString 'lenguajes.html_status_already_installed') }
+            '^(?i)AlreadyPresent$'               { return (Get-AIOString 'lenguajes.html_status_already_present') }
+            '^(?i)NotApplicable$'                { return (Get-AIOString 'lenguajes.html_status_not_applicable') }
+            '^(?i)NoCompatiblePackages$'         { return (Get-AIOString 'lenguajes.html_status_no_compat') }
+            '^(?i)Partial$'                      { return (Get-AIOString 'lenguajes.html_status_partial') }
+            '^(?i)Fallback$'                     { return (Get-AIOString 'lenguajes.html_status_fallback') }
+            '^(?i)Warning$'                      { return (Get-AIOString 'lenguajes.html_status_warning') }
+            '^(?i)Cancelled$'                    { return (Get-AIOString 'lenguajes.html_status_cancelled') }
+            '^(?i)Info$'                         { return (Get-AIOString 'lenguajes.html_status_info') }
+            '^(?i)NotStarted$'                   { return (Get-AIOString 'lenguajes.html_status_not_started') }
+            '^(?i)Running$'                      { return (Get-AIOString 'lenguajes.html_status_running') }
+            '^(?i)Missing$'                      { return (Get-AIOString 'lenguajes.html_status_missing') }
+            '^(?i)Failed$'                       { return (Get-AIOString 'lenguajes.html_status_failed') }
+            '^(?i)FailedToStart$'                { return (Get-AIOString 'lenguajes.html_status_failed_start') }
+            '^(?i)Error$'                        { return (Get-AIOString 'lenguajes.html_status_error') }
+            '^(?i)Aborted$'                      { return (Get-AIOString 'lenguajes.html_status_aborted') }
+            '^(?i)Rejected$'                     { return (Get-AIOString 'lenguajes.html_status_rejected') }
+            default                              { return [string]$RawState }
+        }
+    }
+
+    $getLangStateClass = {
+        param([AllowNull()][string]$RawState)
+        switch -Regex ([string]$RawState) {
+            '^(?i)(Success|Completed|Installed|Install\s*Pending|Verified|VerifiedSetupResourcesOnly|VerifiedEastAsianFonts|Applied|Committed|Exported|Optimized|Restored|Created|Updated|Staged)$' { return 'ok' }
+            '^(?i)(Skipped|SkippedByUser|SkippedMissingParent|SkippedPendingActions|SkippedUnknownServicingState|AlreadyInstalled|AlreadyPresent|NotApplicable|NoCompatiblePackages|Partial|Fallback|Warning|Cancelled)$' { return 'warn' }
+            '^(?i)(Info|NotStarted|Running)$' { return 'info' }
+            '^(?i)(Failed|FailedToStart|Error|Aborted|Rejected|Missing)$' { return 'failed' }
+            default { return 'skipped' }
+        }
+    }
+
+    $htmlLang = if (-not [string]::IsNullOrWhiteSpace([string]$Script:AIOI18nActiveLanguage)) {
+        ([string]$Script:AIOI18nActiveLanguage).Trim().ToLowerInvariant()
+    } else { 'es' }
+
+    $operationsList = @($Report.Operations | Where-Object { $null -ne $_ })
+    $operationsHtml = if ($operationsList.Count -gt 0) {
+        $rows = foreach ($operation in $operationsList) {
+            $opStateClass = & $getLangStateClass ([string]$operation.State)
+            $opStateLabel = & $formatLangState ([string]$operation.State)
+            '        <tr><td>{0}</td><td>{1}</td><td>{2}</td><td><span class="{3}">{4}</span></td></tr>' -f
+                (& $htmlEncode $operation.Timestamp),
+                (& $htmlEncode $operation.Phase),
+                (& $htmlEncode $operation.Context),
+                $opStateClass,
+                (& $htmlEncode $opStateLabel)
+        }
+        @"
+<table>
+    <thead>
+        <tr><th>$(& $htmlEncode (Get-AIOString 'lenguajes.html_col_timestamp'))</th><th>$(& $htmlEncode (Get-AIOString 'lenguajes.html_col_phase'))</th><th>$(& $htmlEncode (Get-AIOString 'lenguajes.html_col_context'))</th><th>$(& $htmlEncode (Get-AIOString 'lenguajes.html_col_state'))</th></tr>
+    </thead>
+    <tbody>
+$($rows -join "`n")
+    </tbody>
+</table>
+"@
+    } else {
+        "<p>$(& $htmlEncode (Get-AIOString 'lenguajes.html_no_operations'))</p>"
+    }
+
+    $errorHtml = ''
+    if ($Report.PSObject.Properties['Error'] -and $null -ne $Report.Error) {
+        $errObj = $Report.Error
+        if ($errObj -is [string]) {
+            if (-not [string]::IsNullOrWhiteSpace($errObj)) {
+                $errorHtml = @"
+<section class="error-box">
+<h2>$(& $htmlEncode (Get-AIOString 'lenguajes.html_sec_error'))</h2>
+<pre>$(& $htmlEncode $errObj)</pre>
+</section>
+"@
+            }
+        }
+        else {
+            $errPhase = if ($errObj.PSObject.Properties['Phase']) { [string]$errObj.Phase } else { '' }
+            $errMsg = if ($errObj.PSObject.Properties['Message']) { [string]$errObj.Message } else { [string]$errObj }
+            $errLine = if ($errObj.PSObject.Properties['Line'] -and $null -ne $errObj.Line) { [string]$errObj.Line } else { '' }
+            $errCode = if ($errObj.PSObject.Properties['Code']) { [string]$errObj.Code } else { '' }
+            $errRows = New-Object System.Collections.Generic.List[string]
+            if (-not [string]::IsNullOrWhiteSpace($errPhase)) {
+                [void]$errRows.Add(('        <tr><th>{0}</th><td>{1}</td></tr>' -f (& $htmlEncode (Get-AIOString 'lenguajes.html_lbl_error_phase')), (& $htmlEncode $errPhase)))
+            }
+            if (-not [string]::IsNullOrWhiteSpace($errMsg)) {
+                [void]$errRows.Add(('        <tr><th>{0}</th><td><span class="failed">{1}</span></td></tr>' -f (& $htmlEncode (Get-AIOString 'lenguajes.html_lbl_error_message')), (& $htmlEncode $errMsg)))
+            }
+            if (-not [string]::IsNullOrWhiteSpace($errLine)) {
+                [void]$errRows.Add(('        <tr><th>{0}</th><td><code>{1}</code></td></tr>' -f (& $htmlEncode (Get-AIOString 'lenguajes.html_lbl_error_line')), (& $htmlEncode $errLine)))
+            }
+            if (-not [string]::IsNullOrWhiteSpace($errCode)) {
+                [void]$errRows.Add(('        <tr><th>{0}</th><td><pre>{1}</pre></td></tr>' -f (& $htmlEncode (Get-AIOString 'lenguajes.html_lbl_error_code')), (& $htmlEncode $errCode.Trim())))
+            }
+            if ($errRows.Count -gt 0) {
+                $errorHtml = @"
+<section class="error-box">
+<h2>$(& $htmlEncode (Get-AIOString 'lenguajes.html_sec_error'))</h2>
+<table class="kv">
+    <tbody>
+$($errRows -join "`n")
+    </tbody>
+</table>
+</section>
+"@
+            }
+        }
+    }
+
+    $cfg = if ($Report.PSObject.Properties['Configuration']) { $Report.Configuration } else { $null }
+    $languages = & $htmlEncode $(if ($cfg -and $cfg.PSObject.Properties['Locales']) { @($cfg.Locales) -join ', ' } else { '' })
+    $indexes = & $htmlEncode $(if ($cfg -and $cfg.PSObject.Properties['Indexes']) { @($cfg.Indexes) -join ', ' } else { '' })
+    $media = & $htmlEncode $(if ($cfg -and $cfg.PSObject.Properties['MediaRoot']) { [string]$cfg.MediaRoot } else { '' })
+    $defaultLocale = & $htmlEncode $(if ($cfg -and $cfg.PSObject.Properties['DefaultLocale']) { [string]$cfg.DefaultLocale } else { '' })
+    $startedText = & $htmlEncode ([string]$Report.Started)
+    $finishedText = & $htmlEncode ([string]$Report.Finished)
+    $statusDisplay = & $formatLangState ([string]$Report.Status)
+    $statusClass = & $getLangStateClass ([string]$Report.Status)
+    $pageTitle = & $htmlEncode (Get-AIOString 'lenguajes.html_title' $statusDisplay)
+    $pageHeading = & $htmlEncode (Get-AIOString 'lenguajes.html_heading')
+
     $html = @"
 <!doctype html>
-<html lang="es">
+<html lang="$(& $htmlEncode $htmlLang)">
 <head>
 <meta charset="utf-8">
-<title>AdminImagenOffline - Resultado $Status</title>
+<title>$pageTitle</title>
 <style>
 body{font-family:Segoe UI,Arial,sans-serif;margin:24px;background:#f5f5f5;color:#202020}
 main{max-width:1400px;margin:auto;background:white;padding:24px;border-radius:8px;box-shadow:0 2px 12px rgba(0,0,0,.12)}
 table{border-collapse:collapse;width:100%;margin:12px 0 28px}
+table.kv th{width:220px}
 th,td{border:1px solid #ccc;padding:7px;text-align:left;vertical-align:top}
 th{background:#ececec}
 h1{margin-top:0}
-pre{white-space:pre-wrap;background:#f0f0f0;padding:12px;border-radius:4px}
-.ok{color:#167217}.failed{color:#a31515}
+pre{white-space:pre-wrap;background:#f0f0f0;padding:12px;border-radius:4px;margin:0}
+.ok{color:#167217;font-weight:600}.warn{color:#9a6700;font-weight:600}.failed{color:#a31515;font-weight:600}.info{color:#0b5394;font-weight:600}.skipped{color:#666;font-weight:600}
+.error-box{border-left:4px solid #a31515;background:#fdf2f2;padding:12px 16px;margin:16px 0 24px;border-radius:4px}
+.error-box h2{margin-top:0;color:#a31515}
 code{background:#f0f0f0;padding:2px 5px;border-radius:4px}
 </style>
 </head>
 <body><main>
-<h1>AdminImagenOffline - Integracion de idiomas</h1>
+<h1>$pageHeading</h1>
 
-<h2>Resumen</h2>
-<table>
+<h2>$(& $htmlEncode (Get-AIOString 'lenguajes.html_sec_summary'))</h2>
+<table class="kv">
     <tbody>
-        <tr><th>Estado</th><td><span class="$(if ($Report.Status -eq 'Success') {'ok'} else {'failed'})">$status</span></td></tr>
-        <tr><th>Medio</th><td><code>$media</code></td></tr>
-        <tr><th>Indices</th><td>$indexes</td></tr>
-        <tr><th>Idiomas</th><td>$languages</td></tr>
-        <tr><th>Predeterminado</th><td>$([System.Net.WebUtility]::HtmlEncode([string]$Report.Configuration.DefaultLocale))</td></tr>
-        <tr><th>Inicio</th><td>$([System.Net.WebUtility]::HtmlEncode([string]$Report.Started))</td></tr>
-        <tr><th>Fin</th><td>$([System.Net.WebUtility]::HtmlEncode([string]$Report.Finished))</td></tr>
+        <tr><th>$(& $htmlEncode (Get-AIOString 'lenguajes.html_lbl_status'))</th><td><span class="$statusClass">$(& $htmlEncode $statusDisplay)</span></td></tr>
+        <tr><th>$(& $htmlEncode (Get-AIOString 'lenguajes.html_lbl_media'))</th><td><code>$media</code></td></tr>
+        <tr><th>$(& $htmlEncode (Get-AIOString 'lenguajes.html_lbl_indexes'))</th><td>$indexes</td></tr>
+        <tr><th>$(& $htmlEncode (Get-AIOString 'lenguajes.html_lbl_languages'))</th><td>$languages</td></tr>
+        <tr><th>$(& $htmlEncode (Get-AIOString 'lenguajes.html_lbl_default'))</th><td>$defaultLocale</td></tr>
+        <tr><th>$(& $htmlEncode (Get-AIOString 'lenguajes.html_lbl_start'))</th><td>$startedText</td></tr>
+        <tr><th>$(& $htmlEncode (Get-AIOString 'lenguajes.html_lbl_end'))</th><td>$finishedText</td></tr>
     </tbody>
 </table>
 
-<h2>Operaciones</h2>
-<table>
-    <thead>
-        <tr><th>Fecha</th><th>Fase</th><th>Contexto</th><th>Estado</th></tr>
-    </thead>
-    <tbody>
-        $($operationRows -join "`n")
-    </tbody>
-</table>
+$errorHtml
+<h2>$(& $htmlEncode (Get-AIOString 'lenguajes.html_sec_operations'))</h2>
+$operationsHtml
 </main></body>
 </html>
 "@
-    $html | Set-Content -LiteralPath $htmlPath -Encoding utf8
+    Write-AIOLangAtomicText -Path $htmlPath -Text $html
     return [pscustomobject]@{ JsonPath = $jsonPath; HtmlPath = $htmlPath }
 }
 
@@ -6158,7 +7140,7 @@ function Invoke-AIOLangMediaIntegration {
     $script:AIOLangLastTerminalState.Status = 'Running'
     $script:AIOLangLastTerminalState.Phase = 'Inicializacion'
     $script:AIOLangLastTerminalState.MediaRoot = $MediaRoot
-    $script:AIOLangCurrentPhase = 'Inicializacion'
+    $script:AIOLangCurrentPhase = 'Inicialización'
     $sessionBase = if ($Script:Scratch_DIR -and (Test-Path -LiteralPath $Script:Scratch_DIR -PathType Container)) { $Script:Scratch_DIR } else { $env:TEMP }
     $script:AIOLangSessionRoot = Join-Path $sessionBase ('AIOL_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     Initialize-AIOLangDirectory -Path $script:AIOLangSessionRoot -Empty
@@ -6227,18 +7209,23 @@ function Invoke-AIOLangMediaIntegration {
 
         $bootWim = Join-Path $MediaRoot 'sources\boot.wim'
         $bootDescriptors = if (Test-Path -LiteralPath $bootWim -PathType Leaf) { @(Get-AIOLangBootImageMetadata -BootWim $bootWim) } else { @() }
-        $setupDescriptor = if ($bootDescriptors.Count -gt 0) { @($bootDescriptors | Where-Object { $_.ImageName -match '(?i)setup' } | Sort-Object ImageIndex | Select-Object -First 1)[0] } else { $selectedImages[0] }
+        $setupDescriptor = if ($bootDescriptors.Count -gt 0) {
+            $setupBootIndex = Get-AIOLangSetupBootImageIndex -Images $bootDescriptors
+            @($bootDescriptors | Where-Object { [int]$_.ImageIndex -eq $setupBootIndex } | Select-Object -First 1)[0]
+        }
+        else { $selectedImages[0] }
         if (-not $setupDescriptor -and $bootDescriptors.Count -gt 0) { $setupDescriptor = @($bootDescriptors | Sort-Object ImageIndex -Descending | Select-Object -First 1)[0] }
         $selectedProductFamilies = @($selectedImages | ForEach-Object { if ($_.PSObject.Properties['ProductFamily']) { $_.ProductFamily } else { Get-AIOLangImageProductFamily -Image $_ } } | Where-Object { $_ -and $_ -ne 'WinPE' } | Select-Object -Unique)
         $mediaProductFamily = if ($selectedProductFamilies.Count -eq 1) { [string]$selectedProductFamilies[0] } else { 'Unknown' }
+        $setupPackagePaths = New-Object System.Collections.Generic.List[string]
         foreach ($locale in $Locales) {
             $setupPackage = Get-AIOLangBestPackage -Packages $Inventory -Locale $locale -Architecture $setupDescriptor.Architecture -Build $setupDescriptor.Build -Category 'LanguagePack' -ProductFamily $mediaProductFamily -ServicingBuilds (Get-AIOLangImageServicingBuilds -Image $setupDescriptor)
             if (-not $setupPackage) {
                 throw (Get-AIOString 'errors.e257' -FormatArgs @($locale, ($setupDescriptor.Architecture), ($setupDescriptor.Build)))
             }
+            if ($setupPackage.FilePath -notin $setupPackagePaths.ToArray()) { [void]$setupPackagePaths.Add($setupPackage.FilePath) }
             if ($setupPackage.FilePath -notin @($languagePackages | ForEach-Object { $_.FilePath })) { [void]$languagePackages.Add($setupPackage) }
         }
-        $setupArchitecture = $setupDescriptor.Architecture
         $payloads = @(Initialize-AIOLangLanguagePayloads -LanguagePackages ([object[]]$languagePackages.ToArray()) -PayloadRoot $payloadRoot)
 
         if ([System.IO.Path]::GetExtension($installImage).ToLowerInvariant() -eq '.esd') {
@@ -6250,7 +7237,7 @@ function Invoke-AIOLangMediaIntegration {
         $server = @($selectedImages | Where-Object { $_.InstallationType -match '(?i)Server' -or $_.ImageName -match '(?i)Server' }).Count -gt 0
         $asz = @($selectedImages | Where-Object { $_.ImageName -match '(?i)AzureStackHCI' }).Count -gt 0
         $script:AIOLangCurrentPhase = 'Archivos de Setup'
-        $setupPayloads = @($payloads | Where-Object { $_.Architecture -eq $setupArchitecture })
+        $setupPayloads = @($payloads | Where-Object { $_.Package.FilePath -in $setupPackagePaths.ToArray() })
         if ($setupPayloads.Count -gt 0) { $mediaMutationStarted = $true }
         foreach ($payload in $setupPayloads) {
             Merge-AIOLangSetupPayload -Payload $payload -MediaRoot $MediaRoot -Server:$server -AzureStackHci:$asz
@@ -6261,7 +7248,7 @@ function Invoke-AIOLangMediaIntegration {
         Update-AIOLangInstallWim -InstallWim $installImage -Images $Images -Indexes $Indexes -Inventory $Inventory -Payloads $payloads -Locales $Locales -DefaultLocale $DefaultLocale -MediaRoot $MediaRoot -MountPath $mountInstall -WinREMountPath $mountWinRE -ScratchPath $scratch -WinRECacheRoot $winreCacheRoot -EastAsianFontCacheRoot $eastAsianFontCacheRoot -IntegrateFod:$IntegrateFod -UpdateWinRE:$UpdateWinRE -Cleanup:$Cleanup -ResetBase:$ResetBase -OptimizeWims:$OptimizeWims -UpdateBootWim:$UpdateBootWim
 
         if ($ExportSingleIndex -and $Indexes.Count -eq 1) {
-            $script:AIOLangCurrentPhase = 'Exportar edicion unica'
+            $script:AIOLangCurrentPhase = 'Exportar edición única'
             Export-AIOLangSingleInstallIndex -InstallWim $installImage -Index $Indexes[0] -ScratchPath $scratch
         }
         elseif ($OptimizeWims) {
@@ -6277,7 +7264,7 @@ function Invoke-AIOLangMediaIntegration {
             $bootChanged = @($bootUpdateResults | Where-Object { $_.Mode -ne 'NotModified' }).Count -gt 0
             if ($OptimizeWims -and $bootChanged) {
                 $script:AIOLangCurrentPhase = 'Optimizar boot.wim'
-                Rebuild-AIOLangWim -WimPath $bootWim -ScratchPath $scratch -Context 'Optimizar boot.wim'
+                Rebuild-AIOLangWim -WimPath $bootWim -ScratchPath $scratch -Context 'Optimizar boot.wim' -Bootable
             }
             elseif ($OptimizeWims) {
                 Write-AIOLangLog -Level INFO -Message 'Se omitio la reconstruccion de boot.wim porque ningun indice fue modificado.'
@@ -6289,7 +7276,7 @@ function Invoke-AIOLangMediaIntegration {
             $bootLocalizationVerification = @(Test-AIOLangBootWimLocalization -BootWim $bootWim -Locales $Locales -MountPath $mountBoot -ScratchPath $scratch -UpdateResults $bootUpdateResults -AllowSetupResourcesOnly:$setupResourcesOnly)
         }
 
-        $script:AIOLangCurrentPhase = 'Verificacion'
+        $script:AIOLangCurrentPhase = 'Verificación'
         $verificationIndexes = if ($ExportSingleIndex -and $Indexes.Count -eq 1) { [int[]]@(1) } else { [int[]]$Indexes }
         $verification = Get-AIOLangMediaVerification -MediaRoot $MediaRoot -InstallWim $installImage -Locales $Locales -DefaultLocale $DefaultLocale -Indexes $verificationIndexes
         $missingPayload = @($verification.PayloadChecks | Where-Object { -not $_.SourcesFolder -or -not $_.SourcesPopulated })
@@ -6314,28 +7301,28 @@ function Invoke-AIOLangMediaIntegration {
 		Write-Host "`n=======================================================" -ForegroundColor DarkCyan
         Write-Host (Get-AIOString 'actualizaciones.summary_title') -ForegroundColor Cyan
         Write-Host "=======================================================" -ForegroundColor DarkCyan
-        Write-Host (Get-AIOString 'lenguajes.summary_install_ok') -ForegroundColor Green
-        Write-Host (Get-AIOString 'lenguajes.summary_setup_ok') -ForegroundColor Green
-        Write-Host (Get-AIOString 'lenguajes.summary_langini_ok') -ForegroundColor Green
-        if ($UpdateWinRE) { Write-Host (Get-AIOString 'lenguajes.summary_winre_ok') -ForegroundColor Green }
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.summary_install_ok') -ForegroundColor Green
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.summary_setup_ok') -ForegroundColor Green
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.summary_langini_ok') -ForegroundColor Green
+        if ($UpdateWinRE) { Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.summary_winre_ok') -ForegroundColor Green }
         if ($UpdateBootWim) {
             $resourcesOnlyCount = @($bootLocalizationVerification | Where-Object { $_.Mode -eq 'SetupResourcesOnly' }).Count
             $fontOnlyCount = @($bootLocalizationVerification | Where-Object { $_.Mode -eq 'FontSupportOnly' }).Count
             if ($resourcesOnlyCount -gt 0) {
-                Write-Host (Get-AIOString 'lenguajes.summary_selector_ok') -ForegroundColor Green
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.summary_selector_ok') -ForegroundColor Green
                 if ($fontOnlyCount -gt 0 -or @($Locales | Where-Object { Test-AIOLangEastAsianLocale -Locale $_ }).Count -gt 0) {
-                    Write-Host (Get-AIOString 'lenguajes.summary_eafonts_ok') -ForegroundColor Green
+                    Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.summary_eafonts_ok') -ForegroundColor Green
                 }
-                Write-Host (Get-AIOString 'lenguajes.winpe_partial_warn') -ForegroundColor Yellow
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_partial_warn') -ForegroundColor Yellow
             }
             else {
-                Write-Host (Get-AIOString 'lenguajes.summary_boot_ok') -ForegroundColor Green
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.summary_boot_ok') -ForegroundColor Green
             }
         }
-        if ($ExportSingleIndex -and $Indexes.Count -eq 1) { Write-Host (Get-AIOString 'lenguajes.summary_single_ok') -ForegroundColor Green }
-        elseif ($OptimizeWims) { Write-Host (Get-AIOString 'lenguajes.summary_opt_ok') -ForegroundColor Green }
+        if ($ExportSingleIndex -and $Indexes.Count -eq 1) { Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.summary_single_ok') -ForegroundColor Green }
+        elseif ($OptimizeWims) { Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.summary_opt_ok') -ForegroundColor Green }
         Write-Host ""
-        Add-AIOLangOperation -Phase 'Finalizacion' -Context 'Sugerencia posterior' -State 'Info' -Details @{ Recommendation = 'Aplicar actualizaciones despues de integrar idiomas.' }
+        Add-AIOLangOperation -Phase 'Finalización' -Context 'Sugerencia posterior' -State 'Info' -Details @{ Recommendation = 'Aplicar actualizaciones después de integrar idiomas.' }
 
         $report = [pscustomobject]@{
             Status        = 'Success'
@@ -6351,8 +7338,8 @@ function Invoke-AIOLangMediaIntegration {
         $reportPaths = Export-AIOLangReport -Report $report
         Write-AIOLangLog -Level INFO -Message 'Integracion de idiomas completada y verificada.'
         Write-AIOLangLog -Level INFO -Message ("Optimizacion: HashCacheHits={0}; HashCacheMisses={1}; MetadataCacheHits={2}; RepositoryCacheHits={3}." -f $script:AIOLangOptimizationStats.HashCacheHits, $script:AIOLangOptimizationStats.HashCacheMisses, $script:AIOLangOptimizationStats.MetadataCacheHits, $script:AIOLangOptimizationStats.RepositoryCacheHits)
-        Write-Host (Get-AIOString 'lenguajes.suggestion_l1') -ForegroundColor Cyan
-        Write-Host (Get-AIOString 'lenguajes.suggestion_l2') -ForegroundColor Cyan
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.suggestion_l1') -ForegroundColor Cyan
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.suggestion_l2') -ForegroundColor Cyan
         $script:AIOLangLastTerminalState.Status = 'Success'
         $script:AIOLangLastTerminalState.Phase = 'Finalizacion'
         $script:AIOLangLastTerminalState.Message = 'La integracion de idiomas termino correctamente.'
@@ -6385,7 +7372,7 @@ function Invoke-AIOLangMediaIntegration {
             $diagnostic = New-AIOLangDiagnosticBundle -ErrorRecord $integrationError -Configuration $configuration -BackupRoot $(if ($backup) { $backup.Root } else { $null }) -StartedAt $started -Phase $failedPhase -MediaMutationStarted ([bool]$mediaMutationStarted)
             $script:AIOLangLastDiagnosticPath = if ($diagnostic.ZipPath) { $diagnostic.ZipPath } else { $diagnostic.FolderPath }
             Write-AIOLangLog -Level ERROR -Message "Diagnostico automatico: $($script:AIOLangLastDiagnosticPath)"
-            Write-Host (Get-AIOString 'actualizaciones.auto_diag' $script:AIOLangLastDiagnosticPath) -ForegroundColor Yellow
+            Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.auto_diag' $script:AIOLangLastDiagnosticPath) -ForegroundColor Yellow
         }
         catch {
             Write-AIOLangLog -Level WARN -Message "No se pudo generar el diagnostico automatico: $($_.Exception.Message)"
@@ -6395,19 +7382,19 @@ function Invoke-AIOLangMediaIntegration {
             Write-AIOLangLog -Level WARN -Message "Restauracion aplazada. Se conserva el respaldo '$($backup.Root)' y la sesion '$script:AIOLangSessionRoot'."
         }
         elseif ($backup -and $mediaMutationStarted) {
-            Write-Host (Get-AIOString 'actualizaciones.fail_after_mutation') -ForegroundColor Yellow
+            Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.fail_after_mutation') -ForegroundColor Yellow
             if (Read-AIOLangYesNo -Prompt 'Restaurar automaticamente el medio al estado inicial' -Default $true) {
                 try {
-                    $script:AIOLangCurrentPhase = 'Recuperacion'
+                    $script:AIOLangCurrentPhase = 'Recuperación'
                     [void](Restore-AIOLangPreflightBackup -BackupRoot $backup.Root -MediaRoot $MediaRoot -Force)
-                    Write-Host (Get-AIOString 'actualizaciones.media_restored_ok') -ForegroundColor Green
+                    Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.media_restored_ok') -ForegroundColor Green
                     $restorationStatus = 'Restaurado y verificado'
-                    Add-AIOLangOperation -Phase 'Recuperacion' -Context 'Restauracion automatica tras error' -State 'Success' -Details @{ BackupRoot = $backup.Root }
+                    Add-AIOLangOperation -Phase 'Recuperación' -Context 'Restauración automática tras error' -State 'Success' -Details @{ BackupRoot = $backup.Root }
                 }
                 catch {
-                    Write-Host (Get-AIOString 'actualizaciones.auto_restore_err' $_.Exception.Message) -ForegroundColor Red
+                    Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.auto_restore_err' $_.Exception.Message) -ForegroundColor Red
                     $restorationStatus = "Fallo: $($_.Exception.Message)"
-                    Add-AIOLangOperation -Phase 'Recuperacion' -Context 'Restauracion automatica tras error' -State 'Failed' -Details $_.Exception.Message
+                    Add-AIOLangOperation -Phase 'Recuperación' -Context 'Restauración automática tras error' -State 'Failed' -Details $_.Exception.Message
                 }
             }
             else {
@@ -6415,10 +7402,10 @@ function Invoke-AIOLangMediaIntegration {
             }
         }
         elseif ($backup) {
-            Write-Host (Get-AIOString 'lenguajes.fail_before_mutation') -ForegroundColor Yellow
-            Write-Host (Get-AIOString 'lenguajes.preflight_kept' $backup.Root) -ForegroundColor DarkGray
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.fail_before_mutation') -ForegroundColor Yellow
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.preflight_kept' $backup.Root) -ForegroundColor DarkGray
             $restorationStatus = 'No requerida; el medio no fue modificado'
-            Add-AIOLangOperation -Phase 'Recuperacion' -Context 'Restauracion no requerida' -State 'Skipped' -Details @{ BackupRoot = $backup.Root; Reason = 'Fallo anterior a la primera modificacion del medio.' }
+            Add-AIOLangOperation -Phase 'Recuperación' -Context 'Restauración no requerida' -State 'Skipped' -Details @{ BackupRoot = $backup.Root; Reason = 'Fallo anterior a la primera modificación del medio.' }
         }
 
         $script:AIOLangLastTerminalState.Status = 'Failed'
@@ -6444,13 +7431,13 @@ function Invoke-AIOLangMediaIntegration {
                 Copy-Item -LiteralPath $script:AIOLangDismTranscript -Destination $transcriptCopy -Force -ErrorAction SilentlyContinue
                 $script:AIOLangLastPersistentLogPath = $transcriptCopy
                 if ($script:AIOLangLastTerminalState) { $script:AIOLangLastTerminalState.LogPath = $transcriptCopy }
-                Write-Host (Get-AIOString 'lenguajes.lang_log_lbl' $transcriptCopy) -ForegroundColor DarkGray
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.lang_log_lbl' $transcriptCopy) -ForegroundColor DarkGray
             }
             if ($mountsCleared) {
                 Remove-Item -LiteralPath $script:AIOLangSessionRoot -Recurse -Force -ErrorAction SilentlyContinue
             }
             else {
-                Write-Host (Get-AIOString 'actualizaciones.session_kept' $script:AIOLangSessionRoot) -ForegroundColor Yellow
+                Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.session_kept' $script:AIOLangSessionRoot) -ForegroundColor Yellow
                 Write-AIOLangLog -Level WARN -Message "Limpieza aplazada: $script:AIOLangSessionRoot"
             }
         }
@@ -6458,7 +7445,7 @@ function Invoke-AIOLangMediaIntegration {
             $script:AIOLangSessionRoot = $null
             $script:AIOLangDismTranscript = $null
         }
-        $script:AIOLangCurrentPhase = 'Inicializacion'
+        $script:AIOLangCurrentPhase = 'Inicialización'
     }
 }
 
@@ -6484,7 +7471,7 @@ function Start-AIOLangIntegrationWizard {
         $defaultRepository = Join-Path $script:AIOLangApplicationRoot 'Lenguajes'
         $repositoryRoot = $null
         if (Test-Path -LiteralPath $defaultRepository -PathType Container) {
-            Write-Host (Get-AIOString 'actualizaciones.repo_detected' $defaultRepository) -ForegroundColor Cyan
+            Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.repo_detected' $defaultRepository) -ForegroundColor Cyan
             if (Read-AIOLangYesNo -Prompt 'Usar este repositorio' -Default $true) { $repositoryRoot = $defaultRepository }
         }
         if (-not $repositoryRoot) {
@@ -6546,7 +7533,7 @@ function Start-AIOLangIntegrationWizard {
             catch {
                 $adkInventoryError = $_.Exception.Message
                 Write-AIOLangLog -Level WARN -Message "No se pudo analizar el complemento WinPE detectado: $adkInventoryError"
-                Write-Host (Get-AIOString 'lenguajes.winpe_scan_err' $adkInventoryError) -ForegroundColor Yellow
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_scan_err' $adkInventoryError) -ForegroundColor Yellow
             }
         }
 
@@ -6556,41 +7543,42 @@ function Start-AIOLangIntegrationWizard {
         Write-Host '=======================================================' -ForegroundColor Cyan
         Write-Host (Get-AIOString 'actualizaciones.preview_title') -ForegroundColor Cyan
         Write-Host '=======================================================' -ForegroundColor Cyan
-        Write-Host (Get-AIOString 'lenguajes.preview_src' $mediaRoot) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.preview_repo' $repositoryRoot) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.preview_img' ([System.IO.Path]::GetFileName($installImage))) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.preview_src' $mediaRoot) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.preview_repo' $repositoryRoot) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.preview_img' ([System.IO.Path]::GetFileName($installImage))) -ForegroundColor White
         Show-AIOLangAdkStatus -AdkInfo $adkInfo -MediaArchitectures $targetArchitecturesForAdk
         if ($adkInfo.WinPERoot) {
             $adkWinPeBuilds = @($adkInventory | Where-Object { $_.Build } | Select-Object -ExpandProperty Build -Unique | Sort-Object)
             $adkBuildText = if ($adkWinPeBuilds.Count -gt 0) { $adkWinPeBuilds -join ", " } else { 'N/D' }
             $adkLocales = [string[]]@($adkInventory | Where-Object { $_.Locale } | Select-Object -ExpandProperty Locale -Unique)
+            $adkPreviewTargets = if ($bootImages.Count -gt 0) { $bootImages } else { $selectedImagesForChoice }
             $adkCompatibleInstall = if (@($adkInventory).Count -gt 0 -and $adkLocales.Count -gt 0) {
-                @(Get-AIOLangCompatiblePackagesForTargets -Inventory $adkInventory -TargetImages $selectedImagesForChoice -Locales $adkLocales -Category 'WinPE')
+                @(Get-AIOLangCompatiblePackagesForTargets -Inventory $adkInventory -TargetImages $adkPreviewTargets -Locales $adkLocales -Category 'WinPE')
             }
             else {
                 @()
             }
             $scanSummary = $script:AIOLangAdkScanSummary
             if ($adkInventoryError) {
-                Write-Host (Get-AIOString 'lenguajes.winpe_inventory_err' $adkInventoryError) -ForegroundColor Yellow
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_inventory_err' $adkInventoryError) -ForegroundColor Yellow
             }
             elseif ($scanSummary -and $scanSummary.FullScanSkipped) {
-                Write-Host (Get-AIOString 'lenguajes.winpe_inv_partial' $scanSummary.AnalyzedCount $scanSummary.CandidateCount $adkBuildText) -ForegroundColor White
-                Write-Host (Get-AIOString 'lenguajes.winpe_inv_skip') -ForegroundColor DarkGray
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_inv_partial' $scanSummary.AnalyzedCount $scanSummary.CandidateCount $adkBuildText) -ForegroundColor White
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_inv_skip') -ForegroundColor DarkGray
             }
             else {
                 $analyzedCount = if ($scanSummary) { $scanSummary.AnalyzedCount } else { @($adkInventory).Count }
-                Write-Host (Get-AIOString 'lenguajes.winpe_inv_full' $analyzedCount $adkBuildText) -ForegroundColor White
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_inv_full' $analyzedCount $adkBuildText) -ForegroundColor White
             }
             if (-not $adkInventoryError) {
-                Write-Host (Get-AIOString 'lenguajes.winpe_compat_count' (@($adkCompatibleInstall).Count)) -ForegroundColor White
+                Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_compat_count' (@($adkCompatibleInstall).Count)) -ForegroundColor White
             }
         }
         Write-Host ''
         Show-AIOLangInventorySummary -Inventory $inventory -TargetImages $selectedImagesForChoice
 
-        $locales = Select-AIOLangLocales -Inventory $inventory -TargetImages $selectedImagesForChoice
-        $coverage = Assert-AIOLangPackageCoverage -Inventory $inventory -Images $images -Indexes $indexes -Locales $locales
+        $locales = Select-AIOLangLocales -Inventory $inventory -TargetImages $selectedImagesForChoice -BootImages $bootImages
+        $coverage = Assert-AIOLangPackageCoverage -Inventory $inventory -Images $images -Indexes $indexes -Locales $locales -BootImages $bootImages
         $defaultLocale = Select-AIOLangDefaultLocale -SelectedImages $coverage.Images -SelectedLocales $locales
 
         # Microsoft: "Use languages from the Languages and Optional Features
@@ -6610,6 +7598,7 @@ function Start-AIOLangIntegrationWizard {
         }
         $relevantFod = @($relevantFod | Sort-Object FilePath -Unique)
         $winRePackages = @($winRePackages | Sort-Object FilePath -Unique)
+        $winReLocalizationPlan = Get-AIOLangWinPELocalizationMode -Inventory $winReWinPEInventory -TargetImages $coverage.Images -Locales $locales
 
         $bootPackages = @()
         foreach ($bootImage in $bootImages) {
@@ -6638,33 +7627,41 @@ function Start-AIOLangIntegrationWizard {
         if ($relevantFod.Count -gt 0) {
             $integrateFod = Read-AIOLangYesNo -Prompt "Integrar Features on Demand detectadas ($($relevantFod.Count))" -Default $true
         }
-        else { Write-Host (Get-AIOString 'lenguajes.skip_no_fod') -ForegroundColor DarkGray }
+        else { Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.skip_no_fod') -ForegroundColor DarkGray }
 
         $updateWinRE = $false
-        if ($winRePackages.Count -gt 0) {
+        if ($winRePackages.Count -gt 0 -and $winReLocalizationPlan.Complete) {
             $updateWinRE = Read-AIOLangYesNo -Prompt "Actualizar winre.wim con componentes WinPE ($($winRePackages.Count))" -Default $true
         }
         else {
-            Write-Host (Get-AIOString 'lenguajes.no_winpe_for_winre') -ForegroundColor DarkGray
+            if ($winRePackages.Count -gt 0 -and -not $winReLocalizationPlan.Complete) {
+                if (@($winReLocalizationPlan.MissingBase).Count -gt 0) {
+                    Write-AIOLangWrappedHost "   winre.wim - LP WinPE faltante: $(@($winReLocalizationPlan.MissingBase) -join ', ')" -ForegroundColor DarkGray
+                }
+                if (@($winReLocalizationPlan.MissingFontSupport).Count -gt 0) {
+                    Write-AIOLangWrappedHost "   winre.wim - FontSupport faltante: $(@($winReLocalizationPlan.MissingFontSupport) -join ', ')" -ForegroundColor DarkGray
+                }
+            }
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.no_winpe_for_winre') -ForegroundColor DarkGray
         }
 
         $updateBootWim = $false
         if (-not (Test-Path -LiteralPath $bootWim -PathType Leaf)) {
-            Write-Host (Get-AIOString 'actualizaciones.no_boot_wim') -ForegroundColor DarkGray
+            Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.no_boot_wim') -ForegroundColor DarkGray
         }
         elseif ([string]$bootLocalizationPlan.Mode -eq 'FullWinPE') {
             $updateBootWim = Read-AIOLangYesNo -Prompt "Actualizar boot.wim con localizacion WinPE completa ($($bootPackages.Count) paquetes compatibles)" -Default $true
         }
         else {
-            Write-Host (Get-AIOString 'lenguajes.setup_res_only_hdr') -ForegroundColor Yellow
-            Write-Host '   - install.wim: localizacion completa mediante LP/FOD' -ForegroundColor DarkYellow
-            Write-Host (Get-AIOString 'lenguajes.setup_res_only_boot') -ForegroundColor DarkYellow
-            if (@($locales | Where-Object { Test-AIOLangEastAsianLocale -Locale $_ }).Count -gt 0) { Write-Host (Get-AIOString 'lenguajes.setup_res_only_ea') -ForegroundColor DarkYellow }
-            Write-Host (Get-AIOString 'lenguajes.setup_res_only_winre') -ForegroundColor DarkYellow
-            if (@($bootLocalizationPlan.MissingBase).Count -gt 0) { Write-Host "   LP WinPE faltante: $(@($bootLocalizationPlan.MissingBase) -join ', ')" -ForegroundColor DarkGray }
-            if (@($bootLocalizationPlan.MissingFontSupport).Count -gt 0) { Write-Host "   FontSupport faltante: $(@($bootLocalizationPlan.MissingFontSupport) -join ', ')" -ForegroundColor DarkGray }
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.setup_res_only_hdr') -ForegroundColor Yellow
+            Write-AIOLangWrappedHost '   - install.wim: localizacion completa mediante LP/FOD' -ForegroundColor DarkYellow
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.setup_res_only_boot') -ForegroundColor DarkYellow
+            if (@($locales | Where-Object { Test-AIOLangEastAsianLocale -Locale $_ }).Count -gt 0) { Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.setup_res_only_ea') -ForegroundColor DarkYellow }
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.setup_res_only_winre') -ForegroundColor DarkYellow
+            if (@($bootLocalizationPlan.MissingBase).Count -gt 0) { Write-AIOLangWrappedHost "   LP WinPE faltante: $(@($bootLocalizationPlan.MissingBase) -join ', ')" -ForegroundColor DarkGray }
+            if (@($bootLocalizationPlan.MissingFontSupport).Count -gt 0) { Write-AIOLangWrappedHost "   FontSupport faltante: $(@($bootLocalizationPlan.MissingFontSupport) -join ', ')" -ForegroundColor DarkGray }
             $updateBootWim = $true
-            Write-Host (Get-AIOString 'lenguajes.setup_res_only_auto') -ForegroundColor DarkCyan
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.setup_res_only_auto') -ForegroundColor DarkCyan
         }
 
         if ($relevantWinPE.Count -eq 0 -and $adkInfo.WinPERoot -and $winPeMismatchReports.Count -eq 0) {
@@ -6689,7 +7686,7 @@ function Start-AIOLangIntegrationWizard {
 
             $requiredText = if ($requiredFamilies.Count -gt 0) { $requiredFamilies -join ', ' } else { 'N/D' }
             $availableText = if ($availableFamilies.Count -gt 0) { $availableFamilies -join ', ' } else { 'N/D' }
-            Write-Host (Get-AIOString 'lenguajes.winpe_not_applicable' $requiredText $availableText) -ForegroundColor Yellow
+            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.winpe_not_applicable' $requiredText $availableText) -ForegroundColor Yellow
         }
 
         $cleanup = Read-AIOLangYesNo -Prompt 'Ejecutar StartComponentCleanup' -Default $true
@@ -6697,27 +7694,27 @@ function Start-AIOLangIntegrationWizard {
         if ($cleanup) { $resetBase = Read-AIOLangYesNo -Prompt 'Usar ResetBase (impide desinstalar componentes)' -Default $false }
         $optimizeWims = Read-AIOLangYesNo -Prompt 'Reconstruir y optimizar los WIM al terminar' -Default $true
         $exportSingle = ($indexes.Count -eq 1)
-        if ($exportSingle) { Write-Host (Get-AIOString 'lenguajes.single_idx_auto') -ForegroundColor DarkCyan }
+        if ($exportSingle) { Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.single_idx_auto') -ForegroundColor DarkCyan }
 
         Write-Host "`n=======================================================" -ForegroundColor DarkCyan
         Write-Host (Get-AIOString 'actualizaciones.plan_title') -ForegroundColor Cyan
         Write-Host '=======================================================' -ForegroundColor DarkCyan
-        Write-Host (Get-AIOString 'actualizaciones.plan_indexes' ($indexes -join ', ')) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.plan_langs' ($locales -join ', ')) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.plan_default' $defaultLocale) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.plan_fod' $integrateFod $relevantFod.Count) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.plan_indexes' ($indexes -join ', ')) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.plan_langs' ($locales -join ', ')) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.plan_default' $defaultLocale) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.plan_fod' $integrateFod $relevantFod.Count) -ForegroundColor White
         $adkInstalledForPlan = if ($adkInfo.PSObject.Properties['AdkInstalled']) { [bool]$adkInfo.AdkInstalled } else { [bool]$adkInfo.Detected }
-        Write-Host (Get-AIOString 'lenguajes.plan_adk' $adkInstalledForPlan) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.plan_adk' $adkInstalledForPlan) -ForegroundColor White
         $compatibleWinPeCount = @($relevantWinPE).Count
-        Write-Host (Get-AIOString 'lenguajes.plan_winpe_src' ([bool]$adkInfo.WinPERoot) (@($adkInventory).Count) $compatibleWinPeCount) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.plan_winre' $updateWinRE $winRePackages.Count) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.plan_boot' $updateBootWim $bootPackages.Count) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.plan_boot_mode' $bootLocalizationPlan.Mode) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.plan_dism' $adkInfo.ActiveDismSource $adkInfo.ActiveDismVersion) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.plan_cleanup' $cleanup $resetBase) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.plan_optimize' $optimizeWims) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.plan_single' $exportSingle) -ForegroundColor White
-        Write-Host (Get-AIOString 'lenguajes.plan_backup') -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.plan_winpe_src' ([bool]$adkInfo.WinPERoot) (@($adkInventory).Count) $compatibleWinPeCount) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.plan_winre' $updateWinRE $winRePackages.Count) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.plan_boot' $updateBootWim $bootPackages.Count) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.plan_boot_mode' $bootLocalizationPlan.Mode) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.plan_dism' $adkInfo.ActiveDismSource $adkInfo.ActiveDismVersion) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.plan_cleanup' $cleanup $resetBase) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.plan_optimize' $optimizeWims) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.plan_single' $exportSingle) -ForegroundColor White
+        Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.plan_backup') -ForegroundColor White
         Write-Host ''
         $startItems = @(
             @{ Value = 'I'; Label = (Get-AIOString 'actualizaciones.start_opt'); Color = 'Green'; SpaceAfter = $true }

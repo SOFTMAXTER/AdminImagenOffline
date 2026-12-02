@@ -40,6 +40,9 @@
 function Show-Features-GUI {
     param()
 
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+
     # ------------------------------------------------------------------
     # 1. Validacion de imagen montada
     # ------------------------------------------------------------------
@@ -48,8 +51,7 @@ function Show-Features-GUI {
         return
     }
 
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -AssemblyName System.Drawing
+    $script:isFeaturesBusy = $false
 
     # ------------------------------------------------------------------
     # 2. Construccion del formulario
@@ -292,81 +294,85 @@ function Show-Features-GUI {
     $PopulateList = {
         param($FilterText)
         $lv.BeginUpdate()
-        $lv.Items.Clear()
+        try {
+            $lv.Items.Clear()
+            $escapedFilter = if (-not [string]::IsNullOrWhiteSpace($FilterText)) { [regex]::Escape($FilterText) } else { $null }
 
-        foreach ($feat in $script:cachedFeatures) {
+            foreach ($feat in $script:cachedFeatures) {
 
-            # Buscar en catalogo local primero; si no, usar DisplayName de DISM; si vacio, FeatureName
-            $catalog     = $featureCatalog[$feat.FeatureName]
-            $displayName = if ($catalog) {
-                $catalog.N
-            } elseif (-not [string]::IsNullOrWhiteSpace($feat.DisplayName)) {
-                $feat.DisplayName
-            } else {
-                $feat.FeatureName
+                # Buscar en catalogo local primero; si no, usar DisplayName de DISM; si vacio, FeatureName
+                $catalog     = $featureCatalog[$feat.FeatureName]
+                $displayName = if ($catalog) {
+                    $catalog.N
+                } elseif (-not [string]::IsNullOrWhiteSpace($feat.DisplayName)) {
+                    $feat.DisplayName
+                } else {
+                    $feat.FeatureName
+                }
+
+                # Aplicar filtro — omitir si no coincide en nombre visible ni en nombre interno
+                if ($null -ne $escapedFilter) {
+                    if ($displayName -notmatch $escapedFilter -and $feat.FeatureName -notmatch $escapedFilter) {
+                        continue
+                    }
+                }
+
+                $item = New-Object System.Windows.Forms.ListViewItem($displayName)
+
+                # Forzar a string para evitar errores con el enum de DISM en WinForms
+                $stateString  = $feat.State.ToString()
+                $stateDisplay = $stateString
+                $color        = [System.Drawing.Color]::White
+
+                switch ($stateString) {
+                    "Enabled" {
+                        $stateDisplay  = Get-AIOString 'features.lv_state_enabled'
+                        $color         = [System.Drawing.Color]::Cyan
+                        $item.Checked  = $true
+                    }
+                    "Disabled" {
+                        $stateDisplay  = Get-AIOString 'features.lv_state_disabled'
+                        $item.Checked  = $false
+                    }
+                    "DisabledWithPayloadRemoved" {
+                        $stateDisplay  = Get-AIOString 'features.lv_state_removed_src'
+                        $color         = [System.Drawing.Color]::Salmon
+                        $item.Checked  = $false
+                    }
+                    "EnablePending" {
+                        $stateDisplay  = Get-AIOString 'features.lv_state_enable_pending'
+                        $color         = [System.Drawing.Color]::Yellow
+                        $item.Checked  = $true
+                    }
+                    "DisablePending" {
+                        $stateDisplay  = Get-AIOString 'features.lv_state_disable_pending'
+                        $color         = [System.Drawing.Color]::Orange
+                        $item.Checked  = $false
+                    }
+                    Default {
+                        $stateDisplay = $stateString
+                    }
+                }
+
+                $item.SubItems.Add([string]$stateDisplay)     | Out-Null
+                $item.SubItems.Add([string]$feat.FeatureName) | Out-Null
+                $item.ForeColor   = $color
+
+                # Tooltip: catalogo local > descripcion de DISM > aviso de ausencia
+                $item.ToolTipText = if ($catalog -and $catalog.D) {
+                    $catalog.D
+                } elseif (-not [string]::IsNullOrWhiteSpace($feat.Description)) {
+                    $feat.Description
+                } else {
+                    "(Sin descripcion disponible)"
+                }
+
+                $item.Tag = $feat
+                $lv.Items.Add($item) | Out-Null
             }
-
-            # Aplicar filtro — omitir si no coincide en nombre visible ni en nombre interno
-            if (-not [string]::IsNullOrWhiteSpace($FilterText)) {
-                if ($displayName -notmatch $FilterText -and $feat.FeatureName -notmatch $FilterText) {
-                    continue
-                }
-            }
-
-            $item = New-Object System.Windows.Forms.ListViewItem($displayName)
-
-            # Forzar a string para evitar errores con el enum de DISM en WinForms
-            $stateString  = $feat.State.ToString()
-            $stateDisplay = $stateString
-            $color        = [System.Drawing.Color]::White
-
-            switch ($stateString) {
-                "Enabled" {
-                    $stateDisplay  = Get-AIOString 'features.lv_state_enabled'
-                    $color         = [System.Drawing.Color]::Cyan
-                    $item.Checked  = $true
-                }
-                "Disabled" {
-                    $stateDisplay  = Get-AIOString 'features.lv_state_disabled'
-                    $item.Checked  = $false
-                }
-                "DisabledWithPayloadRemoved" {
-                    $stateDisplay  = Get-AIOString 'features.lv_state_removed_src'
-                    $color         = [System.Drawing.Color]::Salmon
-                    $item.Checked  = $false
-                }
-                "EnablePending" {
-                    $stateDisplay  = Get-AIOString 'features.lv_state_enable_pending'
-                    $color         = [System.Drawing.Color]::Yellow
-                    $item.Checked  = $true
-                }
-                "DisablePending" {
-                    $stateDisplay  = Get-AIOString 'features.lv_state_disable_pending'
-                    $color         = [System.Drawing.Color]::Orange
-                    $item.Checked  = $false
-                }
-                Default {
-                    $stateDisplay = $stateString
-                }
-            }
-
-            $item.SubItems.Add([string]$stateDisplay)     | Out-Null
-            $item.SubItems.Add([string]$feat.FeatureName) | Out-Null
-            $item.ForeColor   = $color
-
-            # Tooltip: catalogo local > descripcion de DISM > aviso de ausencia
-            $item.ToolTipText = if ($catalog -and $catalog.D) {
-                $catalog.D
-            } elseif (-not [string]::IsNullOrWhiteSpace($feat.Description)) {
-                $feat.Description
-            } else {
-                "(Sin descripcion disponible)"
-            }
-
-            $item.Tag = $feat
-            $lv.Items.Add($item) | Out-Null
+        } finally {
+            $lv.EndUpdate()
         }
-        $lv.EndUpdate()
     }
 
     # ------------------------------------------------------------------
@@ -404,7 +410,7 @@ function Show-Features-GUI {
 
         # 1. Busqueda automatica en la carpeta del script
         $pathLocal = Join-Path $PSScriptRoot "sxs"
-        if (Test-Path $pathLocal) {
+        if (Test-Path -LiteralPath $pathLocal) {
             $sxsPath = $pathLocal
         } else {
             # 2. Busqueda interactiva si no se encontro automaticamente
@@ -415,15 +421,19 @@ function Show-Features-GUI {
                 'Question'
             )
             if ($res -eq 'Yes') {
-                $fbd             = New-Object System.Windows.Forms.FolderBrowserDialog
-                $fbd.Description = Get-AIOString 'features.sxs_folder_desc'
-                if ($fbd.ShowDialog() -eq 'OK') { $sxsPath = $fbd.SelectedPath } else { return }
+                $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
+                try {
+                    $fbd.Description = Get-AIOString 'features.sxs_folder_desc'
+                    if ($fbd.ShowDialog() -eq 'OK') { $sxsPath = $fbd.SelectedPath } else { return }
+                } finally {
+                    $fbd.Dispose()
+                }
             } else { return }
         }
 
         if ($sxsPath) {
             # 3. Filtro inteligente de paquetes CAB
-            $cabFiles = Get-ChildItem -Path $sxsPath -Filter "*netfx3*.cab" -ErrorAction SilentlyContinue
+            $cabFiles = Get-ChildItem -LiteralPath $sxsPath -Filter "*netfx3*.cab" -ErrorAction SilentlyContinue
 
             if (-not $cabFiles -or $cabFiles.Count -eq 0) {
                 [System.Windows.Forms.MessageBox]::Show(
@@ -432,22 +442,25 @@ function Show-Features-GUI {
                 return
             }
 
-            $form.Cursor       = [System.Windows.Forms.Cursors]::WaitCursor
-            $btnNetFx3.Enabled = $false
-            $btnApply.Enabled  = $false
-            $lblStatus.Text      = Get-AIOString 'features.status_isolating_netfx3'
-            $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
+            $script:isFeaturesBusy = $true
+            $form.Cursor           = [System.Windows.Forms.Cursors]::WaitCursor
+            $btnNetFx3.Enabled     = $false
+            $btnApply.Enabled      = $false
+            $txtSearch.Enabled     = $false
+            $lblStatus.Text        = Get-AIOString 'features.status_isolating_netfx3'
+            $lblStatus.ForeColor   = [System.Drawing.Color]::Cyan
             $form.Refresh()
 
+            $isolatedSxs = $null
             try {
                 # Auto-deteccion de arquitectura de la imagen montada
                 $imgArch = "amd64"
-                if     (Test-Path (Join-Path $Script:MOUNT_DIR "Windows\SysArm32"))  { $imgArch = "arm64" }
-                elseif (-not (Test-Path (Join-Path $Script:MOUNT_DIR "Windows\SysWOW64"))) { $imgArch = "x86" }
+                if     (Test-Path -LiteralPath (Join-Path $Script:MOUNT_DIR "Windows\SysArm32"))  { $imgArch = "arm64" }
+                elseif (-not (Test-Path -LiteralPath (Join-Path $Script:MOUNT_DIR "Windows\SysWOW64"))) { $imgArch = "x86" }
 
                 # A. Entorno esteril de staging en Scratch_DIR
                 $isolatedSxs = Join-Path $Script:Scratch_DIR "NetFx3_Staging"
-                if (Test-Path $isolatedSxs) { Remove-Item $isolatedSxs -Recurse -Force -ErrorAction SilentlyContinue }
+                if (Test-Path -LiteralPath $isolatedSxs) { Remove-Item -LiteralPath $isolatedSxs -Recurse -Force -ErrorAction SilentlyContinue }
                 New-Item -Path $isolatedSxs -ItemType Directory -Force | Out-Null
 
                 # B. Copiar solo los paquetes compatibles con la arquitectura destino
@@ -467,14 +480,16 @@ function Show-Features-GUI {
                             "x86" {
                                 if ($cabName -notmatch "~x86~") { $include = $false }
                             }
-                            "arm64" { }
+                            "arm64" {
+                                if ($cabName -notmatch "~arm64~") { $include = $false }
+                            }
                         }
                     }
 
                     if (-not $include) {
                         $skippedCount++
                     } else {
-                        Copy-Item -Path $cab.FullName -Destination $isolatedSxs -Force
+                        Copy-Item -LiteralPath $cab.FullName -Destination $isolatedSxs -Force
                         if ($cab.Name -match "~~\.cab$") { $neutralCount++ } else { $langCount++ }
                     }
                 }
@@ -490,9 +505,11 @@ function Show-Features-GUI {
                 $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
                 $form.Refresh()
 
-                dism /Image:"$Script:MOUNT_DIR" /Enable-Feature /FeatureName:NetFx3 /All /LimitAccess /Source:"$isolatedSxs" | Out-Null
+                $safeMountDir = if ($Script:MOUNT_DIR -match '^[A-Za-z]:[\\/]*$') { $Script:MOUNT_DIR.Substring(0, 2) + '\' } else { $Script:MOUNT_DIR.TrimEnd('\', '/') }
+                $safeIsolatedSxs = $isolatedSxs.TrimEnd('\', '/')
+                $dismRes = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @("/Image:$safeMountDir", '/Enable-Feature', '/FeatureName:NetFx3', '/All', '/LimitAccess', "/Source:$safeIsolatedSxs")
 
-                if ($LASTEXITCODE -eq 0) {
+                if ($dismRes.ExitCode -eq 0) {
                     $lblStatus.Text      = Get-AIOString 'features.status_netfx3_ok'
                     $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
 
@@ -502,18 +519,20 @@ function Show-Features-GUI {
                     $script:cachedFeatures = Get-WindowsOptionalFeature -Path $Script:MOUNT_DIR
                     & $PopulateList -FilterText $txtSearch.Text
                 } else {
-                    $lblStatus.Text      = Get-AIOString 'features.status_netfx3_err' $LASTEXITCODE
+                    $lblStatus.Text      = Get-AIOString 'features.status_netfx3_err' $dismRes.ExitCode
                     $lblStatus.ForeColor = [System.Drawing.Color]::Red
-                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'features.msg_netfx3_err' $LASTEXITCODE), (Get-AIOString 'common.error_title'), 'OK', 'Error')
+                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'features.msg_netfx3_err' $dismRes.ExitCode), (Get-AIOString 'common.error_title'), 'OK', 'Error')
                 }
             } catch {
                 [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'features.msg_unexpected' $_), (Get-AIOString 'common.error_title'), 'OK', 'Error')
             } finally {
                 # D. Limpiar siempre el entorno de staging
-                if (Test-Path $isolatedSxs) { Remove-Item $isolatedSxs -Recurse -Force -ErrorAction SilentlyContinue }
-                $form.Cursor       = [System.Windows.Forms.Cursors]::Default
-                $btnNetFx3.Enabled = $true
-                $btnApply.Enabled  = $true
+                if ($null -ne $isolatedSxs -and (Test-Path -LiteralPath $isolatedSxs)) { Remove-Item -LiteralPath $isolatedSxs -Recurse -Force -ErrorAction SilentlyContinue }
+                $script:isFeaturesBusy = $false
+                $form.Cursor           = [System.Windows.Forms.Cursors]::Default
+                $btnNetFx3.Enabled     = $true
+                $btnApply.Enabled      = $true
+                $txtSearch.Enabled     = $true
             }
         }
     })
@@ -530,93 +549,106 @@ function Show-Features-GUI {
         $changes = 0
         $errors  = 0
 
-        $form.Cursor       = [System.Windows.Forms.Cursors]::WaitCursor
-        $btnApply.Enabled  = $false
-        $btnNetFx3.Enabled = $false
+        $script:isFeaturesBusy = $true
+        $form.Cursor           = [System.Windows.Forms.Cursors]::WaitCursor
+        $btnApply.Enabled      = $false
+        $btnNetFx3.Enabled     = $false
+        $txtSearch.Enabled     = $false
 
-        foreach ($item in $lv.Items) {
-            [System.Windows.Forms.Application]::DoEvents()
-
-            $feat          = $item.Tag
-            $originalState = $feat.State
-            $isNowChecked  = $item.Checked
-
-            $shouldEnable  = ($originalState -ne "Enabled" -and $isNowChecked)
-            $shouldDisable = ($originalState -eq "Enabled" -and -not $isNowChecked)
-
-            if ($shouldEnable -or $shouldDisable) {
-
-                # GUARDIA: Prevenir Error 0x800f081f para features sin payload
-                if ($shouldEnable -and $originalState -eq "DisabledWithPayloadRemoved") {
-                    if ($feat.FeatureName -eq "NetFx3") {
-                        [System.Windows.Forms.MessageBox]::Show(
-                            (Get-AIOString 'features.msg_use_netfx3_btn'),
-                            (Get-AIOString 'servicios.notice_title'), 'OK', 'Information')
-                    } else {
-                        [System.Windows.Forms.MessageBox]::Show(
-                            (Get-AIOString 'features.msg_payload_removed' $feat.FeatureName),
-                            (Get-AIOString 'features.msg_payload_title'), 'OK', 'Warning')
-                    }
-                    $item.Checked = $false
-                    continue
-                }
-
-                $action = if ($shouldEnable) { "Enable" } else { "Disable" }
-
-                $lblStatus.Text        = Get-AIOString 'features.status_processing' $action $feat.FeatureName
-                $item.SubItems[1].Text = Get-AIOString 'features.state_processing'
-                $item.ForeColor        = [System.Drawing.Color]::Yellow
-                $item.EnsureVisible()
-                $form.Refresh()
+        try {
+            foreach ($item in $lv.Items) {
                 [System.Windows.Forms.Application]::DoEvents()
 
-                try {
-                    Write-Log -LogLevel ACTION -Message "FEATURES: $action $($feat.FeatureName)"
+                $feat                = $item.Tag
+                $originalState       = $feat.State.ToString()
+                $isNowChecked        = $item.Checked
+                $isOriginallyEnabled = ($originalState -eq "Enabled" -or $originalState -eq "EnablePending")
 
-                    if ($shouldEnable) {
-                        Enable-WindowsOptionalFeature -Path $Script:MOUNT_DIR -FeatureName $feat.FeatureName -All -NoRestart -ErrorAction Stop | Out-Null
-                        $item.SubItems[1].Text = Get-AIOString 'features.state_enabled'
-                        $item.ForeColor        = [System.Drawing.Color]::Cyan
-                        $feat.State            = "Enabled"
-                    } else {
-                        Disable-WindowsOptionalFeature -Path $Script:MOUNT_DIR -FeatureName $feat.FeatureName -NoRestart -ErrorAction Stop | Out-Null
-                        $item.SubItems[1].Text = Get-AIOString 'features.state_disabled'
-                        $item.ForeColor        = [System.Drawing.Color]::White
-                        $feat.State            = "Disabled"
+                $shouldEnable  = (-not $isOriginallyEnabled -and $isNowChecked)
+                $shouldDisable = ($isOriginallyEnabled -and -not $isNowChecked)
+
+                if ($shouldEnable -or $shouldDisable) {
+
+                    # GUARDIA: Prevenir Error 0x800f081f para features sin payload
+                    if ($shouldEnable -and $originalState -eq "DisabledWithPayloadRemoved") {
+                        if ($feat.FeatureName -eq "NetFx3") {
+                            [System.Windows.Forms.MessageBox]::Show(
+                                (Get-AIOString 'features.msg_use_netfx3_btn'),
+                                (Get-AIOString 'servicios.notice_title'), 'OK', 'Information')
+                        } else {
+                            [System.Windows.Forms.MessageBox]::Show(
+                                (Get-AIOString 'features.msg_payload_removed' $feat.FeatureName),
+                                (Get-AIOString 'features.msg_payload_title'), 'OK', 'Warning')
+                        }
+                        $item.Checked = $false
+                        continue
                     }
-                    $changes++
-                } catch {
-                    $errors++
-                    Write-Log -LogLevel ERROR -Message "Fallo $action feature $($feat.FeatureName): $($_.Exception.Message)"
-                    $item.ForeColor        = [System.Drawing.Color]::Red
-                    $item.SubItems[1].Text = Get-AIOString 'features.state_error'
+
+                    $action = if ($shouldEnable) { "Enable" } else { "Disable" }
+
+                    $lblStatus.Text        = Get-AIOString 'features.status_processing' $action $feat.FeatureName
+                    $item.SubItems[1].Text = Get-AIOString 'features.state_processing'
+                    $item.ForeColor        = [System.Drawing.Color]::Yellow
+                    $item.EnsureVisible()
+                    $form.Refresh()
+                    [System.Windows.Forms.Application]::DoEvents()
+
+                    try {
+                        Write-Log -LogLevel ACTION -Message "FEATURES: $action $($feat.FeatureName)"
+
+                        if ($shouldEnable) {
+                            Enable-WindowsOptionalFeature -Path $Script:MOUNT_DIR -FeatureName $feat.FeatureName -All -NoRestart -ErrorAction Stop | Out-Null
+                            $item.SubItems[1].Text = Get-AIOString 'features.state_enabled'
+                            $item.ForeColor        = [System.Drawing.Color]::Cyan
+                            $feat.State            = "Enabled"
+                        } else {
+                            Disable-WindowsOptionalFeature -Path $Script:MOUNT_DIR -FeatureName $feat.FeatureName -NoRestart -ErrorAction Stop | Out-Null
+                            $item.SubItems[1].Text = Get-AIOString 'features.state_disabled'
+                            $item.ForeColor        = [System.Drawing.Color]::White
+                            $feat.State            = "Disabled"
+                        }
+                        $changes++
+                    } catch {
+                        $errors++
+                        Write-Log -LogLevel ERROR -Message "Fallo $action feature $($feat.FeatureName): $($_.Exception.Message)"
+                        $item.ForeColor        = [System.Drawing.Color]::Red
+                        $item.SubItems[1].Text = Get-AIOString 'features.state_error'
+                    }
                 }
             }
-        }
 
-        # Sincronizar cache si hubo cambios (flag -All puede haber habilitado dependencias)
-        if ($changes -gt 0) {
-            $lblStatus.Text = Get-AIOString 'features.status_syncing'
-            $form.Refresh()
-            try {
-                $script:cachedFeatures = Get-WindowsOptionalFeature -Path $Script:MOUNT_DIR
-                & $PopulateList -FilterText $txtSearch.Text
-            } catch {
-                Write-Log -LogLevel WARN -Message "FEATURES: Fallo al recargar la cache post-aplicacion."
+            # Sincronizar cache si hubo cambios (flag -All puede haber habilitado dependencias)
+            if ($changes -gt 0) {
+                $lblStatus.Text = Get-AIOString 'features.status_syncing'
+                $form.Refresh()
+                try {
+                    $script:cachedFeatures = Get-WindowsOptionalFeature -Path $Script:MOUNT_DIR
+                    & $PopulateList -FilterText $txtSearch.Text
+                } catch {
+                    Write-Log -LogLevel WARN -Message "FEATURES: Fallo al recargar la cache post-aplicacion."
+                }
             }
+
+            $lblStatus.Text = Get-AIOString 'features.status_done'
+            [System.Windows.Forms.MessageBox]::Show(
+                (Get-AIOString 'features.msg_completed' $changes $errors),
+                (Get-AIOString 'servicios.report_title'), 'OK', 'Information')
+        } finally {
+            $script:isFeaturesBusy = $false
+            $form.Cursor           = [System.Windows.Forms.Cursors]::Default
+            $btnApply.Enabled      = $true
+            $btnNetFx3.Enabled     = $true
+            $txtSearch.Enabled     = $true
         }
-
-        $form.Cursor       = [System.Windows.Forms.Cursors]::Default
-        $btnApply.Enabled  = $true
-        $btnNetFx3.Enabled = $true
-        $lblStatus.Text    = Get-AIOString 'features.status_done'
-
-        [System.Windows.Forms.MessageBox]::Show(
-            (Get-AIOString 'features.msg_completed' $changes $errors),
-            (Get-AIOString 'servicios.report_title'), 'OK', 'Information')
     })
 
-	$form.Add_FormClosing({ 
+    $form.Add_FormClosing({
+        if ($script:isFeaturesBusy) {
+            [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'servicios.warn_wait_finish'), (Get-AIOString 'drivers.warn_title'), 'OK', 'Warning')
+            $_.Cancel = $true
+            return
+        }
+
         $confirm = [System.Windows.Forms.MessageBox]::Show(
             (Get-AIOString 'metadata.confirm_exit_body'),
             (Get-AIOString 'metadata.confirm_exit_title'), 
@@ -626,7 +658,6 @@ function Show-Features-GUI {
 
         if ($confirm -eq 'No') {
             $_.Cancel = $true
-        } else {
         }
     })
 
@@ -634,6 +665,7 @@ function Show-Features-GUI {
     # 6. Mostrar y limpiar
     # ------------------------------------------------------------------
     $form.ShowDialog() | Out-Null
+    if ($null -ne $toolTip) { $toolTip.Dispose() }
     $form.Dispose()
     $script:cachedFeatures = $null
     [GC]::Collect()

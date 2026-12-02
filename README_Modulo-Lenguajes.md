@@ -24,7 +24,7 @@ El módulo trabaja de forma transaccional: antes de la primera modificación cre
 
 - Detecta `install.wim` o convierte `install.esd` a WIM antes del mantenimiento.
 - Permite seleccionar uno, varios o todos los índices de `install.wim`.
-- Detecta paquetes de idioma CAB o ESD mediante nombre, estructura y metadatos internos.
+- Detecta paquetes de idioma CAB o ESD mediante metadatos internos y manifiestos `.mum` (`<assemblyIdentity>`, `<declareCapability>/<capabilityIdentity>` y `<satelliteInfo>`), independientemente del nombre del archivo o la estructura de carpetas.
 - Detecta y ordena Language Features on Demand por identidad CBS.
 - Detecta Windows ADK, WinPE Add-on y la versión más reciente de DISM disponible.
 - Valida idioma, arquitectura y familia de compilación antes de modificar el medio.
@@ -41,7 +41,7 @@ El módulo trabaja de forma transaccional: antes de la primera modificación cre
 - Puede reconstruir los WIM con compresión máxima.
 - Bloquea ediciones que restringen idiomas adicionales (`SingleLanguage`, `CountrySpecific`) y selecciones que mezclan imágenes Client y Server.
 - Garantiza fuentes de Asia oriental (`ja-JP`, `ko-KR`, `zh-CN`, `zh-HK`, `zh-TW`) en `boot.wim`.
-- Genera reportes JSON, HTML, registro DISM y diagnóstico ZIP.
+- Genera reportes JSON y HTML (en el idioma activo de la interfaz `es`/`en` con seguimiento de fase, etiquetas de estado precisas y sección de error ante fallos), registro DISM y diagnóstico ZIP.
 
 ## Requisitos
 
@@ -68,17 +68,36 @@ Para una traducción completa de WinPE, el WinPE Add-on debe coincidir con:
 
 Un WinPE Add-on incompatible no se fuerza dentro de la imagen.
 
+### wimlib (opcional recomendado)
+
+Si `wimlib-imagex.exe` está disponible en:
+
+```text
+TuCarpetaPrincipal\Tools\wimlib\wimlib-imagex.exe
+```
+
+o en el `PATH` del sistema, el módulo lo utiliza para:
+
+- acelerar la inspección CBS de `install.wim` y `boot.wim`;
+- actuar como respaldo para leer el índice de arranque (`dwBootIndex`) cuando la cabecera binaria MSWIM no puede leerse directamente;
+- agilizar la extracción selectiva de metadatos de archivos `.esd` en un solo paso: si la imagen contiene `update.mum`, extrae únicamente ese manifiesto y `langcfg.ini`; en caso contrario, extrae hasta 20 archivos `.mum` priorizando los manifiestos de paquetes de idioma (`languagepack`, `common-foundation`, `languagefeatures`, `winpe`) y los de menor profundidad.
+
+Todas las llamadas a `wimlib-imagex.exe` se ejecutan con tiempos límite explícitos (60 s por defecto; 20 s para `info` y 30 s para `dir`/`extract`). Si `wimlib-imagex.exe` no está disponible, supera el tiempo límite o falla, el módulo recurre automáticamente al respaldo nativo con DISM (`/Apply-Image`).
+
 ## Ubicación del módulo
 
 Estructura esperada:
 
 ```text
-E:\windows\AdminImagenOffline\
+TuCarpetaPrincipal\
 ├── Script\
 │   └── Modulo-Lenguajes.ps1
 ├── Lenguajes\
 ├── Reportes\
 ├── Logs\
+├── Tools\
+│   └── wimlib\
+│       └── wimlib-imagex.exe
 └── config.json
 ```
 
@@ -95,7 +114,7 @@ El módulo está diseñado para cargarse desde AdminImagenOffline. No se recomie
 El repositorio predeterminado es:
 
 ```text
-E:\windows\AdminImagenOffline\Lenguajes
+TuCarpetaPrincipal\Lenguajes
 ```
 
 Estructura recomendada:
@@ -113,7 +132,14 @@ Lenguajes\
     └── x86\WinPE_OCs\
 ```
 
-También se admite una carpeta plana. El módulo clasifica los archivos por metadatos internos, identidad CBS, arquitectura, idioma y versión.
+También se admite una carpeta plana. El módulo clasifica los archivos por metadatos internos, identidad CBS, arquitectura, idioma y versión, sin depender del nombre del archivo ni de las carpetas padre del repositorio o del ADK.
+
+### Detección de metadatos e idioma por manifiesto
+
+Durante el inventario, el módulo analiza directamente el XML de los manifiestos `.mum` (`<assemblyIdentity>`, `<declareCapability>/<capabilityIdentity>` y `<satelliteInfo>`) para determinar identidad, arquitectura e idioma reales:
+
+- Los paquetes con `language="neutral"` en su manifiesto no heredan códigos de idioma de las carpetas padre; en el caso de FOD neutrales, su idioma real se obtiene de `<declareCapability>/<capabilityIdentity>` o `<satelliteInfo>`.
+- El analizador de identificadores de idioma reconoce prefijos de 2–3 letras (como `OCR-en-us`, `FOD-es-es`, `IME-ja-jp`, `TTS-es-mx`) y valida cada *locale* antes de utilizarlo.
 
 ### Tipos de paquetes reconocidos
 
@@ -222,7 +248,7 @@ No afirma que todo WinPE haya sido traducido. El resumen final muestra una adver
 Para `ja-JP`, `ko-KR`, `zh-CN`, `zh-HK` y `zh-TW` las fuentes dependen del modo de localización de WinPE:
 
 - **FullWinPE**: exige `lp.cab` por idioma y `WinPE-FontSupport` para japonés, coreano y chino.
-- **SetupResourcesOnly**: las fuentes se capturan desde `install.wim` y se copian a `Windows\Boot\Fonts` y `Windows\Fonts` en ambos índices de `boot.wim`.
+- **SetupResourcesOnly**: las fuentes se capturan desde `install.wim` (por cada combinación de arquitectura/build seleccionada, en el último índice de cada una, después de integrar LP/FOD) y se copian a `Windows\Boot\Fonts` y `Windows\Fonts` en ambos índices de `boot.wim`.
 
 Después de copiarlas, el módulo verifica que las fuentes esperadas existan; si faltan, la operación falla en lugar de declarar éxito.
 
@@ -283,7 +309,7 @@ Los índices de `boot.wim` que no fueron modificados se omiten en la verificaci�
 Salidas habituales:
 
 ```text
-E:\windows\AdminImagenOffline\
+TuCarpetaPrincipal\
 ├── Reportes\
 │   ├── Idiomas\
 │   │   ├── Idiomas_AAAAMMDD_HHMMSS.json
@@ -296,6 +322,8 @@ E:\windows\AdminImagenOffline\
 ```
 
 El archivo `Idiomas_AAAAMMDD_HHMMSS.log` en `Logs` es la transcripción DISM de la ejecución; se copia al terminar, tanto si la operación finaliza correctamente como si falla.
+
+El reporte HTML (`Idiomas_AAAAMMDD_HHMMSS.html`) se genera en el idioma activo de la interfaz (`es`/`en`), con atributo `lang`, encabezados, columnas y etiquetas de estado precisas y localizadas para cada resultado. Además, registra la fase en curso de cada operación (por ejemplo, inicialización, `install.wim` índice N o `boot.wim` índice N) y, si ocurre un fallo, renderiza una sección dedicada con el detalle del error, la fase y la línea afectada.
 
 ### Diagnóstico ante errores
 

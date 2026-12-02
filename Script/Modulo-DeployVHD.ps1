@@ -217,19 +217,49 @@ function Remove-AIODeployPartialVhd {
     Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
 }
 
+function Assert-AIODeployPartitionLayoutFits {
+    param(
+        [Parameter(Mandatory = $true)][long]$DiskSizeBytes,
+        [Parameter(Mandatory = $true)][bool]$IsGpt,
+        [Parameter(Mandatory = $true)][int]$BootMB,
+        [Parameter(Mandatory = $true)][int]$MsrMB,
+        [Parameter(Mandatory = $true)][int]$RecoveryMB,
+        [long]$MinOsBytes = 1GB
+    )
+    if ($DiskSizeBytes -le 0) {
+        throw "El tamano del disco destino no es valido ($DiskSizeBytes bytes)."
+    }
+    if ($BootMB -le 0 -or $MsrMB -lt 0 -or $RecoveryMB -lt 0) {
+        throw "Los tamanos de particion configurados no son validos (Boot=${BootMB}MB, MSR=${MsrMB}MB, Recovery=${RecoveryMB}MB)."
+    }
+    $bootBytes = [long]$BootMB * 1MB
+    $msrBytes  = if ($IsGpt -and $MsrMB -gt 0) { [long]$MsrMB * 1MB } else { 0L }
+    $recBytes  = if ($RecoveryMB -gt 0) { ([long]$RecoveryMB * 1MB) + 10MB } else { 0L }
+    $overheadBytes = 16MB
+    $minRequired = $bootBytes + $msrBytes + $recBytes + $overheadBytes + $MinOsBytes
+    if ($DiskSizeBytes -lt $minRequired) {
+        $availGB = [math]::Round($DiskSizeBytes / 1GB, 2)
+        $reqGB   = [math]::Round($minRequired / 1GB, 2)
+        $scheme  = if ($IsGpt) { 'GPT' } else { 'MBR' }
+        throw ("El disco destino ($availGB GB) es insuficiente para el esquema $scheme configurado " +
+            "(Boot=${BootMB}MB, MSR=$(if ($IsGpt) { $MsrMB } else { 0 })MB, Recovery=${RecoveryMB}MB + espacio minimo para Windows; " +
+            "requerido al menos $reqGB GB).")
+    }
+}
+
 function Show-Deploy-To-VHD-GUI {
 
     # ------------------------------------------------------------------
     # 1. Verificacion de requisitos del modulo Storage
     # ------------------------------------------------------------------
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+
     if (-not (Get-Command "Initialize-Disk" -ErrorAction SilentlyContinue)) {
         [System.Windows.Forms.MessageBox]::Show(
             "Este modulo requiere el modulo Storage de PowerShell.", "Error", 'OK', 'Error')
         return
     }
-
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -AssemblyName System.Drawing
 
     $script:isDeploying = $false
     $deployState = @{ CancelRequested = $false }
@@ -649,7 +679,7 @@ public sealed class AIODeployNativeReader : IDisposable {
         & $RefreshDeployProgress
     }
     $CompleteDeployStage = {
-        param([int]$Stage)
+        param([int]$Stage, [switch]$Final)
         # Solo se llama despues de terminar la etapa. El numero explicito impide
         # contabilizar dos veces una etapa o saltar una que no se haya completado.
         if ($Stage -ne ($deployProgress.Completed + 1) -or $Stage -gt $deployProgress.Total) {
@@ -658,7 +688,9 @@ public sealed class AIODeployNativeReader : IDisposable {
         $deployProgress.Completed = $Stage
         & $RefreshDeployProgress
         $form.Refresh()
-        & $CheckDeployCancellation
+        if (-not $Final -and $Stage -lt $deployProgress.Total) {
+            & $CheckDeployCancellation
+        }
     }
 
     $ReportImagePercent = {
@@ -793,7 +825,9 @@ public sealed class AIODeployNativeReader : IDisposable {
     $btnBrowseVhd.Add_Click({
         $sfd        = New-Object System.Windows.Forms.SaveFileDialog
         $sfd.Filter = "VHDX (*.vhdx)|*.vhdx|VHD (*.vhd)|*.vhd"
-        if ($sfd.ShowDialog() -eq 'OK') { $txtVhd.Text = $sfd.FileName }
+        try {
+            if ($sfd.ShowDialog() -eq 'OK') { $txtVhd.Text = $sfd.FileName }
+        } finally { $sfd.Dispose() }
     })
 
     # ------------------------------------------------------------------
@@ -900,6 +934,7 @@ public sealed class AIODeployNativeReader : IDisposable {
                 return
             }
             try {
+                Assert-AIODeployPartitionLayoutFits -DiskSizeBytes ([long]$numSize.Value * 1GB) -IsGpt $isGPT -BootMB $sizeBootMB -MsrMB $sizeMsrMB -RecoveryMB $sizeRecMB
                 $finalVhd = [IO.Path]::GetFullPath($vhdPath)
                 $extension = [IO.Path]::GetExtension($finalVhd)
                 if ($extension -notin @('.vhd','.vhdx')) { throw (Get-AIOString 'errors.e113') }
@@ -915,6 +950,7 @@ public sealed class AIODeployNativeReader : IDisposable {
                 $selectedDisk = $cmbDisks.Tag[$cmbDisks.SelectedIndex]
                 $disk = Get-AIOSelectedExternalDisk $selectedDisk
                 Assert-AIODeploySource $wimPath $idx $disk
+                Assert-AIODeployPartitionLayoutFits -DiskSizeBytes ([long]$disk.Size) -IsGpt $isGPT -BootMB $sizeBootMB -MsrMB $sizeMsrMB -RecoveryMB $sizeRecMB
             } catch { [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,(Get-AIOString 'deployvhd.title_deploy_dest')); return }
             $diskNum = $disk.Number
             $msg = Get-AIOString 'deployvhd.confirm_wipe_disk' $diskNum $disk.FriendlyName ([Math]::Round($disk.Size / 1GB, 1)) $disk.UniqueId
@@ -997,6 +1033,7 @@ public sealed class AIODeployNativeReader : IDisposable {
             } else {
                 Assert-AIODeploySource $wimPath $idx $selectedDisk
                 $targetDisk = Get-AIOSelectedExternalDisk $selectedDisk
+                Assert-AIODeployPartitionLayoutFits -DiskSizeBytes ([long]$targetDisk.Size) -IsGpt $isGPT -BootMB $sizeBootMB -MsrMB $sizeMsrMB -RecoveryMB $sizeRecMB
                 if ($targetDisk.PartitionStyle -ne 'RAW') {
                     Clear-Disk -InputObject $targetDisk -RemoveData -RemoveOEM -Confirm:$false -ErrorAction Stop
                 }
@@ -1029,7 +1066,7 @@ public sealed class AIODeployNativeReader : IDisposable {
                 # 1. EFI (Arranque del Sistema)
                 $pEFI = New-Partition -DiskId $targetId -Size ($sizeBootMB * 1MB) `
                     -GptType "{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}" -ErrorAction Stop
-                Format-Volume -Partition $pEFI -FileSystem FAT32 -Confirm:$false | Out-Null
+                Format-Volume -Partition $pEFI -FileSystem FAT32 -Confirm:$false -ErrorAction Stop | Out-Null
                 & $CheckDeployCancellation
                 $freeLetBoot      = Get-UnusedDriveLetter -AlreadyReserved $reservedLetters
                 $reservedLetters += $freeLetBoot.ToString()
@@ -1050,11 +1087,12 @@ public sealed class AIODeployNativeReader : IDisposable {
 
                 if ($sizeRecMB -gt 0) {
                     $winSize = $freeSpace - ($sizeRecMB * 1MB) - 10MB
+                    if ($winSize -le 0) { throw "No queda espacio suficiente para la particion de Windows despues de reservar EFI, MSR y Recovery." }
                     $pWin = New-Partition -DiskId $targetId -Size $winSize -ErrorAction Stop
                 } else {
                     $pWin = New-Partition -DiskId $targetId -UseMaximumSize -ErrorAction Stop
                 }
-                Format-Volume -Partition $pWin -FileSystem NTFS -Confirm:$false | Out-Null
+                Format-Volume -Partition $pWin -FileSystem NTFS -Confirm:$false -ErrorAction Stop | Out-Null
                 & $CheckDeployCancellation
                 $freeLetSys       = Get-UnusedDriveLetter -AlreadyReserved $reservedLetters
                 $reservedLetters += $freeLetSys.ToString()
@@ -1066,7 +1104,7 @@ public sealed class AIODeployNativeReader : IDisposable {
                 if ($sizeRecMB -gt 0) {
                     $pRec = New-Partition -DiskId $targetId -UseMaximumSize `
                         -GptType "{de94bba4-06d1-4d40-a16a-bfd50179d6ac}" -ErrorAction Stop
-                    Format-Volume -Partition $pRec -FileSystem NTFS -Confirm:$false | Out-Null
+                    Format-Volume -Partition $pRec -FileSystem NTFS -Confirm:$false -ErrorAction Stop | Out-Null
                     & $CheckDeployCancellation
                     $freeLetRec       = Get-UnusedDriveLetter -AlreadyReserved $reservedLetters
                     $reservedLetters += $freeLetRec.ToString()
@@ -1080,7 +1118,7 @@ public sealed class AIODeployNativeReader : IDisposable {
 
                 # 1. System Reserved (Arranque Activo)
                 $pBoot = New-Partition -DiskId $targetId -Size ($sizeBootMB * 1MB) -IsActive -ErrorAction Stop
-                Format-Volume -Partition $pBoot -FileSystem NTFS -Confirm:$false | Out-Null
+                Format-Volume -Partition $pBoot -FileSystem NTFS -Confirm:$false -ErrorAction Stop | Out-Null
                 & $CheckDeployCancellation
                 $freeLetBoot      = Get-UnusedDriveLetter -AlreadyReserved $reservedLetters
                 $reservedLetters += $freeLetBoot.ToString()
@@ -1094,11 +1132,12 @@ public sealed class AIODeployNativeReader : IDisposable {
 
                 if ($sizeRecMB -gt 0) {
                     $winSize = $freeSpace - ($sizeRecMB * 1MB) - 10MB
+                    if ($winSize -le 0) { throw "No queda espacio suficiente para la particion de Windows despues de reservar System Reserved y Recovery." }
                     $pWin = New-Partition -DiskId $targetId -Size $winSize -ErrorAction Stop
                 } else {
                     $pWin = New-Partition -DiskId $targetId -UseMaximumSize -ErrorAction Stop
                 }
-                Format-Volume -Partition $pWin -FileSystem NTFS -Confirm:$false | Out-Null
+                Format-Volume -Partition $pWin -FileSystem NTFS -Confirm:$false -ErrorAction Stop | Out-Null
                 & $CheckDeployCancellation
                 $freeLetSys       = Get-UnusedDriveLetter -AlreadyReserved $reservedLetters
                 $reservedLetters += $freeLetSys.ToString()
@@ -1109,7 +1148,7 @@ public sealed class AIODeployNativeReader : IDisposable {
                 # 3. Recovery (Proteccion Legacy Oculta)
                 if ($sizeRecMB -gt 0) {
                     $pRec = New-Partition -DiskId $targetId -UseMaximumSize -MbrType 0x27 -ErrorAction Stop
-                    Format-Volume -Partition $pRec -FileSystem NTFS -Confirm:$false | Out-Null
+                    Format-Volume -Partition $pRec -FileSystem NTFS -Confirm:$false -ErrorAction Stop | Out-Null
                     & $CheckDeployCancellation
                     $freeLetRec       = Get-UnusedDriveLetter -AlreadyReserved $reservedLetters
                     $reservedLetters += $freeLetRec.ToString()
@@ -1235,7 +1274,7 @@ public sealed class AIODeployNativeReader : IDisposable {
                 $driveLetterBoot = $null
             }
 
-            & $CompleteDeployStage -Stage 5
+            & $CompleteDeployStage -Stage 5 -Final:(-not $isVhdMode)
 
             # ── Fase 6: Desmontar VHD si aplica ───────────────────────
             if ($isVhdMode) {
@@ -1244,9 +1283,10 @@ public sealed class AIODeployNativeReader : IDisposable {
                 Dismount-VHD -Path $vhdPath -ErrorAction Stop
                 if (-not (Test-VHD -Path $vhdPath -ErrorAction Stop)) { throw (Get-AIOString 'errors.e173') }
                 & $CheckDeployCancellation
+                $btnCancel.Enabled = $false
                 Publish-AIOVerifiedFile $vhdPath $finalVhd $previousVhd
                 $vhdCreationStarted = $false
-                & $CompleteDeployStage -Stage 6
+                & $CompleteDeployStage -Stage 6 -Final
             }
 
             $lblStatus.Text      = if ($useCompactOS) { Get-AIOString 'deployvhd.status_done_compact' } else { Get-AIOString 'deployvhd.status_done' }

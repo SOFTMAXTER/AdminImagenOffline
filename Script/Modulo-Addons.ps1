@@ -50,19 +50,31 @@ function Expand-AddonArchive {
     param([string]$FilePath, [string]$DestPath, [int]$WimIndex = 1)
     
     # 1. Validar Firma Binaria
-    $stream = New-Object System.IO.FileStream($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    $stream = $null
     $buffer = New-Object byte[] 4
-    $stream.Read($buffer, 0, 4) | Out-Null
-    $stream.Close()
+    try {
+        $stream = New-Object System.IO.FileStream($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+        $stream.Read($buffer, 0, 4) | Out-Null
+    } finally {
+        if ($null -ne $stream) { $stream.Dispose() }
+    }
     $hexSignature = [BitConverter]::ToString($buffer) -replace '-'
 
-    if (-not (Test-Path $DestPath)) { New-Item -Path $DestPath -ItemType Directory -Force | Out-Null }
+    if (-not (Test-Path -LiteralPath $DestPath)) { [void][System.IO.Directory]::CreateDirectory($DestPath) }
 
     if ($hexSignature -match "^4D535749") { 
         $actualIndexToExtract = $WimIndex
 
         # 2. Contar índices usando DISM nativo (Ignora la extensión del archivo)
-        $dismInfo = dism.exe /Get-WimInfo /WimFile:"$FilePath" /English | Select-String "Index :"
+        $dismExe = if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
+            Join-Path $env:SystemRoot 'Sysnative\dism.exe'
+        } else {
+            Join-Path $env:SystemRoot 'System32\dism.exe'
+        }
+        if ([string]::IsNullOrWhiteSpace($env:SystemRoot) -or -not (Test-Path -LiteralPath $dismExe -PathType Leaf)) {
+            $dismExe = 'dism.exe'
+        }
+        $dismInfo = & $dismExe /Get-WimInfo "/WimFile:$FilePath" /English | Select-String "Index :"
         $indexCount = @($dismInfo).Count
 
         # 3. Lógica de Fallback Estricta
@@ -78,7 +90,8 @@ function Expand-AddonArchive {
         Write-Log -LogLevel INFO -Message "Firma detectada: WIM (MSWI). Extrayendo payload (Indice $actualIndexToExtract)..."
 
         # 4. Extraer usando DISM nativo
-        $proc = Start-Process "dism.exe" -ArgumentList "/Apply-Image /ImageFile:`"$FilePath`" /Index:$actualIndexToExtract /ApplyDir:`"$DestPath`"" -Wait -NoNewWindow -PassThru
+        $safeDestPath = if ($DestPath -match '^[A-Za-z]:[\\/]*$') { $DestPath.Substring(0, 2) + '\' } else { $DestPath.TrimEnd('\', '/') }
+        $proc = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Apply-Image', "/ImageFile:$FilePath", "/Index:$actualIndexToExtract", "/ApplyDir:$safeDestPath")
         
         if ($proc.ExitCode -ne 0) {
             throw (Get-AIOString 'errors.e030' -FormatArgs @(($proc.ExitCode)))
@@ -123,7 +136,7 @@ function Install-OfflineAddon {
             $hasFiles = $false
             
             # Verificamos si hay ALGO en la raiz extraida (Excluyendo los .reg)
-            $payloadFiles = Get-ChildItem -Path $tempExtract -Force | Where-Object { $_.Extension -ne '.reg' }
+            $payloadFiles = Get-ChildItem -LiteralPath $tempExtract -Force | Where-Object { $_.Extension -ne '.reg' }
             
             if ($payloadFiles) {
                 Write-Log -LogLevel ACTION -Message "Inyectando estructura de archivos completa hacia $Script:MOUNT_DIR"
@@ -131,19 +144,28 @@ function Install-OfflineAddon {
                 # Activamos privilegios (SeBackup / SeRestore)
                 Enable-Privileges
 
-                $safeMountDir = $Script:MOUNT_DIR.TrimEnd('\', '/')
+                $safeMountDir = if ($Script:MOUNT_DIR -match '^[A-Za-z]:[\\/]*$') { $Script:MOUNT_DIR.Substring(0, 2) + '\' } else { $Script:MOUNT_DIR.TrimEnd('\', '/') }
+                $roboSrc      = if ($tempExtract -match '^[A-Za-z]:[\\/]*$') { $tempExtract.Substring(0, 2) + '\' } else { "`"$($tempExtract.TrimEnd('\', '/'))`"" }
+                $roboDest     = if ($safeMountDir -match '^[A-Za-z]:\\$') { $safeMountDir } else { "`"$safeMountDir`"" }
 
 				# Usamos Robocopy en Modo Backup (/B) para ignorar permisos de TrustedInstaller
                 # /E = Recursivo | /B = Backup Mode | /IS = Sobrescribir iguales | /IT = Sobrescribir modificados
-                # /R:0 /W:0 = Sin reintentos | /NJH /NJS /NDL /NC /NS /NP = Totalmente silencioso
-                $roboArgs = "`"$tempExtract`" `"$safeMountDir`" /E /B /IS /IT /R:0 /W:0 /NJH /NJS /NDL /NC /NS /NP"
+                # /XJ = No seguir junctions | /XF *.reg = No copiar .reg al sistema | /R:0 /W:0 = Sin reintentos
+                $roboArgs = "$roboSrc $roboDest /E /B /IS /IT /XJ /XF *.reg /R:0 /W:0 /NJH /NJS /NDL /NC /NS /NP"
                 
-                $proc = Start-Process robocopy.exe -ArgumentList $roboArgs -Wait -PassThru -WindowStyle Hidden
+                $proc = $null
+                $roboExit = -1
+                try {
+                    $proc = Start-Process robocopy.exe -ArgumentList $roboArgs -Wait -PassThru -WindowStyle Hidden
+                    if ($null -ne $proc) { $roboExit = $proc.ExitCode }
+                } finally {
+                    if ($null -ne $proc) { $proc.Dispose() }
+                }
                 
                 # Evaluamos el bitmask de Robocopy (8 o superior es fallo critico)
-                if ($proc.ExitCode -ge 8) {
-                    Write-Log -LogLevel ERROR -Message "Robocopy fallo al inyectar la carga util (Codigo: $($proc.ExitCode))"
-                    throw (Get-AIOString 'errors.e561' -FormatArgs @($safeMountDir, ($proc.ExitCode)))
+                if ($roboExit -ge 8 -or $roboExit -lt 0) {
+                    Write-Log -LogLevel ERROR -Message "Robocopy fallo al inyectar la carga util (Codigo: $roboExit)"
+                    throw (Get-AIOString 'errors.e561' -FormatArgs @($safeMountDir, $roboExit))
                 }
                 
                 $hasFiles = $true
@@ -151,7 +173,7 @@ function Install-OfflineAddon {
 
             # --- FASE B: Inyección de Registro ---
             $blockedSections = 0
-            $regFiles = Get-ChildItem -Path $tempExtract -Filter "*.reg" -Recurse
+            $regFiles = Get-ChildItem -LiteralPath $tempExtract -Filter "*.reg" -Recurse
             foreach ($reg in $regFiles) {
                 Write-Log -LogLevel ACTION -Message "Inyectando registro adjunto: $($reg.Name)"
                 $regResult = Import-OfflineReg -FilePath $reg.FullName -PassThru
@@ -165,7 +187,7 @@ function Install-OfflineAddon {
 
         } finally {
             # Limpieza absoluta garantizada
-            if (Test-Path $tempExtract) { Remove-Item -Path $tempExtract -Recurse -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $tempExtract) { Remove-Item -LiteralPath $tempExtract -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
     throw (Get-AIOString 'errors.e272')
@@ -200,7 +222,7 @@ function Get-DeltaPackManifest {
     }
 
     Add-Member -InputObject $manifest -NotePropertyName '_ManifestPath' -NotePropertyValue $manifestFile.FullName -Force
-    Add-Member -InputObject $manifest -NotePropertyName '_PackagePath'  -NotePropertyValue (Resolve-Path $PackagePath).Path -Force
+    Add-Member -InputObject $manifest -NotePropertyName '_PackagePath'  -NotePropertyValue (Resolve-Path -LiteralPath $PackagePath).Path -Force
     return $manifest
 }
 
@@ -316,17 +338,36 @@ function Invoke-DeltaPackActions {
     if (-not $phaseData) { return }
 
     if ($Phase -eq 'afterWimBeforeRegistry') {
-        foreach ($drv in $phaseData.driverPackages) {
-            $infFull = Resolve-AIODeltaChild $Script:MOUNT_DIR $drv.infPath
-            if (Test-Path -LiteralPath $infFull) {
-                Write-Log -LogLevel ACTION -Message "DeltaPackActions: Registrando driver offline -> $($drv.infPath)"
-                $proc = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @("/Image:$Script:MOUNT_DIR",'/Add-Driver',"/Driver:$infFull",'/ForceUnsigned')
-                if ($proc.ExitCode -ne 0) {
-                    throw (Get-AIOString 'errors.e028' -FormatArgs @(($proc.ExitCode), ($drv.infPath)))
+        $driverList = @($phaseData.driverPackages | Where-Object { $null -ne $_ })
+        if ($driverList.Count -gt 0) {
+            $safeMountDir = if ($Script:MOUNT_DIR -match '^[A-Za-z]:[\\/]*$') { $Script:MOUNT_DIR.Substring(0, 2) + '\' } else { $Script:MOUNT_DIR.TrimEnd('\', '/') }
+            Write-Log -LogLevel INFO -Message "DeltaPackActions: Desmontando colmenas temporalmente antes de DISM /Add-Driver..."
+            Unmount-Hives
+            $driverError = $null
+            try {
+                foreach ($drv in $driverList) {
+                    $infFull = Resolve-AIODeltaChild $Script:MOUNT_DIR $drv.infPath
+                    if (Test-Path -LiteralPath $infFull) {
+                        Write-Log -LogLevel ACTION -Message "DeltaPackActions: Registrando driver offline -> $($drv.infPath)"
+                        $proc = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @("/Image:$safeMountDir",'/Add-Driver',"/Driver:$infFull",'/ForceUnsigned')
+                        if ($proc.ExitCode -ne 0) {
+                            throw (Get-AIOString 'errors.e028' -FormatArgs @(($proc.ExitCode), ($drv.infPath)))
+                        }
+                    } else {
+                        throw (Get-AIOString 'errors.e284' -FormatArgs @(($drv.infPath)))
+                    }
                 }
-            } else {
-                throw (Get-AIOString 'errors.e284' -FormatArgs @(($drv.infPath)))
+            } catch {
+                $driverError = $_
             }
+            if (-not (Mount-Hives)) {
+                if ($null -ne $driverError) {
+                    Write-Log -LogLevel ERROR -Message "DeltaPackActions: Fallo adicional al remontar colmenas tras error en DISM /Add-Driver."
+                    throw $driverError
+                }
+                throw "DeltaPackActions: No se pudieron remontar las colmenas de registro offline tras DISM /Add-Driver."
+            }
+            if ($null -ne $driverError) { throw $driverError }
         }
         foreach ($cat in $phaseData.protectedCatalogs) {
             Write-Log -LogLevel WARN -Message "DeltaPackActions: Catalogo/controlador protegido requiere revision manual (no automatizable): $($cat.path)"
@@ -355,9 +396,9 @@ function Install-DeltaPackPackage {
 
     # --- Validacion de arquitectura contra la imagen montada (bloqueante) ---
     $imgArch =
-        if     (Test-Path (Join-Path $Script:MOUNT_DIR "Windows\SysArm32")) { "ARM64" }
-        elseif (Test-Path (Join-Path $Script:MOUNT_DIR "Windows\SysWOW64")) { "x64" }
-        else                                                                { "x86" }
+        if     (Test-Path -LiteralPath (Join-Path $Script:MOUNT_DIR "Windows\SysArm32")) { "ARM64" }
+        elseif (Test-Path -LiteralPath (Join-Path $Script:MOUNT_DIR "Windows\SysWOW64")) { "x64" }
+        else                                                                             { "x86" }
 
     if ($manifest.compatibility.architecture -and $manifest.compatibility.architecture -ne $imgArch) {
         throw (Get-AIOString 'errors.e005' -FormatArgs @($fullName, ($manifest.compatibility.architecture), $imgArch))
@@ -434,7 +475,8 @@ function Install-DeltaPackPackage {
         }
         if ($stage) {
             Enable-Privileges
-            & robocopy.exe $stage $Script:MOUNT_DIR /E /B /IS /IT /XJ /R:0 /W:0 /NJH /NJS /NDL /NC /NS /NP | Out-Host
+            $safeMountDir = if ($Script:MOUNT_DIR -match '^[A-Za-z]:[\\/]*$') { $Script:MOUNT_DIR.Substring(0, 2) + '\' } else { $Script:MOUNT_DIR.TrimEnd('\', '/') }
+            & robocopy.exe $stage $safeMountDir /E /B /IS /IT /XJ /R:0 /W:0 /NJH /NJS /NDL /NC /NS /NP | Out-Host
             if ($LASTEXITCODE -notin (0..7)) { throw (Get-AIOString 'errors.e232' -FormatArgs @($LASTEXITCODE)) }
         }
         if ($actions) { Invoke-DeltaPackActions -Actions $actions -Phase 'afterWimBeforeRegistry' }
@@ -525,8 +567,8 @@ function Show-Addons-GUI {
         # --- DETECCIÓN INTELIGENTE DE ARQUITECTURA (INSTANTÁNEA) ---
         # Mismo criterio que la deteccion global del script (SysArm32 / SysWOW64).
         $defaultIdx = 1 # Asumimos x86 por defecto
-        if     (Test-Path (Join-Path $Script:MOUNT_DIR "Windows\SysArm32")) { $defaultIdx = 3 } # ARM64
-        elseif (Test-Path (Join-Path $Script:MOUNT_DIR "Windows\SysWOW64")) { $defaultIdx = 2 } # x64
+        if     (Test-Path -LiteralPath (Join-Path $Script:MOUNT_DIR "Windows\SysArm32")) { $defaultIdx = 3 } # ARM64
+        elseif (Test-Path -LiteralPath (Join-Path $Script:MOUNT_DIR "Windows\SysWOW64")) { $defaultIdx = 2 } # x64
 
         # --- SELECTOR DE ARQUITECTURA (GRUPO) ---
         $grpArch = New-Object System.Windows.Forms.GroupBox
@@ -648,52 +690,66 @@ function Show-Addons-GUI {
         # --- EVENTOS ---
         $btnAddFiles.Add_Click({
             $ofd = New-Object System.Windows.Forms.OpenFileDialog
-            $ofd.Filter = Get-AIOString 'addons.filter_addons'
-            $ofd.Multiselect = $true
-            if ($ofd.ShowDialog() -eq 'OK') {
-                $lv.BeginUpdate()
-                foreach ($file in $ofd.FileNames) {
+            try {
+                $ofd.Filter = Get-AIOString 'addons.filter_addons'
+                $ofd.Multiselect = $true
+                if ($ofd.ShowDialog() -eq 'OK') {
+                    $lv.BeginUpdate()
+                    try {
+                        foreach ($file in $ofd.FileNames) {
 
-                    # --- Paquete DeltaPack Dual-Engine: se agrega seleccionando su manifest_*.json ---
-                    if ([System.IO.Path]::GetFileName($file) -match '^(?i)manifest_.*\.json$') {
-                        $packageFolder = Split-Path $file -Parent
-                        try {
-                            $dpManifest = Get-DeltaPackManifest -PackagePath $packageFolder
-                        } catch {
-                            [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'addons.deltapack_invalid' $packageFolder $_.Exception.Message), (Get-AIOString 'addons.deltapack_invalid_title'), 'OK', 'Error')
-                            continue
+                            # --- Paquete DeltaPack Dual-Engine: se agrega seleccionando su manifest_*.json ---
+                            if ([System.IO.Path]::GetFileName($file) -match '^(?i)manifest_.*\.json$') {
+                                $packageFolder = Split-Path -LiteralPath $file -Parent
+                                try {
+                                    $dpManifest = Get-DeltaPackManifest -PackagePath $packageFolder
+                                } catch {
+                                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'addons.deltapack_invalid' $packageFolder $_.Exception.Message), (Get-AIOString 'addons.deltapack_invalid_title'), 'OK', 'Error')
+                                    continue
+                                }
+
+                                $yaAgregado = $lv.Items | Where-Object { $_.Tag -is [pscustomobject] -and $_.Tag.Kind -eq 'DeltaPack' -and $_.Tag.Path -eq $packageFolder }
+                                if ($yaAgregado) { continue }
+
+                                $displayName = if ($dpManifest.outputs.wimFile) { $dpManifest.outputs.wimFile } else { "$($dpManifest.package.fullName).wim" }
+
+                                $item = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'addons.state_pending')); $item.Name = 'PENDING'
+                                $item.SubItems.Add($displayName) | Out-Null
+                                $item.SubItems.Add("DELTAPACK") | Out-Null
+                                $item.SubItems.Add($packageFolder) | Out-Null
+                                $item.ForeColor = $ColorEspera
+                                $item.Tag = [pscustomobject]@{ Kind = 'DeltaPack'; Path = $packageFolder }
+                                $lv.Items.Add($item) | Out-Null
+                                continue
+                            }
+
+                            # --- Addon suelto (.wim / .tpk / .bpk / .reg) ---
+                            $item = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'addons.state_pending')); $item.Name = 'PENDING'
+                            $item.SubItems.Add([System.IO.Path]::GetFileName($file)) | Out-Null
+                            $item.SubItems.Add([System.IO.Path]::GetExtension($file).ToUpper()) | Out-Null
+                            $item.SubItems.Add($file) | Out-Null
+                            $item.ForeColor = $ColorEspera
+                            $item.Tag = $file
+                            $lv.Items.Add($item) | Out-Null
                         }
-
-                        $yaAgregado = $lv.Items | Where-Object { $_.Tag -is [pscustomobject] -and $_.Tag.Kind -eq 'DeltaPack' -and $_.Tag.Path -eq $packageFolder }
-                        if ($yaAgregado) { continue }
-
-                        $displayName = if ($dpManifest.outputs.wimFile) { $dpManifest.outputs.wimFile } else { "$($dpManifest.package.fullName).wim" }
-
-                        $item = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'addons.state_pending')); $item.Name = 'PENDING'
-                        $item.SubItems.Add($displayName) | Out-Null
-                        $item.SubItems.Add("DELTAPACK") | Out-Null
-                        $item.SubItems.Add($packageFolder) | Out-Null
-                        $item.ForeColor = $ColorEspera
-                        $item.Tag = [pscustomobject]@{ Kind = 'DeltaPack'; Path = $packageFolder }
-                        $lv.Items.Add($item) | Out-Null
-                        continue
+                    } finally {
+                        $lv.EndUpdate()
                     }
-
-                    # --- Addon suelto (.wim / .tpk / .bpk / .reg) ---
-                    $item = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'addons.state_pending')); $item.Name = 'PENDING'
-                    $item.SubItems.Add([System.IO.Path]::GetFileName($file)) | Out-Null
-                    $item.SubItems.Add([System.IO.Path]::GetExtension($file).ToUpper()) | Out-Null
-                    $item.SubItems.Add($file) | Out-Null
-                    $item.ForeColor = $ColorEspera
-                    $item.Tag = $file
-                    $lv.Items.Add($item) | Out-Null
                 }
-                $lv.EndUpdate()
+            } finally {
+                $ofd.Dispose()
             }
         })
 
         $btnRemoveItem.Add_Click({
-            foreach ($item in $lv.SelectedItems) { $lv.Items.Remove($item) }
+            if ($lv.SelectedItems.Count -eq 0) { return }
+            $toRemove = @($lv.SelectedItems)
+            $lv.BeginUpdate()
+            try {
+                foreach ($item in $toRemove) { $lv.Items.Remove($item) }
+            } finally {
+                $lv.EndUpdate()
+            }
         })
 
         $btnInstall.Add_Click({
@@ -779,7 +835,7 @@ function Show-Addons-GUI {
 
                         $fileName = $item.SubItems[1].Text.ToLower()
 
-                        # --- CONDICION 1: FILTRO DE ARQUITECTURA (x86 / x64 / ARM64, mutuamente excluyentes) ---
+                        # --- CONDICION 1: FILTRO DE ARQUITECTURA (x86 / x64 / ARM64, soporta paquetes multi-arch) ---
                         $is64BitFile = $fileName -match "(\b|_|\.|-)(x64|64-?bit|amd64)(\b|_|\.|-)"
                         $is32BitFile = $fileName -match "(\b|_|\.|-)(x86|32-?bit)(\b|_|\.|-)"
                         $isArm64File = $fileName -match "(\b|_|\.|-)(arm64|aarch64)(\b|_|\.|-)"
@@ -787,12 +843,24 @@ function Show-Addons-GUI {
                         $archMismatch = $false
                         $archReason   = ""
                         switch ($targetArch) {
-                            "x86"   { if ($is64BitFile)  { $archMismatch = $true; $archReason = Get-AIOString 'addons.arch_only_x64' }
-                                      elseif ($isArm64File) { $archMismatch = $true; $archReason = Get-AIOString 'addons.arch_only_arm64' } }
-                            "x64"   { if ($is32BitFile)  { $archMismatch = $true; $archReason = Get-AIOString 'addons.arch_only_x86' }
-                                      elseif ($isArm64File) { $archMismatch = $true; $archReason = Get-AIOString 'addons.arch_only_arm64' } }
-                            "ARM64" { if ($is32BitFile)  { $archMismatch = $true; $archReason = Get-AIOString 'addons.arch_only_x86' }
-                                      elseif ($is64BitFile) { $archMismatch = $true; $archReason = Get-AIOString 'addons.arch_only_x64' } }
+                            "x86" {
+                                if (-not $is32BitFile) {
+                                    if ($is64BitFile)     { $archMismatch = $true; $archReason = Get-AIOString 'addons.arch_only_x64' }
+                                    elseif ($isArm64File) { $archMismatch = $true; $archReason = Get-AIOString 'addons.arch_only_arm64' }
+                                }
+                            }
+                            "x64" {
+                                if (-not $is64BitFile) {
+                                    if ($is32BitFile)     { $archMismatch = $true; $archReason = Get-AIOString 'addons.arch_only_x86' }
+                                    elseif ($isArm64File) { $archMismatch = $true; $archReason = Get-AIOString 'addons.arch_only_arm64' }
+                                }
+                            }
+                            "ARM64" {
+                                if (-not $isArm64File) {
+                                    if ($is32BitFile)     { $archMismatch = $true; $archReason = Get-AIOString 'addons.arch_only_x86' }
+                                    elseif ($is64BitFile) { $archMismatch = $true; $archReason = Get-AIOString 'addons.arch_only_x64' }
+                                }
+                            }
                         }
 
                         if ($archMismatch) {

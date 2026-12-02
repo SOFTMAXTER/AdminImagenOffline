@@ -63,13 +63,19 @@ function Show-Services-Offline-GUI {
         return 
     }
 
-    # 3. Montar Hives
-    if (-not (Mount-Hives)) { return }
+    # 3. Montar Hives (solo SYSTEM es necesario para gestionar servicios)
+    if (-not (Mount-Hives -Hives @('SYSTEM'))) { return }
 
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     Add-Type -AssemblyName System.Collections
 
+    $script:ServicesHivesUnmounted = $false
+    $form = $null
+    $toolTip = $null
+    $globalListViews = $null
+
+    try {
     # 4. Configuracion del Formulario
     $form = New-Object System.Windows.Forms.Form
     $form.Text = Get-AIOString 'servicios.form_title' $Script:MOUNT_DIR
@@ -239,22 +245,25 @@ function Show-Services-Offline-GUI {
                 $ctrlSet = Get-OfflineControlSet 
                 $regPath = "Registry::HKLM\OfflineSystem\$ctrlSet\Services\$($svc.Name)"
                 $currentStart = "No Encontrado"
+                $stateCode = "NOT_FOUND"
                 $isDisabled = $false
                 
                 if (Test-Path -LiteralPath $regPath) {
-                    $val = (Get-ItemProperty -Path $regPath -Name "Start" -ErrorAction SilentlyContinue).Start
+                    $val = (Get-ItemProperty -LiteralPath $regPath -Name "Start" -ErrorAction SilentlyContinue).Start
                     
                     if ($val -eq 4) { 
                         $currentStart = "Deshabilitado"
+                        $stateCode = "DISABLED"
                         $isDisabled = $true
                     }
-                    elseif ($val -eq 2) { $currentStart = "Automatico" }
-                    elseif ($val -eq 3) { $currentStart = "Manual" }
-                    else { $currentStart = "Desconocido ($val)" }
+                    elseif ($val -eq 2) { $currentStart = "Automatico"; $stateCode = "AUTOMATIC" }
+                    elseif ($val -eq 3) { $currentStart = "Manual"; $stateCode = "MANUAL" }
+                    else { $currentStart = "Desconocido ($val)"; $stateCode = "UNKNOWN" }
                 }
 
                 $item = New-Object System.Windows.Forms.ListViewItem($svc.Name)
-                $item.SubItems.Add($currentStart) | Out-Null
+                $subState = $item.SubItems.Add($currentStart)
+                $subState.Tag = $stateCode
                 
                 # Traducir DefaultStartupType del ingles al espanol para mostrar
                 $defDisplay = $svc.DefaultStartupType
@@ -269,7 +278,7 @@ function Show-Services-Offline-GUI {
                 if ($isDisabled) {
                     $item.ForeColor = [System.Drawing.Color]::LightGreen
                     $item.Checked = $false 
-                } elseif ($currentStart -eq "No Encontrado") {
+                } elseif ($stateCode -eq "NOT_FOUND") {
                     $item.ForeColor = [System.Drawing.Color]::Gray
                     $item.Checked = $false 
                 } else {
@@ -326,21 +335,29 @@ function Show-Services-Offline-GUI {
         $errCount = 0
         $count = 0
 
+        $ctrlSetProc = Get-OfflineControlSet
+        $servicesBaseSubKey = "OfflineSystem\$ctrlSetProc\Services"
+        $servicesRootKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($servicesBaseSubKey, $false)
+        $swUi = [Diagnostics.Stopwatch]::StartNew()
+        $lastUiMs = -1000L
+
         try {
             foreach ($item in $allChecked) {
-                [System.Windows.Forms.Application]::DoEvents()
-
-                $svcObj = $item.Tag 
+                $svcObj = $item.Tag
                 $svcName = $svcObj.Name
-                $ctrlSetProc = Get-OfflineControlSet
-                $regPath = "Registry::HKLM\OfflineSystem\$ctrlSetProc\Services\$svcName"
-                
-                $lblStatus.Text = Get-AIOString 'servicios.status_processing' $actionTxt $svcName
-                $form.Refresh()
+                $svcSubKey = "$servicesBaseSubKey\$svcName"
+                $regPath = "Registry::HKLM\$svcSubKey"
+
+                if (($swUi.ElapsedMilliseconds - $lastUiMs) -ge 100 -or $count -eq 0) {
+                    $lblStatus.Text = Get-AIOString 'servicios.status_processing' $actionTxt $svcName
+                    $form.Refresh()
+                    [System.Windows.Forms.Application]::DoEvents()
+                    $lastUiMs = $swUi.ElapsedMilliseconds
+                }
 
                 # Determinar Valor
-                $targetVal = 3 
-                
+                $targetVal = 3
+
                 if ($Mode -eq 'Disable') {
                     $targetVal = 4
                 } else {
@@ -354,67 +371,142 @@ function Show-Services-Offline-GUI {
 
                 Write-Log -LogLevel INFO -Message "ServiceManager: Procesando [$svcName] -> Target Start Value: $targetVal"
 
-                Unlock-Single-Key -SubKeyPath ($regPath -replace "^Registry::HKLM\\", "")
-
+                $svcKey = $null
                 try {
-                    if (-not (Test-Path -LiteralPath $regPath)) { throw (Get-AIOString 'errors.e306') }
-                    
-                    Set-ItemProperty -Path $regPath -Name "Start" -Value $targetVal -Type DWord -Force -ErrorAction Stop
-                    
-                    if ($Mode -eq 'Disable') {
-                        $item.SubItems[1].Text = Get-AIOString 'servicios.state_disabled'
-                        $item.ForeColor = [System.Drawing.Color]::LightGreen
-                    } else {
-                        $restoredText = if ($targetVal -eq 2) { "Automatico" } else { "Manual" }
-                        $item.SubItems[1].Text = Get-AIOString 'servicios.state_restored_fmt' $restoredText
-                        $item.ForeColor = [System.Drawing.Color]::Cyan
+                    if ($null -eq $servicesRootKey) {
+                        throw "No se pudo abrir la rama de servicios offline ($servicesBaseSubKey)."
                     }
-                    
-                    $item.Checked = $false
-                    $successCount++
-                    Write-Log -LogLevel INFO -Message "ServiceManager: [$svcName] modificado exitosamente via PowerShell nativo."
 
-                } catch {
-                    Write-Log -LogLevel WARN -Message "ServiceManager: Fallo API nativa para [$svcName] - $($_.Exception.Message). Usando fallback reg.exe..."
-                    
-                    $cmdRegPath = $regPath -replace "^Registry::", ""
-                    $proc = Start-Process reg.exe -ArgumentList "add `"$cmdRegPath`" /v Start /t REG_DWORD /d $targetVal /f" -PassThru -WindowStyle Hidden -Wait
-                    
-                    if ($proc.ExitCode -eq 0) {
+                    # Fast-path .NET: intentar abrir y escribir directamente, con fallback a reg.exe si falla el acceso o la API.
+                    $exists = $true
+                    $updatedViaNet = $false
+                    try {
+                        try {
+                            $svcKey = $servicesRootKey.OpenSubKey($svcName, $true)
+                            if ($null -eq $svcKey) {
+                                $exists = $false
+                            }
+                        } catch [System.UnauthorizedAccessException], [System.Security.SecurityException] {
+                            Unlock-Single-Key -SubKeyPath $svcSubKey
+                            $svcKey = $servicesRootKey.OpenSubKey($svcName, $true)
+                            if ($null -eq $svcKey) {
+                                $exists = $false
+                            }
+                        }
+
+                        if ($exists) {
+                            if ($null -eq $svcKey) { throw "No se pudo abrir '$svcSubKey' con permisos de escritura." }
+                            $svcKey.SetValue("Start", [int]$targetVal, [Microsoft.Win32.RegistryValueKind]::DWord)
+                            $updatedViaNet = $true
+                        }
+                    } catch {
+                        Write-Log -LogLevel WARN -Message "ServiceManager: Fallo API nativa para [$svcName] - $($_.Exception.Message). Usando fallback reg.exe..."
+                        if ($null -ne $svcKey) { $svcKey.Dispose(); $svcKey = $null }
+
+                        $checkKey = $null
+                        $keyConfirmedMissing = $false
+                        try {
+                            $checkKey = $servicesRootKey.OpenSubKey($svcName, $false)
+                            if ($null -eq $checkKey) { $keyConfirmedMissing = $true }
+                        } catch {
+                            # Si la lectura tambien falla por permisos, continuar al fallback reg.exe
+                        } finally {
+                            if ($null -ne $checkKey) { $checkKey.Dispose(); $checkKey = $null }
+                        }
+
+                        if ($keyConfirmedMissing) {
+                            $exists = $false
+                        } else {
+                            $cmdRegPath = "HKLM\$svcSubKey"
+                            $proc = $null
+                            $regExitCode = -1
+                            try {
+                                $proc = Start-Process reg.exe -ArgumentList "add `"$cmdRegPath`" /v Start /t REG_DWORD /d $targetVal /f" -PassThru -WindowStyle Hidden -Wait
+                                if ($null -ne $proc) { $regExitCode = $proc.ExitCode }
+                            } finally {
+                                if ($null -ne $proc) { $proc.Dispose() }
+                            }
+
+                            if ($regExitCode -eq 0) {
+                                if ($Mode -eq 'Disable') {
+                                    $item.SubItems[1].Text = Get-AIOString 'servicios.state_disabled'
+                                    $item.SubItems[1].Tag  = "DISABLED"
+                                    $item.ForeColor = [System.Drawing.Color]::LightGreen
+                                } else {
+                                    $item.SubItems[1].Text = Get-AIOString 'servicios.state_restored'
+                                    $item.SubItems[1].Tag  = "RESTORED"
+                                    $item.ForeColor = [System.Drawing.Color]::Cyan
+                                }
+                                $item.Checked = $false
+                                $successCount++
+                                Write-Log -LogLevel INFO -Message "ServiceManager: [$svcName] modificado exitosamente usando Fallback (reg.exe)."
+                            } else {
+                                $errCount++
+                                $item.ForeColor = [System.Drawing.Color]::Red
+                                $item.SubItems[1].Text = Get-AIOString 'servicios.state_access_error'
+                                $item.SubItems[1].Tag  = "ERROR"
+                                Write-Log -LogLevel ERROR -Message "ServiceManager: Falla critica para [$svcName]. Fallback reg.exe devolvio codigo: $regExitCode"
+                            }
+                        }
+                    }
+
+                    if (-not $exists) {
+                        Write-Log -LogLevel WARN -Message "ServiceManager: Servicio [$svcName] no existe en la imagen offline ($regPath). Se omite para evitar crear una clave incompleta."
+                        $item.SubItems[1].Tag = "NOT_FOUND"
+                        $item.ForeColor = [System.Drawing.Color]::Gray
+                        $item.Checked = $false
+                    } elseif ($updatedViaNet) {
                         if ($Mode -eq 'Disable') {
                             $item.SubItems[1].Text = Get-AIOString 'servicios.state_disabled'
+                            $item.SubItems[1].Tag  = "DISABLED"
                             $item.ForeColor = [System.Drawing.Color]::LightGreen
                         } else {
-                            $item.SubItems[1].Text = Get-AIOString 'servicios.state_restored'
+                            $restoredText = if ($targetVal -eq 2) { "Automatico" } else { "Manual" }
+                            $item.SubItems[1].Text = Get-AIOString 'servicios.state_restored_fmt' $restoredText
+                            $item.SubItems[1].Tag  = "RESTORED"
                             $item.ForeColor = [System.Drawing.Color]::Cyan
                         }
+
                         $item.Checked = $false
                         $successCount++
-                        Write-Log -LogLevel INFO -Message "ServiceManager: [$svcName] modificado exitosamente usando Fallback (reg.exe)."
-                    } else {
-                        $errCount++
-                        $item.ForeColor = [System.Drawing.Color]::Red
-                        $item.SubItems[1].Text = Get-AIOString 'servicios.state_access_error'
-                        Write-Log -LogLevel ERROR -Message "ServiceManager: Falla critica para [$svcName]. Fallback reg.exe devolvio codigo: $($proc.ExitCode)"
+                        Write-Log -LogLevel INFO -Message "ServiceManager: [$svcName] modificado exitosamente via .NET RegistryKey."
                     }
+                } catch {
+                    $errCount++
+                    $item.ForeColor = [System.Drawing.Color]::Red
+                    $item.SubItems[1].Text = Get-AIOString 'servicios.state_access_error'
+                    $item.SubItems[1].Tag  = "ERROR"
+                    Write-Log -LogLevel ERROR -Message "ServiceManager: Error inesperado procesando servicio [$svcName] - $($_.Exception.Message)"
                 } finally {
-                    Restore-KeyOwner -KeyPath $regPath
+                    if ($null -ne $svcKey) { $svcKey.Dispose(); $svcKey = $null }
                     # Contar el objeto solo despues de terminar su procesamiento.
                     $count++
                     $progressBar.Value = [Math]::Min($count, $progressBar.Maximum)
-                    $form.Refresh()
-                    [System.Windows.Forms.Application]::DoEvents()
+                    if (($swUi.ElapsedMilliseconds - $lastUiMs) -ge 100 -or $count -eq $allChecked.Count) {
+                        $lastUiMs = $swUi.ElapsedMilliseconds
+                        $form.Refresh()
+                        [System.Windows.Forms.Application]::DoEvents()
+                    }
                 }
+            }
+
+            if ($Script:SDDL_Backups.Count -gt 0) {
+                Restore-AllOfflineSDDL
             }
 
             Write-Log -LogLevel ACTION -Message "ServiceManager: Proceso finalizado. Exitos: $successCount | Errores: $errCount"
             $lblStatus.Text = Get-AIOString 'servicios.status_done'
+            $form.Refresh()
             [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'servicios.msg_report' $successCount $errCount), (Get-AIOString 'servicios.report_title'), 'OK', 'Information')
 
         } catch {
             Write-Log -LogLevel ERROR -Message "ServiceManager: Error inesperado durante el proceso - $($_.Exception.Message)"
             [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'servicios.msg_unexpected_err' $_.Exception.Message), (Get-AIOString 'common.error_title'), 'OK', 'Error')
         } finally {
+            if ($null -ne $servicesRootKey) { $servicesRootKey.Dispose(); $servicesRootKey = $null }
+            if ($Script:SDDL_Backups.Count -gt 0) {
+                try { Restore-AllOfflineSDDL } catch {}
+            }
             $progressBar.Visible = $false
             $form.Cursor = [System.Windows.Forms.Cursors]::Default
             $btnSelectAll.Enabled = $true
@@ -429,7 +521,7 @@ function Show-Services-Offline-GUI {
         if ($currentTab) {
             $lv = $currentTab.Controls[0]
             foreach ($item in $lv.Items) {
-                if ($item.SubItems[1].Text -notmatch "Deshabilitado|No Encontrado") {
+                if ($item.SubItems[1].Tag -notin @("DISABLED", "NOT_FOUND")) {
                     $item.Checked = $true
                 }
             }
@@ -460,27 +552,37 @@ function Show-Services-Offline-GUI {
             $lblStatus.Text = Get-AIOString 'servicios.status_unloading_hives'
             $form.Refresh()
             Start-Sleep -Milliseconds 500
-            Unmount-Hives
+            if (-not $script:ServicesHivesUnmounted) {
+                $script:ServicesHivesUnmounted = $true
+                Unmount-Hives
+            }
         }
     })
 
     $form.ShowDialog() | Out-Null
-
-    if ($null -ne $globalListViews) {
-        foreach ($lv in $globalListViews) {
-            if ($null -ne $lv.SmallImageList) { 
-                $lv.SmallImageList.Dispose() 
+    } finally {
+        try {
+            if (-not $script:ServicesHivesUnmounted) {
+                $script:ServicesHivesUnmounted = $true
+                Unmount-Hives
             }
-            $lv.Dispose()
+        } finally {
+            if ($null -ne $globalListViews) {
+                foreach ($lv in $globalListViews) {
+                    if ($null -ne $lv.SmallImageList) { 
+                        $lv.SmallImageList.Dispose() 
+                    }
+                    $lv.Dispose()
+                }
+                $globalListViews.Clear()
+                $globalListViews = $null
+            }
+
+            if ($null -ne $toolTip) { $toolTip.Dispose() }
+            if ($null -ne $form) { $form.Dispose() }
+
+            [GC]::Collect()
+            [GC]::WaitForPendingFinalizers()
         }
-        $globalListViews.Clear()
-        $globalListViews = $null
     }
-
-    if ($null -ne $toolTip) { $toolTip.Dispose() }
-
-    $form.Dispose()
-
-    [GC]::Collect()
-    [GC]::WaitForPendingFinalizers()
 }

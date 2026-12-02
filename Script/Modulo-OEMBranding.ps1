@@ -43,6 +43,9 @@
 
 function Show-OEMBranding-GUI {
 
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+
     # ------------------------------------------------------------------
     # 1. Validacion de imagen montada y montaje de hives
     # ------------------------------------------------------------------
@@ -53,36 +56,33 @@ function Show-OEMBranding-GUI {
     }
 
     Write-Log -LogLevel INFO -Message "OEM_Branding: Solicitando montaje de colmenas de registro..."
-    if (-not (Mount-Hives)) { return }
+    if (-not (Mount-Hives -Hives @('SOFTWARE', 'USER'))) { return }
 
-    $script:isOemApplying = $false
+    $script:isOemApplying     = $false
+    $script:OemHivesUnmounted = $false
+    $form      = $null
+    $picWall   = $null
+    $picLock   = $null
+    $picAvatar = $null
 
+    try {
     # ------------------------------------------------------------------
-    # Helper del Modulo: Escritura atomica en clave de registro offline
+    # Helper del Modulo: Escritura atomica en clave de registro offline (fast-path .NET)
     # ------------------------------------------------------------------
     function Set-OfflineKey {
         param(
             [string]$SubPath,
             [hashtable]$Values
         )
-        $psPath = "HKLM:\$SubPath"
-        try {
-            Unlock-OfflineKey -KeyPath $psPath
-            if (-not (Test-Path $psPath)) {
-                New-Item -Path $psPath -Force -ErrorAction Stop | Out-Null
+        if ($SubPath -match '^OfflineUser(\\|$)') {
+            $userCheck = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('OfflineUser', $false)
+            if ($null -eq $userCheck) {
+                Write-Log -LogLevel WARN -Message "OEM_Branding: Colmena OfflineUser no esta montada (imagen WinPE/Boot). Se omite $SubPath."
+                return
             }
-            foreach ($kv in $Values.GetEnumerator()) {
-                Set-ItemProperty `
-                    -Path  $psPath `
-                    -Name  $kv.Key `
-                    -Value $kv.Value.Value `
-                    -Type  $kv.Value.Type `
-                    -Force `
-                    -ErrorAction Stop
-            }
-        } finally {
-            Restore-KeyOwner -KeyPath $psPath
+            $userCheck.Dispose()
         }
+        Set-AIOOfflineRegistryValues -SubPath $SubPath -Values $Values
     }
 
     # ------------------------------------------------------------------
@@ -518,61 +518,76 @@ function Show-OEMBranding-GUI {
 
     $btnWall.Add_Click({
         $ofd = New-Object System.Windows.Forms.OpenFileDialog
-        $ofd.Filter = Get-AIOString 'oem.filter_images'
-        if ($ofd.ShowDialog() -eq 'OK') {
-            $txtWall.Text = $ofd.FileName
-            try {
-                if ($null -ne $picWall.Image) { $picWall.Image.Dispose() }
-                $bytes = [System.IO.File]::ReadAllBytes($ofd.FileName)
-                $ms = [System.IO.MemoryStream]::new($bytes)
+        try {
+            $ofd.Filter = Get-AIOString 'oem.filter_images'
+            if ($ofd.ShowDialog() -eq 'OK') {
+                $txtWall.Text = $ofd.FileName
                 try {
-                    $tmpImg = [System.Drawing.Image]::FromStream($ms)
-                    $picWall.Image = New-Object System.Drawing.Bitmap($tmpImg)
-                    $tmpImg.Dispose()
-                } finally {
-                    $ms.Dispose()
-                }
-            } catch {}
+                    if ($null -ne $picWall.Image) { $oldImg = $picWall.Image; $picWall.Image = $null; $oldImg.Dispose() }
+                    $bytes = [System.IO.File]::ReadAllBytes($ofd.FileName)
+                    $ms = [System.IO.MemoryStream]::new($bytes)
+                    $tmpImg = $null
+                    try {
+                        $tmpImg = [System.Drawing.Image]::FromStream($ms)
+                        $picWall.Image = New-Object System.Drawing.Bitmap($tmpImg)
+                    } finally {
+                        if ($null -ne $tmpImg) { $tmpImg.Dispose() }
+                        $ms.Dispose()
+                    }
+                } catch {}
+            }
+        } finally {
+            $ofd.Dispose()
         }
     })
 
     $btnLock.Add_Click({
         $ofd = New-Object System.Windows.Forms.OpenFileDialog
-        $ofd.Filter = Get-AIOString 'oem.filter_images'
-        if ($ofd.ShowDialog() -eq 'OK') {
-            $txtLock.Text = $ofd.FileName
-            try {
-                if ($null -ne $picLock.Image) { $picLock.Image.Dispose() }
-                $bytes = [System.IO.File]::ReadAllBytes($ofd.FileName)
-                $ms = [System.IO.MemoryStream]::new($bytes)
+        try {
+            $ofd.Filter = Get-AIOString 'oem.filter_images'
+            if ($ofd.ShowDialog() -eq 'OK') {
+                $txtLock.Text = $ofd.FileName
                 try {
-                    $tmpImg = [System.Drawing.Image]::FromStream($ms)
-                    $picLock.Image = New-Object System.Drawing.Bitmap($tmpImg)
-                    $tmpImg.Dispose()
-                } finally {
-                    $ms.Dispose()
-                }
-            } catch {}
+                    if ($null -ne $picLock.Image) { $oldImg = $picLock.Image; $picLock.Image = $null; $oldImg.Dispose() }
+                    $bytes = [System.IO.File]::ReadAllBytes($ofd.FileName)
+                    $ms = [System.IO.MemoryStream]::new($bytes)
+                    $tmpImg = $null
+                    try {
+                        $tmpImg = [System.Drawing.Image]::FromStream($ms)
+                        $picLock.Image = New-Object System.Drawing.Bitmap($tmpImg)
+                    } finally {
+                        if ($null -ne $tmpImg) { $tmpImg.Dispose() }
+                        $ms.Dispose()
+                    }
+                } catch {}
+            }
+        } finally {
+            $ofd.Dispose()
         }
     })
 
     $btnAvatar.Add_Click({
         $ofd = New-Object System.Windows.Forms.OpenFileDialog
-        $ofd.Filter = Get-AIOString 'oem.filter_images'
-        if ($ofd.ShowDialog() -eq 'OK') {
-            $txtAvatar.Text = $ofd.FileName
-            try {
-                if ($null -ne $picAvatar.Image) { $picAvatar.Image.Dispose() }
-                $bytes = [System.IO.File]::ReadAllBytes($ofd.FileName)
-                $ms = [System.IO.MemoryStream]::new($bytes)
+        try {
+            $ofd.Filter = Get-AIOString 'oem.filter_images'
+            if ($ofd.ShowDialog() -eq 'OK') {
+                $txtAvatar.Text = $ofd.FileName
                 try {
-                    $tmpImg = [System.Drawing.Image]::FromStream($ms)
-                    $picAvatar.Image = New-Object System.Drawing.Bitmap($tmpImg)
-                    $tmpImg.Dispose()
-                } finally {
-                    $ms.Dispose()
-                }
-            } catch {}
+                    if ($null -ne $picAvatar.Image) { $oldImg = $picAvatar.Image; $picAvatar.Image = $null; $oldImg.Dispose() }
+                    $bytes = [System.IO.File]::ReadAllBytes($ofd.FileName)
+                    $ms = [System.IO.MemoryStream]::new($bytes)
+                    $tmpImg = $null
+                    try {
+                        $tmpImg = [System.Drawing.Image]::FromStream($ms)
+                        $picAvatar.Image = New-Object System.Drawing.Bitmap($tmpImg)
+                    } finally {
+                        if ($null -ne $tmpImg) { $tmpImg.Dispose() }
+                        $ms.Dispose()
+                    }
+                } catch {}
+            }
+        } finally {
+            $ofd.Dispose()
         }
     })
 
@@ -617,20 +632,20 @@ function Show-OEMBranding-GUI {
 
             # ── CREACION DE DIRECTORIOS AISLADOS (WRP Bypass) ───────────────
             $corpDir = Join-Path $Script:MOUNT_DIR "Windows\Web\Wallpaper\Corporate"
-            if (-not (Test-Path $corpDir)) { New-Item -Path $corpDir -ItemType Directory -Force | Out-Null }
+            if (-not (Test-Path -LiteralPath $corpDir)) { New-Item -Path $corpDir -ItemType Directory -Force | Out-Null }
 
             $setupScriptsDir = Join-Path $Script:MOUNT_DIR "Windows\Setup\Scripts"
-            if (-not (Test-Path $setupScriptsDir)) { New-Item -Path $setupScriptsDir -ItemType Directory -Force | Out-Null }
+            if (-not (Test-Path -LiteralPath $setupScriptsDir)) { New-Item -Path $setupScriptsDir -ItemType Directory -Force | Out-Null }
 
             $wallInternal   = $null
             $lockInternal   = $null
             $avatarInternal = $null
 
             # ── Bloque 1: Fondo de escritorio (Inyeccion Zero-GPO via OEM.Theme) ──────
-            if ($txtWall.Text -and -not (Test-Path $txtWall.Text)) {
+            if ($txtWall.Text -and -not (Test-Path -LiteralPath $txtWall.Text)) {
                 Write-Log -LogLevel WARN -Message "OEM_Branding: Wallpaper seleccionado ya no existe en disco ($($txtWall.Text)). Se omite."
             }
-            if ($txtWall.Text -and (Test-Path $txtWall.Text)) {
+            if ($txtWall.Text -and (Test-Path -LiteralPath $txtWall.Text)) {
                 $lblStatus.Text = Get-AIOString 'oem.status_oem_theme'
                 $form.Refresh()
 
@@ -638,7 +653,7 @@ function Show-OEMBranding-GUI {
                 $wallName     = "background$wallExt"
                 $wallInternal = "C:\Windows\Web\Wallpaper\Corporate\$wallName"
 
-                Copy-Item -Path $txtWall.Text -Destination (Join-Path $corpDir $wallName) -Force -ErrorAction Stop
+                Copy-Item -LiteralPath $txtWall.Text -Destination (Join-Path $corpDir $wallName) -Force -ErrorAction Stop
 
                 # Perfil Default: claves directas de escritorio (garantia independiente de oem.theme)
                 # oem.theme necesita que CurrentTheme apunte a el para auto-aplicarse;
@@ -654,7 +669,7 @@ function Show-OEMBranding-GUI {
 
                 # ── Crear oem.theme en el perfil Default ──────────────────────
                 $themeDir = Join-Path $Script:MOUNT_DIR "Users\Default\AppData\Local\Microsoft\Windows\Themes"
-                if (-not (Test-Path $themeDir)) {
+                if (-not (Test-Path -LiteralPath $themeDir)) {
                     New-Item -Path $themeDir -ItemType Directory -Force | Out-Null
                 }
 
@@ -737,30 +752,32 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
                         "InstallTheme"      = @{ Value = ""; Type = "String" }
                         "InstallThemeLight" = @{ Value = ""; Type = "String" }
                     }
-                Set-OfflineKey `
-                    -SubPath "OfflineSoftware\WOW6432Node\Microsoft\Windows\CurrentVersion\Themes" `
-                    -Values @{
-                        "InstallTheme" = @{ Value = ""; Type = "String" }
-                    }
-                Write-Log -LogLevel INFO -Message "OEM_Branding: InstallTheme/InstallThemeLight suprimidos en SOFTWARE y WOW6432Node"
+                if (Test-Path -LiteralPath (Join-Path $Script:MOUNT_DIR "Windows\SysWOW64")) {
+                    Set-OfflineKey `
+                        -SubPath "OfflineSoftware\WOW6432Node\Microsoft\Windows\CurrentVersion\Themes" `
+                        -Values @{
+                            "InstallTheme" = @{ Value = ""; Type = "String" }
+                        }
+                }
+                Write-Log -LogLevel INFO -Message "OEM_Branding: InstallTheme/InstallThemeLight suprimidos en SOFTWARE (y WOW6432Node si es 64-bit)"
             }
 
             # ── Bloque 2: Pantalla de bloqueo (Motor C# Nativo via Active Setup o Preparación CSP) ──────
-            if ($txtLock.Text -and -not (Test-Path $txtLock.Text)) {
+            if ($txtLock.Text -and -not (Test-Path -LiteralPath $txtLock.Text)) {
                 Write-Log -LogLevel WARN -Message "OEM_Branding: Lock Screen seleccionada ya no existe en disco ($($txtLock.Text)). Se omite."
             }
-            if ($txtLock.Text -and (Test-Path $txtLock.Text)) {
+            if ($txtLock.Text -and (Test-Path -LiteralPath $txtLock.Text)) {
                 
                 $lockExt      = [System.IO.Path]::GetExtension($txtLock.Text)
                 $lockName     = "lockscreen$lockExt"
 
                 $screenDir = Join-Path $Script:MOUNT_DIR "Windows\Web\Screen\Corporate"
-                if (-not (Test-Path $screenDir)) { New-Item -Path $screenDir -ItemType Directory -Force | Out-Null }
+                if (-not (Test-Path -LiteralPath $screenDir)) { New-Item -Path $screenDir -ItemType Directory -Force | Out-Null }
 
-                $lockInternal = "C:\Windows\Web\Screen\Corporate\$lockName"
+                $lockTarget = "C:\Windows\Web\Screen\Corporate\$lockName"
 
                 # Copia aislada del recurso visual en su directorio correcto (Bypass WRP)
-                Copy-Item -Path $txtLock.Text -Destination (Join-Path $screenDir $lockName) -Force -ErrorAction Stop
+                Copy-Item -LiteralPath $txtLock.Text -Destination (Join-Path $screenDir $lockName) -Force -ErrorAction Stop
 
                 # Desactivar Windows Spotlight preventivamente
                 Set-OfflineKey `
@@ -773,6 +790,7 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
 
                 # CONDICIÓN AÑADIDA: Saltar el motor Active Setup si se usa Bloqueo Corporativo (CSP/GPO)
                 if ($chkForcePolicy.Checked) {
+                    $lockInternal = $lockTarget
                     $lblStatus.Text = Get-AIOString 'oem.status_lock_csp'
                     $form.Refresh()
                     Write-Log -LogLevel INFO -Message "OEM_Branding: Bloque 2 (Active Setup) saltado por directiva GPO/CSP. Imagen copiada a $lockInternal."
@@ -783,20 +801,20 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
                     $toolsDir  = Join-Path $parentDir "Tools"
                     $zipSource = Join-Path $toolsDir "SetLockScreen.zip"
 
-                    if (-not (Test-Path $zipSource)) {
+                    if (-not (Test-Path -LiteralPath $zipSource)) {
                         Write-Log -LogLevel ERROR -Message "OEM_Branding: SetLockScreen.zip no encontrado. Se omite LockScreen."
                     } else {
                         $lblStatus.Text = Get-AIOString 'oem.status_lock_active'
                         $form.Refresh()
 
                         $corpITDir = Join-Path $Script:MOUNT_DIR "Program Files\CorporateIT"
-                        if (-not (Test-Path $corpITDir)) { New-Item -Path $corpITDir -ItemType Directory -Force | Out-Null }
+                        if (-not (Test-Path -LiteralPath $corpITDir)) { New-Item -Path $corpITDir -ItemType Directory -Force | Out-Null }
                         
                         Write-Log -LogLevel INFO -Message "OEM_Branding: Descomprimiendo SetLockScreen.zip en $corpITDir"
-                        Expand-Archive -Path $zipSource -DestinationPath $corpITDir -Force -ErrorAction Stop
+                        Expand-Archive -LiteralPath $zipSource -DestinationPath $corpITDir -Force -ErrorAction Stop
 
                         $guid = "{C2A53B10-8CFC-4D99-8D1F-C04B0B4C4B5C}"
-                        $stubPathValue = "C:\Program Files\CorporateIT\SetLockScreen.exe"
+                        $stubPathValue = '"C:\Program Files\CorporateIT\SetLockScreen.exe"'
 
                         Set-OfflineKey `
                             -SubPath "OfflineSoftware\Microsoft\Active Setup\Installed Components\$guid" `
@@ -806,6 +824,7 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
                                 "Version"     = @{ Value = "1,0,0,0"; Type = "String" }
                             }
                             
+                        $lockInternal = $lockTarget
                         Write-Log -LogLevel INFO -Message "OEM_Branding: Active Setup configurado."
                     }
                 }
@@ -849,15 +868,15 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
             }
 
             # ── Bloque 5: Foto de perfil de usuario (Escalado GDI+ Parcheado) ─────────
-            if ($txtAvatar.Text -and -not (Test-Path $txtAvatar.Text)) {
+            if ($txtAvatar.Text -and -not (Test-Path -LiteralPath $txtAvatar.Text)) {
                 Write-Log -LogLevel WARN -Message "OEM_Branding: Foto de perfil seleccionada ya no existe en disco ($($txtAvatar.Text)). Se omite."
             }
-            if ($txtAvatar.Text -and (Test-Path $txtAvatar.Text)) {
+            if ($txtAvatar.Text -and (Test-Path -LiteralPath $txtAvatar.Text)) {
                 $lblStatus.Text = Get-AIOString 'oem.status_avatar'
                 $form.Refresh()
 
                 $avatarDestDir = Join-Path $Script:MOUNT_DIR "ProgramData\Microsoft\User Account Pictures"
-                if (-not (Test-Path $avatarDestDir)) { New-Item -Path $avatarDestDir -ItemType Directory -Force | Out-Null }
+                if (-not (Test-Path -LiteralPath $avatarDestDir)) { New-Item -Path $avatarDestDir -ItemType Directory -Force | Out-Null }
 
                 Add-Type -AssemblyName System.Drawing
                 $srcBmp = $null
@@ -879,35 +898,47 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
 
                     $tamanos = @(32, 40, 48, 192)
                     foreach ($sz in $tamanos) {
-                        $dst = [System.Drawing.Bitmap]::new($sz, $sz)
-                        $g   = [System.Drawing.Graphics]::FromImage($dst)
-                        $g.Clear([System.Drawing.Color]::White)
-                        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-                        $g.SmoothingMode     = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
-                        $g.PixelOffsetMode   = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-                        $destRect = New-Object System.Drawing.Rectangle(0, 0, $sz, $sz)
-                        $g.DrawImage($srcBmp, $destRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
-                        $g.Dispose()
-                        $dst.Save((Join-Path $avatarDestDir "user-$sz.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-                        $dst.Dispose()
+                        $dst = $null
+                        $g   = $null
+                        try {
+                            $dst = [System.Drawing.Bitmap]::new($sz, $sz)
+                            $g   = [System.Drawing.Graphics]::FromImage($dst)
+                            $g.Clear([System.Drawing.Color]::White)
+                            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                            $g.SmoothingMode     = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+                            $g.PixelOffsetMode   = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                            $destRect = New-Object System.Drawing.Rectangle(0, 0, $sz, $sz)
+                            $g.DrawImage($srcBmp, $destRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+                            $g.Dispose(); $g = $null
+                            $dst.Save((Join-Path $avatarDestDir "user-$sz.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+                        } finally {
+                            if ($null -ne $g)   { $g.Dispose() }
+                            if ($null -ne $dst) { $dst.Dispose() }
+                        }
                     }
 
-                    $dstBase = [System.Drawing.Bitmap]::new(448, 448)
-                    $gBase   = [System.Drawing.Graphics]::FromImage($dstBase)
-                    $gBase.Clear([System.Drawing.Color]::White)
-                    $gBase.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-                    $gBase.SmoothingMode     = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
-                    $gBase.PixelOffsetMode   = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-                    $destRectBase = New-Object System.Drawing.Rectangle(0, 0, 448, 448)
-                    $gBase.DrawImage($srcBmp, $destRectBase, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
-                    $gBase.Dispose()
+                    $dstBase = $null
+                    $gBase   = $null
+                    try {
+                        $dstBase = [System.Drawing.Bitmap]::new(448, 448)
+                        $gBase   = [System.Drawing.Graphics]::FromImage($dstBase)
+                        $gBase.Clear([System.Drawing.Color]::White)
+                        $gBase.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                        $gBase.SmoothingMode     = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+                        $gBase.PixelOffsetMode   = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                        $destRectBase = New-Object System.Drawing.Rectangle(0, 0, 448, 448)
+                        $gBase.DrawImage($srcBmp, $destRectBase, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
+                        $gBase.Dispose(); $gBase = $null
 
-                    $dstBase.Save((Join-Path $avatarDestDir "user.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-                    $dstBase.Save((Join-Path $avatarDestDir "user.bmp"), [System.Drawing.Imaging.ImageFormat]::Bmp)
-                    $dstBase.Save((Join-Path $avatarDestDir "guest.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-                    $dstBase.Save((Join-Path $avatarDestDir "guest.bmp"), [System.Drawing.Imaging.ImageFormat]::Bmp)
-                    $dstBase.Dispose()
-                    $avatarInternal = "OK"
+                        $dstBase.Save((Join-Path $avatarDestDir "user.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+                        $dstBase.Save((Join-Path $avatarDestDir "user.bmp"), [System.Drawing.Imaging.ImageFormat]::Bmp)
+                        $dstBase.Save((Join-Path $avatarDestDir "guest.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+                        $dstBase.Save((Join-Path $avatarDestDir "guest.bmp"), [System.Drawing.Imaging.ImageFormat]::Bmp)
+                        $avatarInternal = "OK"
+                    } finally {
+                        if ($null -ne $gBase)   { $gBase.Dispose() }
+                        if ($null -ne $dstBase) { $dstBase.Dispose() }
+                    }
                 } finally {
                     if ($null -ne $srcBmp) { $srcBmp.Dispose() }
                 }
@@ -1045,10 +1076,9 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
         Write-Log -LogLevel INFO -Message "OEM_Branding: Cerrando. Desmontando Hives..."
         $lblStatus.Text = Get-AIOString 'servicios.status_unloading_hives'
         $form.Refresh()
-        try {
+        if (-not $script:OemHivesUnmounted) {
+            $script:OemHivesUnmounted = $true
             Unmount-Hives
-        } catch {
-            Write-Log -LogLevel WARN -Message "OEM_Branding: Error al desmontar Hives: $($_.Exception.Message)"
         }
     })
 
@@ -1056,6 +1086,22 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
     # 4. Mostrar y limpiar
     # ------------------------------------------------------------------
     $form.ShowDialog() | Out-Null
-    $form.Dispose()
-    [GC]::Collect()
+    } finally {
+        try {
+            if (-not $script:OemHivesUnmounted) {
+                $script:OemHivesUnmounted = $true
+                Unmount-Hives
+            }
+        } finally {
+            foreach ($pb in @($picWall, $picLock, $picAvatar)) {
+                if ($null -ne $pb -and $null -ne $pb.Image) {
+                    $img = $pb.Image
+                    $pb.Image = $null
+                    $img.Dispose()
+                }
+            }
+            if ($null -ne $form) { $form.Dispose() }
+            [GC]::Collect()
+        }
+    }
 }

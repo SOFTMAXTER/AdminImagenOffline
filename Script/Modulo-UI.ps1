@@ -138,6 +138,147 @@ public static class AIOConsoleVTNative {
     return $enabled
 }
 
+function ConvertTo-AIOMenuItemHashtable {
+    param([AllowNull()]$Item)
+    if ($null -eq $Item) { return @{} }
+    if ($Item -is [hashtable]) { return $Item }
+    $map = @{}
+    if ($Item -is [System.Collections.IDictionary]) {
+        foreach ($key in $Item.Keys) { $map[[string]$key] = $Item[$key] }
+        return $map
+    }
+    foreach ($prop in $Item.PSObject.Properties) {
+        if ($prop -and -not [string]::IsNullOrWhiteSpace($prop.Name)) {
+            $map[$prop.Name] = $prop.Value
+        }
+    }
+    return $map
+}
+
+function Measure-AIOConsoleWrappedRows {
+    param(
+        [AllowNull()][string]$Text,
+        [int]$WindowWidth = 0
+    )
+    if ($WindowWidth -lt 1) {
+        $WindowWidth = 80
+        try {
+            $bw = [Console]::BufferWidth
+            if ($bw -gt 0) {
+                $WindowWidth = $bw
+            } else {
+                $ww = [Console]::WindowWidth
+                if ($ww -gt 0) { $WindowWidth = $ww }
+            }
+        } catch { }
+    }
+    if ([string]::IsNullOrEmpty($Text)) { return 1 }
+    $isLegacyConhost = ($PSVersionTable.PSVersion.Major -lt 6 -and [string]::IsNullOrEmpty($env:WT_SESSION))
+    $lines = $Text -split '\r?\n'
+    $rows = 0
+    foreach ($line in $lines) {
+        if ([string]::IsNullOrEmpty($line)) {
+            $rows += 1
+        } else {
+            $wrapped = [Math]::Max(1, [int][Math]::Ceiling([double]$line.Length / [double]$WindowWidth))
+            if ($isLegacyConhost -and ($line.Length % $WindowWidth) -eq 0) {
+                $wrapped += 1
+            }
+            $rows += $wrapped
+        }
+    }
+    return [Math]::Max(1, $rows)
+}
+
+function Format-AIOMenuWrappedLines {
+    param(
+        [AllowEmptyString()]
+        [AllowNull()]
+        [string]$Text,
+        [int]$MaxWidth = 79,
+        [string]$FirstPrefix = '',
+        [string]$NextPrefix = '',
+        [switch]$AutoHangingIndent
+    )
+    $safeWidth = [Math]::Max(20, $MaxWidth)
+    $rawText = if ($null -eq $Text) { '' } else { [string]$Text }
+
+    if (Get-Command -Name Format-WrappedText -ErrorAction SilentlyContinue) {
+        $fmtParams = @{
+            Text     = $rawText
+            MaxWidth = $safeWidth
+        }
+        if ($PSBoundParameters.ContainsKey('FirstPrefix')) { $fmtParams['FirstPrefix'] = $FirstPrefix }
+        if ($PSBoundParameters.ContainsKey('NextPrefix'))  { $fmtParams['NextPrefix']  = $NextPrefix }
+        if ($AutoHangingIndent)                            { $fmtParams['AutoHangingIndent'] = $true }
+        return [string[]]@(Format-WrappedText @fmtParams)
+    }
+
+    # Respaldo autocontenido si Modulo-UI.ps1 se carga de forma aislada en pruebas.
+    $hasExplicitFirst = $PSBoundParameters.ContainsKey('FirstPrefix')
+    $hasExplicitNext  = $PSBoundParameters.ContainsKey('NextPrefix')
+    if ($rawText.Length -eq 0) {
+        if ($hasExplicitFirst) { return [string[]]@($FirstPrefix) }
+        return [string[]]@('')
+    }
+
+    $paragraphs = @($rawText -split '\r\n|\n|\r')
+    $out = New-Object System.Collections.Generic.List[string]
+    $isFirstPara = $true
+    foreach ($para in $paragraphs) {
+        if ([string]::IsNullOrWhiteSpace($para)) {
+            if ($paragraphs.Count -eq 1 -and $hasExplicitFirst) { $out.Add($FirstPrefix) } else { $out.Add('') }
+            continue
+        }
+        $pFirst = ''
+        $pNext  = ''
+        $body   = $para.Trim()
+        if ($hasExplicitFirst -or $hasExplicitNext) {
+            $pFirst = if ($isFirstPara -and $hasExplicitFirst) { $FirstPrefix } elseif ($hasExplicitNext) { $NextPrefix } else { ' ' * $FirstPrefix.Length }
+            $pNext  = if ($hasExplicitNext) { $NextPrefix } elseif ($hasExplicitFirst) { ' ' * $FirstPrefix.Length } else { '' }
+        } elseif ($AutoHangingIndent) {
+            $lead = ''
+            if ($para -match '^([ ]+)') { $lead = $Matches[1] }
+            $pFirst = $lead
+            $pNext  = if ($lead.Length -le ($safeWidth - 16)) { $lead } else { ' ' * [Math]::Max(0, $safeWidth - 20) }
+            $body   = $para.Substring($lead.Length).TrimEnd()
+        }
+        $availFirst = [Math]::Max(1, $safeWidth - $pFirst.Length)
+        $availNext  = [Math]::Max(1, $safeWidth - $pNext.Length)
+        $cur = ''
+        $avail = $availFirst
+        $paraLines = New-Object System.Collections.Generic.List[string]
+        foreach ($word in @($body -split '\s+' | Where-Object { $_ -ne '' })) {
+            if ($cur.Length -eq 0) {
+                while ($word.Length -gt $avail) {
+                    $paraLines.Add($word.Substring(0, $avail))
+                    $word = $word.Substring($avail)
+                    $avail = $availNext
+                }
+                $cur = $word
+            } elseif (($cur.Length + 1 + $word.Length) -le $avail) {
+                $cur += ' ' + $word
+            } else {
+                $paraLines.Add($cur)
+                $cur = ''
+                $avail = $availNext
+                while ($word.Length -gt $avail) {
+                    $paraLines.Add($word.Substring(0, $avail))
+                    $word = $word.Substring($avail)
+                }
+                $cur = $word
+            }
+        }
+        if ($cur.Length -gt 0) { $paraLines.Add($cur) }
+        for ($li = 0; $li -lt $paraLines.Count; $li++) {
+            $pfx = if ($li -eq 0) { $pFirst } else { $pNext }
+            $out.Add("$pfx$($paraLines[$li])")
+        }
+        $isFirstPara = $false
+    }
+    return [string[]]$out.ToArray()
+}
+
 function Show-AIOConsoleMenu {
     [CmdletBinding()]
     param(
@@ -157,18 +298,21 @@ function Show-AIOConsoleMenu {
         $w = [Console]::WindowWidth
         if ($w -gt 20) { $winWidth = $w }
     } catch { }
+    $bufW = $winWidth
+    try {
+        $bw = [Console]::BufferWidth
+        if ($bw -gt 20) { $bufW = $bw }
+    } catch { }
 
     # Normalizar entradas e identificar opciones seleccionables habilitadas.
     $entries = New-Object System.Collections.ArrayList
     $enabledIndices = New-Object System.Collections.ArrayList
 
     for ($i = 0; $i -lt $Items.Count; $i++) {
-        $item = $Items[$i]
+        $item = ConvertTo-AIOMenuItemHashtable -Item $Items[$i]
         $type = 'Option'
-        if ($item -is [hashtable] -and $item.ContainsKey('Type') -and $item['Type']) {
+        if ($item.ContainsKey('Type') -and $item['Type']) {
             $type = [string]$item['Type']
-        } elseif ($item.PSObject.Properties['Type'] -and $item.Type) {
-            $type = [string]$item.Type
         }
 
         $entry = @{
@@ -187,7 +331,7 @@ function Show-AIOConsoleMenu {
 
         if ($type -eq 'Option') {
             $entry.Value = $item['Value']
-            $entry.Label = if ($null -ne $item['Label']) { ([string]$item['Label']).TrimStart() } else { '' }
+            $entry.Label = if ($item.ContainsKey('Label') -and $null -ne $item['Label']) { ([string]$item['Label']).TrimStart() } else { '' }
             if ($item.ContainsKey('Color') -and $null -ne $item['Color']) {
                 $entry.Color = [System.ConsoleColor]$item['Color']
             }
@@ -230,6 +374,14 @@ function Show-AIOConsoleMenu {
     $selectedEntryIdx = [int]$enabledIndices[$selectedPos]
 
     $allSimpleOptions = ($entries.Count -eq $enabledIndices.Count)
+    if ($allSimpleOptions) {
+        foreach ($ent in $entries) {
+            if ($ent.Details.Count -gt 0 -or $ent.SpaceAfter) {
+                $allSimpleOptions = $false
+                break
+            }
+        }
+    }
     $useGrid = ($Columns -gt 1 -and $allSimpleOptions -and $enabledIndices.Count -gt 1 -and $winWidth -ge 64)
     $colCount = if ($useGrid) { [Math]::Min($Columns, $enabledIndices.Count) } else { 1 }
     $gridRowCount = if ($useGrid) { [int][Math]::Ceiling([double]$enabledIndices.Count / [double]$colCount) } else { $entries.Count }
@@ -245,7 +397,7 @@ function Show-AIOConsoleMenu {
         $maxOptionWidth = [Math]::Max(18, [Math]::Min($availPerCol, $desiredCell))
         $colStride = $maxOptionWidth + $colGap
     } else {
-        $maxOptionWidth = [Math]::Max(20, $winWidth - 1)
+        $maxOptionWidth = [Math]::Max(20, [Math]::Min($winWidth, $bufW) - 1)
         $colStride = $maxOptionWidth
     }
 
@@ -314,7 +466,13 @@ function Show-AIOConsoleMenu {
         $pad = if ($padLen -gt 0) { ' ' * $padLen } else { '' }
 
         if ($RowY -ge 0) {
-            [Console]::SetCursorPosition($ColX, $RowY)
+            try {
+                $bufW = [Console]::BufferWidth
+                $bufH = [Console]::BufferHeight
+                if ($ColX -ge 0 -and $ColX -lt $bufW -and $RowY -lt $bufH) {
+                    [Console]::SetCursorPosition($ColX, $RowY)
+                }
+            } catch { }
         }
 
         if ($IsSelected) {
@@ -338,10 +496,10 @@ function Show-AIOConsoleMenu {
         }
     }
 
+    $menuWrapWidth = [Math]::Max(20, [Math]::Min($winWidth, $bufW) - 1)
     $measureWrappedRows = {
         param([string]$Text)
-        if ([string]::IsNullOrEmpty($Text)) { return 1 }
-        return [Math]::Max(1, [int][Math]::Ceiling([double]$Text.Length / [double]$winWidth))
+        return (Measure-AIOConsoleWrappedRows -Text $Text -WindowWidth $bufW)
     }
 
     # Verificar si la consola soporta posicionamiento interactivo y ReadKey.
@@ -422,16 +580,23 @@ function Show-AIOConsoleMenu {
                     $totalRows += 1
                 }
                 'Header' {
-                    Write-Host $e.Label -ForegroundColor $e.Color
-                    $totalRows += (& $measureWrappedRows $e.Label)
+                    $wrappedHdr = @(Format-AIOMenuWrappedLines -Text $e.Label -MaxWidth $menuWrapWidth -AutoHangingIndent)
+                    foreach ($wl in $wrappedHdr) {
+                        Write-Host $wl -ForegroundColor $e.Color
+                        $totalRows += (& $measureWrappedRows $wl)
+                    }
                 }
                 'Separator' {
-                    Write-Host $e.Label -ForegroundColor $e.Color
-                    $totalRows += (& $measureWrappedRows $e.Label)
+                    $sepLine = if ($e.Label.Length -ge $bufW) { $e.Label.Substring(0, [Math]::Max(1, $bufW - 1)) } else { $e.Label }
+                    Write-Host $sepLine -ForegroundColor $e.Color
+                    $totalRows += (& $measureWrappedRows $sepLine)
                 }
                 'Text' {
-                    Write-Host $e.Label -ForegroundColor $e.Color
-                    $totalRows += (& $measureWrappedRows $e.Label)
+                    $wrappedTxt = @(Format-AIOMenuWrappedLines -Text $e.Label -MaxWidth $menuWrapWidth -AutoHangingIndent)
+                    foreach ($wl in $wrappedTxt) {
+                        Write-Host $wl -ForegroundColor $e.Color
+                        $totalRows += (& $measureWrappedRows $wl)
+                    }
                 }
                 'Option' {
                     $e.LineOffset = $totalRows
@@ -457,23 +622,39 @@ function Show-AIOConsoleMenu {
                     $totalRows += 1
 
                     foreach ($det in $e.Details) {
-                        if ($det -is [hashtable] -and $det.ContainsKey('Prefix') -and $det['Prefix']) {
-                            $pText = [string]$det['Prefix']
-                            $pCol = if ($det.ContainsKey('PrefixColor') -and $null -ne $det['PrefixColor']) { [System.ConsoleColor]$det['PrefixColor'] } else { [System.ConsoleColor]::White }
-                            $tText = if ($det.ContainsKey('Text') -and $null -ne $det['Text']) { [string]$det['Text'] } else { '' }
-                            $tCol = if ($det.ContainsKey('Color') -and $null -ne $det['Color']) { [System.ConsoleColor]$det['Color'] } else { [System.ConsoleColor]::Gray }
-                            Write-Host $pText -ForegroundColor $pCol -NoNewline
-                            Write-Host $tText -ForegroundColor $tCol
-                            $totalRows += (& $measureWrappedRows ($pText + $tText))
-                        } elseif ($det -is [hashtable]) {
-                            $tText = if ($det.ContainsKey('Text') -and $null -ne $det['Text']) { [string]$det['Text'] } else { '' }
-                            $tCol = if ($det.ContainsKey('Color') -and $null -ne $det['Color']) { [System.ConsoleColor]$det['Color'] } else { [System.ConsoleColor]::Gray }
-                            Write-Host $tText -ForegroundColor $tCol
-                            $totalRows += (& $measureWrappedRows $tText)
+                        $detMap = if ($det -is [string]) { $null } else { ConvertTo-AIOMenuItemHashtable -Item $det }
+                        if ($null -ne $detMap -and $detMap.ContainsKey('Prefix') -and $detMap['Prefix']) {
+                            $pText = [string]$detMap['Prefix']
+                            $pCol = if ($detMap.ContainsKey('PrefixColor') -and $null -ne $detMap['PrefixColor']) { [System.ConsoleColor]$detMap['PrefixColor'] } else { [System.ConsoleColor]::White }
+                            $tText = if ($detMap.ContainsKey('Text') -and $null -ne $detMap['Text']) { [string]$detMap['Text'] } else { '' }
+                            $tCol = if ($detMap.ContainsKey('Color') -and $null -ne $detMap['Color']) { [System.ConsoleColor]$detMap['Color'] } else { [System.ConsoleColor]::Gray }
+                            $contPfx = if ($pText.Length -le ($menuWrapWidth - 18)) { ' ' * $pText.Length } else { ' ' * [Math]::Min($pText.Length, 7) }
+                            $wrappedDet = @(Format-AIOMenuWrappedLines -Text $tText -MaxWidth $menuWrapWidth -FirstPrefix $pText -NextPrefix $contPfx)
+                            for ($wi = 0; $wi -lt $wrappedDet.Count; $wi++) {
+                                $wl = $wrappedDet[$wi]
+                                if ($wi -eq 0 -and $wl.StartsWith($pText)) {
+                                    Write-Host $pText -ForegroundColor $pCol -NoNewline
+                                    Write-Host $wl.Substring($pText.Length) -ForegroundColor $tCol
+                                } else {
+                                    Write-Host $wl -ForegroundColor $tCol
+                                }
+                                $totalRows += (& $measureWrappedRows $wl)
+                            }
+                        } elseif ($null -ne $detMap -and ($detMap.ContainsKey('Text') -or $detMap.ContainsKey('Color'))) {
+                            $tText = if ($detMap.ContainsKey('Text') -and $null -ne $detMap['Text']) { [string]$detMap['Text'] } else { '' }
+                            $tCol = if ($detMap.ContainsKey('Color') -and $null -ne $detMap['Color']) { [System.ConsoleColor]$detMap['Color'] } else { [System.ConsoleColor]::Gray }
+                            $wrappedDet = @(Format-AIOMenuWrappedLines -Text $tText -MaxWidth $menuWrapWidth -AutoHangingIndent)
+                            foreach ($wl in $wrappedDet) {
+                                Write-Host $wl -ForegroundColor $tCol
+                                $totalRows += (& $measureWrappedRows $wl)
+                            }
                         } else {
                             $tText = [string]$det
-                            Write-Host $tText -ForegroundColor Gray
-                            $totalRows += (& $measureWrappedRows $tText)
+                            $wrappedDet = @(Format-AIOMenuWrappedLines -Text $tText -MaxWidth $menuWrapWidth -AutoHangingIndent)
+                            foreach ($wl in $wrappedDet) {
+                                Write-Host $wl -ForegroundColor Gray
+                                $totalRows += (& $measureWrappedRows $wl)
+                            }
                         }
                     }
 
@@ -487,20 +668,27 @@ function Show-AIOConsoleMenu {
         }
 
         if (-not $NoSeparator) {
+            $maxSepWidth = [Math]::Max(1, $bufW - 1)
             $effectiveSep = $SeparatorText
             if ($useGrid -and -not $PSBoundParameters.ContainsKey('SeparatorText')) {
-                $gridWidth = [Math]::Min($winWidth - 2, [Math]::Max(55, ($colStride * $colCount) - $colGap))
+                $gridWidth = [Math]::Min($maxSepWidth, [Math]::Max(55, ($colStride * $colCount) - $colGap))
                 $effectiveSep = '-' * $gridWidth
+            } elseif ($effectiveSep.Length -ge $bufW) {
+                $effectiveSep = $effectiveSep.Substring(0, $maxSepWidth)
             }
             Write-Host $effectiveSep -ForegroundColor DarkGray
             $totalRows += (& $measureWrappedRows $effectiveSep)
         }
-        Write-Host $FooterText -ForegroundColor DarkGray
-        $totalRows += (& $measureWrappedRows $FooterText)
+        $wrappedFooter = @(Format-AIOMenuWrappedLines -Text $FooterText -MaxWidth $menuWrapWidth -AutoHangingIndent)
+        foreach ($wl in $wrappedFooter) {
+            Write-Host $wl -ForegroundColor DarkGray
+            $totalRows += (& $measureWrappedRows $wl)
+        }
         Write-Host ''
         $totalRows += 1
 
-        $afterTop = [Console]::CursorTop
+        $afterTop = 0
+        try { $afterTop = [Console]::CursorTop } catch { }
         $baseTop = [Math]::Max(0, $afterTop - $totalRows)
 
         # Limpiar cualquier tecla rezagada en el buffer antes de leer.
@@ -558,10 +746,13 @@ function Show-AIOConsoleMenu {
                 $oldY = $baseTop + $entries[$oldEntryIdx].LineOffset
                 $newY = $baseTop + $entries[$selectedEntryIdx].LineOffset
 
-                if ($oldY -ge 0 -and $oldY -lt [Console]::BufferHeight) {
+                $bufH = 0
+                $bufW = 0
+                try { $bufH = [Console]::BufferHeight; $bufW = [Console]::BufferWidth } catch { }
+                if ($oldY -ge 0 -and $oldY -lt $bufH -and $entries[$oldEntryIdx].ColX -ge 0 -and $entries[$oldEntryIdx].ColX -lt $bufW) {
                     & $writeOptionAt $entries[$oldEntryIdx].ColX $oldY $entries[$oldEntryIdx] $false
                 }
-                if ($newY -ge 0 -and $newY -lt [Console]::BufferHeight) {
+                if ($newY -ge 0 -and $newY -lt $bufH -and $entries[$selectedEntryIdx].ColX -ge 0 -and $entries[$selectedEntryIdx].ColX -lt $bufW) {
                     & $writeOptionAt $entries[$selectedEntryIdx].ColX $newY $entries[$selectedEntryIdx] $true
                 }
             }
