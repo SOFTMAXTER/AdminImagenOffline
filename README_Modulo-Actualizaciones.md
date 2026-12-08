@@ -404,6 +404,8 @@ El informe HTML (`Resultado_AIOU_AAAAMMDD_HHMMSS.html`) se genera en el idioma a
 
 El ZIP se genera ante errores e incluye `Error.txt`, el informe de fallo JSON/HTML, `DISM_MountedImageInfo.txt`, el manifiesto `Preflight_manifest.json` (si existe respaldo) y la carpeta `Logs` con los logs DISM de la sesión, `DISM_Consola.log` y `AdminImagenOffline.log`. Si no se puede comprimir, se conserva la carpeta `Diagnostico_AIOU_*`.
 
+Los logs temporales por operación de DISM se eliminan automáticamente al finalizar con éxito y se conservan en `Logs\` si una operación de DISM falla. Asimismo, al restaurar archivos protegidos de arranque o sistema (`bootmgr`, `bootmgr.efi`, etc.), la verificación compara descriptores SDDL equivalentes (`D:P` frente a `D:PAI` añadido por NTFS/`Set-Acl`) para evitar falsos fallos y reversiones innecesarias.
+
 Los reportes incluyen:
 
 - estado;

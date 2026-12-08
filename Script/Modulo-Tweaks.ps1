@@ -43,6 +43,61 @@
 # Please contact softmaxter@hotmail.com for commercial licensing inquiries.
 # ==============================================================================
 
+# ==============================================================================
+# Normalizacion compartida de DWord (32-bit) y QWord (64-bit) a patron de bits signed
+# ==============================================================================
+function ConvertTo-AIOTweakInt32 {
+    param($Value, [string]$TweakName = '')
+    if ($null -eq $Value -or ($Value -is [string] -and [string]::IsNullOrWhiteSpace($Value))) { return [int32]0 }
+    if ($Value -is [int32])  { return $Value }
+    if ($Value -is [uint32]) { return [BitConverter]::ToInt32([BitConverter]::GetBytes($Value), 0) }
+    if ($Value -is [string]) {
+        $strNum = $Value.Trim()
+        $parsedI32 = 0
+        $parsedU32 = [uint32]0
+        if ($strNum -match '^(?i)0x([0-9a-f]+)$') {
+            $u32 = [Convert]::ToUInt32($matches[1], 16)
+            return [BitConverter]::ToInt32([BitConverter]::GetBytes($u32), 0)
+        } elseif ([int32]::TryParse($strNum, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedI32)) {
+            return $parsedI32
+        } elseif ([uint32]::TryParse($strNum, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedU32)) {
+            return [BitConverter]::ToInt32([BitConverter]::GetBytes($parsedU32), 0)
+        } else {
+            throw (Get-AIOString 'tweaks.err_invalid_dword' $TweakName $Value)
+        }
+    }
+    $num64 = [int64]$Value
+    if ($num64 -lt 0) { return [int32]$num64 }
+    $u32 = [uint32]$num64
+    return [BitConverter]::ToInt32([BitConverter]::GetBytes($u32), 0)
+}
+
+function ConvertTo-AIOTweakInt64 {
+    param($Value, [string]$TweakName = '')
+    if ($null -eq $Value -or ($Value -is [string] -and [string]::IsNullOrWhiteSpace($Value))) { return [int64]0 }
+    if ($Value -is [int64])  { return $Value }
+    if ($Value -is [uint64]) { return [BitConverter]::ToInt64([BitConverter]::GetBytes($Value), 0) }
+    if ($Value -is [string]) {
+        $strNum = $Value.Trim()
+        $parsedI64 = [int64]0
+        $parsedU64 = [uint64]0
+        if ($strNum -match '^(?i)0x([0-9a-f]+)$') {
+            $u64 = [Convert]::ToUInt64($matches[1], 16)
+            return [BitConverter]::ToInt64([BitConverter]::GetBytes($u64), 0)
+        } elseif ([int64]::TryParse($strNum, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedI64)) {
+            return $parsedI64
+        } elseif ([uint64]::TryParse($strNum, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedU64)) {
+            return [BitConverter]::ToInt64([BitConverter]::GetBytes($parsedU64), 0)
+        } else {
+            throw (Get-AIOString 'tweaks.err_invalid_qword' $TweakName $Value)
+        }
+    }
+    $decNum = [decimal]$Value
+    if ($decNum -lt 0) { return [int64]$decNum }
+    $u64 = [uint64]$decNum
+    return [BitConverter]::ToInt64([BitConverter]::GetBytes($u64), 0)
+}
+
 function Show-RegPreview-GUI {
     param([string]$FilePath)
 
@@ -123,7 +178,7 @@ function Show-RegPreview-GUI {
 
             # Pre-compilacion de Regex para velocidad
             $regKey = [regex]'^\[(-?)(HKEY_.*|HKLM.*|HKCU.*|HKCR.*|HKU.*)\]$'
-            $regVal = [regex]'"(.+?)"=(.*)'
+            $regVal = [regex]'^"((?:[^"\\]|\\.)*)"\s*=\s*(.*)$'
             $regDef = [regex]'^@=(.*)'
 
             foreach ($line in $lines) {
@@ -177,7 +232,7 @@ function Show-RegPreview-GUI {
                     $item.SubItems.Add($keyRaw) | Out-Null
                     
                     if ($isDelete) {
-                        $item.SubItems.Add($(if ($exists) { Get-AIOString 'tweaks.state_exists' } else { "No existe" })) | Out-Null
+                        $item.SubItems.Add($(if ($exists) { Get-AIOString 'tweaks.state_exists' } else { Get-AIOString 'tweaks.reg_not_exists' })) | Out-Null
                         $item.SubItems.Add((Get-AIOString 'tweaks.preview_delete')) | Out-Null
                         $item.ForeColor = [System.Drawing.Color]::Salmon
                     } else {
@@ -190,9 +245,9 @@ function Show-RegPreview-GUI {
                 
                 # CASO B: VALOR NOMBRADO ("Nombre"="Valor")
                 elseif ($currentSubKeyStr -and $line -match $regVal) {
-                    $valName = $matches[1]
+                    $valName = $matches[1] -replace '\\"', '"' -replace '\\\\', '\'
                     $newVal = $matches[2]
-                    $currVal = "No existe"
+                    $currVal = Get-AIOString 'tweaks.reg_not_exists'
                     
                     if ($currentSubKeyObj) {
                         $raw = $currentSubKeyObj.GetValue($valName, $null)
@@ -227,9 +282,9 @@ function Show-RegPreview-GUI {
 
                 # CASO C: VALOR POR DEFECTO (@="Valor")
                 elseif ($currentSubKeyStr -and $line -match $regDef) {
-                    $valName = "(Predeterminado)"
+                    $valName = Get-AIOString 'tweaks.reg_default_value'
                     $newVal = $matches[1]
-                    $currVal = "No existe"
+                    $currVal = Get-AIOString 'tweaks.reg_not_exists'
 
                     if ($currentSubKeyObj) {
                         $raw = $currentSubKeyObj.GetValue("", $null) 
@@ -389,33 +444,26 @@ function Show-RegQueue-GUI {
 
     # --- EVENTOS BÁSICOS ---
     $btnAdd.Add_Click({
-        $ofd = New-Object System.Windows.Forms.OpenFileDialog
-        try {
-            $ofd.Filter = Get-AIOString 'tweaks.reg_filter'
-            $ofd.Multiselect = $true
-            
-            if ($ofd.ShowDialog() -eq 'OK') {
-                $lvQ.BeginUpdate()
-                foreach ($file in $ofd.FileNames) {
-                    $exists = $false
-                    foreach ($item in $lvQ.Items) {
-                        if ($item.Tag -eq $file) { $exists = $true; break }
-                    }
-                    
-                    if (-not $exists) {
-                        $newItem = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'tweaks.state_pending')); $newItem.Name = 'PENDING'
-                        $newItem.SubItems.Add([System.IO.Path]::GetFileName($file)) | Out-Null
-                        $newItem.SubItems.Add($file) | Out-Null
-                        $newItem.ForeColor = [System.Drawing.Color]::Yellow
-                        $newItem.Tag = $file
-                        $lvQ.Items.Add($newItem) | Out-Null
-                    }
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'tweaks.reg_filter') -Multiselect -Owner $frmQ
+        if ($dlgRes.Accepted) {
+            $lvQ.BeginUpdate()
+            foreach ($file in $dlgRes.Paths) {
+                $exists = $false
+                foreach ($item in $lvQ.Items) {
+                    if ($item.Tag -eq $file) { $exists = $true; break }
                 }
-                $lvQ.EndUpdate()
-                $lblStatus.Text = Get-AIOString 'tweaks.queue_count' $lvQ.Items.Count
+                
+                if (-not $exists) {
+                    $newItem = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'tweaks.state_pending')); $newItem.Name = 'PENDING'
+                    $newItem.SubItems.Add([System.IO.Path]::GetFileName($file)) | Out-Null
+                    $newItem.SubItems.Add($file) | Out-Null
+                    $newItem.ForeColor = [System.Drawing.Color]::Yellow
+                    $newItem.Tag = $file
+                    $lvQ.Items.Add($newItem) | Out-Null
+                }
             }
-        } finally {
-            $ofd.Dispose()
+            $lvQ.EndUpdate()
+            $lblStatus.Text = Get-AIOString 'tweaks.queue_count' $lvQ.Items.Count
         }
     })
 
@@ -444,77 +492,64 @@ function Show-RegQueue-GUI {
             [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.queue_empty_warn'), (Get-AIOString 'servicios.notice_title'), 'OK', 'Warning')
             return
         }
-        $sfd = New-Object System.Windows.Forms.SaveFileDialog
-        try {
-            $sfd.Filter = Get-AIOString 'tweaks.profile_filter'
-            $sfd.FileName = "MiPerfilTweaks.txt"
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'SaveFile' -Filter (Get-AIOString 'tweaks.profile_filter') -FileName 'MiPerfilTweaks.txt' -Owner $frmQ
+        if ($dlgRes.Accepted -and $dlgRes.Path) {
+            $rutas = @()
+            foreach ($item in $lvQ.Items) { $rutas += $item.Tag }
             
-            if ($sfd.ShowDialog() -eq 'OK') {
-                $rutas = @()
-                foreach ($item in $lvQ.Items) { $rutas += $item.Tag }
-                
-                try {
-                    $rutas | Out-File -LiteralPath $sfd.FileName -Encoding utf8
-                    $lblStatus.Text = Get-AIOString 'tweaks.profile_saved'
-                } catch {
-                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.profile_save_err' $_), (Get-AIOString 'common.error_title'), 'OK', 'Error')
-                }
+            try {
+                $rutas | Out-File -LiteralPath $dlgRes.Path -Encoding utf8
+                $lblStatus.Text = Get-AIOString 'tweaks.profile_saved'
+            } catch {
+                [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.profile_save_err' $_), (Get-AIOString 'common.error_title'), 'OK', 'Error')
             }
-        } finally {
-            $sfd.Dispose()
         }
     })
 
     $btnLoadProfile.Add_Click({
-        $ofd = New-Object System.Windows.Forms.OpenFileDialog
-        try {
-            $ofd.Filter = Get-AIOString 'tweaks.profile_filter'
-            
-            if ($ofd.ShowDialog() -eq 'OK') {
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'tweaks.profile_filter') -Owner $frmQ
+        if ($dlgRes.Accepted -and $dlgRes.Path) {
+            try {
+                $rutas = Get-Content -LiteralPath $dlgRes.Path
+                $lvQ.BeginUpdate()
                 try {
-                    $rutas = Get-Content -LiteralPath $ofd.FileName
-                    $lvQ.BeginUpdate()
-                    try {
-                        $cargados = 0
-                        $omitidos = 0
-                        
-                        foreach ($ruta in $rutas) {
-                            if ([string]::IsNullOrWhiteSpace($ruta)) { continue }
-                            
-                            if (-not (Test-Path -LiteralPath $ruta)) {
-                                $omitidos++
-                                continue
-                            }
-
-                            $exists = $false
-                            foreach ($item in $lvQ.Items) {
-                                if ($item.Tag -eq $ruta) { $exists = $true; break }
-                            }
-                            
-                            if (-not $exists) {
-                                $newItem = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'tweaks.state_pending')); $newItem.Name = 'PENDING'
-                                $newItem.SubItems.Add([System.IO.Path]::GetFileName($ruta)) | Out-Null
-                                $newItem.SubItems.Add($ruta) | Out-Null
-                                $newItem.ForeColor = [System.Drawing.Color]::Yellow
-                                $newItem.Tag = $ruta
-                                $lvQ.Items.Add($newItem) | Out-Null
-                                $cargados++
-                            }
-                        }
-                    } finally {
-                        $lvQ.EndUpdate()
-                    }
+                    $cargados = 0
+                    $omitidos = 0
                     
-                    $lblStatus.Text = Get-AIOString 'tweaks.profile_loaded' $lvQ.Items.Count
-                    if ($omitidos -gt 0) {
-                        [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.profile_skipped' $omitidos), (Get-AIOString 'tweaks.profile_notice_title'), 'OK', 'Information')
+                    foreach ($ruta in $rutas) {
+                        if ([string]::IsNullOrWhiteSpace($ruta)) { continue }
+                        
+                        if (-not (Test-Path -LiteralPath $ruta)) {
+                            $omitidos++
+                            continue
+                        }
+
+                        $exists = $false
+                        foreach ($item in $lvQ.Items) {
+                            if ($item.Tag -eq $ruta) { $exists = $true; break }
+                        }
+                        
+                        if (-not $exists) {
+                            $newItem = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'tweaks.state_pending')); $newItem.Name = 'PENDING'
+                            $newItem.SubItems.Add([System.IO.Path]::GetFileName($ruta)) | Out-Null
+                            $newItem.SubItems.Add($ruta) | Out-Null
+                            $newItem.ForeColor = [System.Drawing.Color]::Yellow
+                            $newItem.Tag = $ruta
+                            $lvQ.Items.Add($newItem) | Out-Null
+                            $cargados++
+                        }
                     }
-                } catch {
-                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.profile_read_err' $_), (Get-AIOString 'common.error_title'), 'OK', 'Error')
+                } finally {
+                    $lvQ.EndUpdate()
                 }
+                
+                $lblStatus.Text = Get-AIOString 'tweaks.profile_loaded' $lvQ.Items.Count
+                if ($omitidos -gt 0) {
+                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.profile_skipped' $omitidos), (Get-AIOString 'tweaks.profile_notice_title'), 'OK', 'Information')
+                }
+            } catch {
+                [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'tweaks.profile_read_err' $_), (Get-AIOString 'common.error_title'), 'OK', 'Error')
             }
-        } finally {
-            $ofd.Dispose()
         }
     })
 
@@ -619,7 +654,7 @@ function Show-Tweaks-Offline-GUI {
     # 2. Cargar Catalogo
     $tweaksFile = Join-Path $PSScriptRoot "Catalogos\Ajustes.ps1"
     if (-not (Test-Path -LiteralPath $tweaksFile)) { $tweaksFile = Join-Path $PSScriptRoot "Ajustes.ps1" }
-    if (Test-Path -LiteralPath $tweaksFile) { . $tweaksFile } else { Write-Warning "Falta Ajustes.ps1"; return }
+    if (Test-Path -LiteralPath $tweaksFile) { . $tweaksFile } else { Write-Warning (Get-AIOString 'tweaks.catalog_missing'); return }
 
     # 3. Montar Hives
     if (-not (Mount-Hives)) { return }
@@ -664,6 +699,7 @@ function Show-Tweaks-Offline-GUI {
     $btnImport.BackColor = [System.Drawing.Color]::RoyalBlue
     $btnImport.ForeColor = [System.Drawing.Color]::White
     $btnImport.FlatStyle = "Flat"
+    $toolTip.SetToolTip($btnImport, (Get-AIOString 'tips.tweaks.btnImport'))
     $form.Controls.Add($btnImport)
 
     $btnImport.Add_Click({
@@ -698,7 +734,7 @@ function Show-Tweaks-Offline-GUI {
     $btnSelectAllGlobal.Size = New-Object System.Drawing.Size(160, 40)
     $btnSelectAllGlobal.BackColor = [System.Drawing.Color]::Gray
     $btnSelectAllGlobal.FlatStyle = "Flat"
-    $toolTip.SetToolTip($btnSelectAllGlobal, "Solo se seleccionaran los elementos visibles en la PESTANA ACTUAL.")
+    $toolTip.SetToolTip($btnSelectAllGlobal, (Get-AIOString 'tweaks.tip_select_all_tab'))
     $pnlActions.Controls.Add($btnSelectAllGlobal)
 
     $btnSelectInactive = New-Object System.Windows.Forms.Button
@@ -708,7 +744,7 @@ function Show-Tweaks-Offline-GUI {
     $btnSelectInactive.BackColor = [System.Drawing.Color]::DimGray
     $btnSelectInactive.ForeColor = [System.Drawing.Color]::White
     $btnSelectInactive.FlatStyle = "Flat"
-    $toolTip.SetToolTip($btnSelectInactive, "Solo se seleccionaran los elementos visibles en la PESTANA ACTUAL.")
+    $toolTip.SetToolTip($btnSelectInactive, (Get-AIOString 'tweaks.tip_select_inactive_tab'))
     $pnlActions.Controls.Add($btnSelectInactive)
 
     $btnRestoreGlobal = New-Object System.Windows.Forms.Button
@@ -719,6 +755,7 @@ function Show-Tweaks-Offline-GUI {
     $btnRestoreGlobal.ForeColor = [System.Drawing.Color]::White
     $btnRestoreGlobal.FlatStyle = "Flat"
     $btnRestoreGlobal.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
+    $toolTip.SetToolTip($btnRestoreGlobal, (Get-AIOString 'tips.tweaks.btnRestoreGlobal'))
     $pnlActions.Controls.Add($btnRestoreGlobal)
 
     $btnApplyGlobal = New-Object System.Windows.Forms.Button
@@ -729,6 +766,7 @@ function Show-Tweaks-Offline-GUI {
     $btnApplyGlobal.ForeColor = [System.Drawing.Color]::White
     $btnApplyGlobal.FlatStyle = "Flat"
     $btnApplyGlobal.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
+    $toolTip.SetToolTip($btnApplyGlobal, (Get-AIOString 'tips.tweaks.btnApplyGlobal'))
     $pnlActions.Controls.Add($btnApplyGlobal)
 
     $progressBar = New-Object System.Windows.Forms.ProgressBar
@@ -808,7 +846,15 @@ function Show-Tweaks-Offline-GUI {
                                         $prop = Get-ItemProperty -LiteralPath $psPath -Name $tw.PrimaryValue -ErrorAction SilentlyContinue
                                         if ($null -ne $prop -and $null -ne $prop.PSObject.Properties[$tw.PrimaryValue]) {
                                             $val = $prop.($tw.PrimaryValue)
-                                            if ($null -ne $val -and "$val" -eq "$($tw.ExpectedData)") { $stateCode = "ACTIVE" }
+                                            if ($null -ne $val) {
+                                                if ($val -is [int32] -or $val -is [uint32]) {
+                                                    if ((ConvertTo-AIOTweakInt32 -Value $val -TweakName $tw.Name) -eq (ConvertTo-AIOTweakInt32 -Value $tw.ExpectedData -TweakName $tw.Name)) { $stateCode = "ACTIVE" }
+                                                } elseif ($val -is [int64] -or $val -is [uint64]) {
+                                                    if ((ConvertTo-AIOTweakInt64 -Value $val -TweakName $tw.Name) -eq (ConvertTo-AIOTweakInt64 -Value $tw.ExpectedData -TweakName $tw.Name)) { $stateCode = "ACTIVE" }
+                                                } elseif ("$val" -eq "$($tw.ExpectedData)") {
+                                                    $stateCode = "ACTIVE"
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -817,7 +863,16 @@ function Show-Tweaks-Offline-GUI {
                                     $prop = Get-ItemProperty -LiteralPath $psPath -Name $tw.RegistryKey -ErrorAction SilentlyContinue
                                     if ($null -ne $prop -and $null -ne $prop.PSObject.Properties[$tw.RegistryKey]) {
                                         $val = $prop.($tw.RegistryKey)
-                                        if ($null -ne $val -and "$val" -eq "$($tw.EnabledValue)") { $stateCode = "ACTIVE" }
+                                        if ($null -ne $val) {
+                                            $regType = if ([string]::IsNullOrWhiteSpace($tw.RegistryType)) { "DWord" } else { $tw.RegistryType }
+                                            if ($regType -eq "DWord") {
+                                                if ((ConvertTo-AIOTweakInt32 -Value $val -TweakName $tw.Name) -eq (ConvertTo-AIOTweakInt32 -Value $tw.EnabledValue -TweakName $tw.Name)) { $stateCode = "ACTIVE" }
+                                            } elseif ($regType -eq "QWord") {
+                                                if ((ConvertTo-AIOTweakInt64 -Value $val -TweakName $tw.Name) -eq (ConvertTo-AIOTweakInt64 -Value $tw.EnabledValue -TweakName $tw.Name)) { $stateCode = "ACTIVE" }
+                                            } elseif ("$val" -eq "$($tw.EnabledValue)") {
+                                                $stateCode = "ACTIVE"
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -908,7 +963,8 @@ function Show-Tweaks-Offline-GUI {
         $progressBar.Maximum = $allCheckedItems.Count
         $progressBar.Visible = $true
 
-        $lblStatus.Text = Get-AIOString 'tweaks.status_processing_reg' $Mode
+        $modeDisplay = if ($Mode -eq 'Apply') { Get-AIOString 'tweaks.mode_apply' } else { Get-AIOString 'tweaks.mode_restore' }
+        $lblStatus.Text = Get-AIOString 'tweaks.status_processing_reg' $modeDisplay
         $form.Refresh()
 
         $Script:SDDL_Backups.Clear()
@@ -1104,68 +1160,10 @@ function Show-Tweaks-Offline-GUI {
                                     }
 
                                     if ($type -eq [Microsoft.Win32.RegistryValueKind]::DWord) {
-                                        [int32]$dwVal = 0
-                                        if ($null -eq $valToSet -or ($valToSet -is [string] -and [string]::IsNullOrWhiteSpace($valToSet))) {
-                                            $dwVal = 0
-                                        } elseif ($valToSet -is [int32]) {
-                                            $dwVal = $valToSet
-                                        } elseif ($valToSet -is [uint32]) {
-                                            $dwVal = [BitConverter]::ToInt32([BitConverter]::GetBytes($valToSet), 0)
-                                        } elseif ($valToSet -is [string]) {
-                                            $strNum = $valToSet.Trim()
-                                            $parsedI32 = 0
-                                            $parsedU32 = [uint32]0
-                                            if ($strNum -match '^(?i)0x([0-9a-f]+)$') {
-                                                $u32 = [Convert]::ToUInt32($matches[1], 16)
-                                                $dwVal = [BitConverter]::ToInt32([BitConverter]::GetBytes($u32), 0)
-                                            } elseif ([int32]::TryParse($strNum, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedI32)) {
-                                                $dwVal = $parsedI32
-                                            } elseif ([uint32]::TryParse($strNum, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedU32)) {
-                                                $dwVal = [BitConverter]::ToInt32([BitConverter]::GetBytes($parsedU32), 0)
-                                            } else {
-                                                throw "Valor DWord invalido para $($t.Name): '$valToSet'"
-                                            }
-                                        } else {
-                                            $num64 = [int64]$valToSet
-                                            if ($num64 -lt 0) {
-                                                $dwVal = [int32]$num64
-                                            } else {
-                                                $u32 = [uint32]$num64
-                                                $dwVal = [BitConverter]::ToInt32([BitConverter]::GetBytes($u32), 0)
-                                            }
-                                        }
+                                        [int32]$dwVal = ConvertTo-AIOTweakInt32 -Value $valToSet -TweakName $t.Name
                                         $cachedKeyObj.SetValue($targetRegKey, $dwVal, $type)
                                     } elseif ($type -eq [Microsoft.Win32.RegistryValueKind]::QWord) {
-                                        [int64]$qwVal = 0
-                                        if ($null -eq $valToSet -or ($valToSet -is [string] -and [string]::IsNullOrWhiteSpace($valToSet))) {
-                                            $qwVal = 0L
-                                        } elseif ($valToSet -is [int64]) {
-                                            $qwVal = $valToSet
-                                        } elseif ($valToSet -is [uint64]) {
-                                            $qwVal = [BitConverter]::ToInt64([BitConverter]::GetBytes($valToSet), 0)
-                                        } elseif ($valToSet -is [string]) {
-                                            $strNum = $valToSet.Trim()
-                                            $parsedI64 = [int64]0
-                                            $parsedU64 = [uint64]0
-                                            if ($strNum -match '^(?i)0x([0-9a-f]+)$') {
-                                                $u64 = [Convert]::ToUInt64($matches[1], 16)
-                                                $qwVal = [BitConverter]::ToInt64([BitConverter]::GetBytes($u64), 0)
-                                            } elseif ([int64]::TryParse($strNum, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedI64)) {
-                                                $qwVal = $parsedI64
-                                            } elseif ([uint64]::TryParse($strNum, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedU64)) {
-                                                $qwVal = [BitConverter]::ToInt64([BitConverter]::GetBytes($parsedU64), 0)
-                                            } else {
-                                                throw "Valor QWord invalido para $($t.Name): '$valToSet'"
-                                            }
-                                        } else {
-                                            $decNum = [decimal]$valToSet
-                                            if ($decNum -lt 0) {
-                                                $qwVal = [int64]$decNum
-                                            } else {
-                                                $u64 = [uint64]$decNum
-                                                $qwVal = [BitConverter]::ToInt64([BitConverter]::GetBytes($u64), 0)
-                                            }
-                                        }
+                                        [int64]$qwVal = ConvertTo-AIOTweakInt64 -Value $valToSet -TweakName $t.Name
                                         $cachedKeyObj.SetValue($targetRegKey, $qwVal, $type)
                                     } elseif ($type -eq [Microsoft.Win32.RegistryValueKind]::Binary) {
                                         [byte[]]$binVal = [byte[]]@()
@@ -1311,6 +1309,7 @@ function Show-Tweaks-Offline-GUI {
         }
     })
     
+    if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $toolTip }
     $form.ShowDialog() | Out-Null
     } finally {
         try {

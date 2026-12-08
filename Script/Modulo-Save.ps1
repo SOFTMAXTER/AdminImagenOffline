@@ -167,23 +167,48 @@ function Save-Changes {
         Write-Host ('-' * 76) -ForegroundColor DarkGray
         Write-Host (Get-AIOString 'save.preparing') -ForegroundColor Cyan
         Write-Log -LogLevel INFO -Message "SaveManager: Asegurando que las colmenas de registro (Hives) esten desmontadas antes de llamar a DISM."
-        Unmount-Hives
+        try {
+            Unmount-Hives
+        } catch {
+            Write-Log -LogLevel ERROR -Message "SaveManager: Error al desmontar hives antes de guardar ($Mode): $($_.Exception.Message)"
+            Write-AIOWrappedWarning $_.Exception.Message
+            Pause
+            return
+        }
 
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        if ($Mode -eq 'Commit') {
-            Write-AIOWrappedHost (Get-AIOString 'save.commit_start' $Script:MOUNTED_INDEX) -ForegroundColor Yellow
-            Write-AIOWrappedHost (Get-AIOString 'save.commit_wait') -ForegroundColor Gray
+        $commitScratch = $null
+        $saveResult = $null
+        try {
+            $commitScratch = New-AIODismScratchDir -Prefix 'commit'
+            if ($Mode -eq 'Commit') {
+                Write-AIOWrappedHost (Get-AIOString 'save.commit_start' $Script:MOUNTED_INDEX) -ForegroundColor Yellow
+                Write-AIOWrappedHost (Get-AIOString 'save.commit_wait') -ForegroundColor Gray
+                Write-Host ""
+                Write-Log -LogLevel ACTION -Message "SaveManager: Ejecutando DISM /Commit-Image para sobrescribir el indice $Script:MOUNTED_INDEX."
+                $saveResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR", "/ScratchDir:$commitScratch")
+            } else {
+                Write-AIOWrappedHost (Get-AIOString 'save.append_start') -ForegroundColor Yellow
+                Write-AIOWrappedHost (Get-AIOString 'save.append_wait') -ForegroundColor Gray
+                Write-Host ""
+                Write-Log -LogLevel ACTION -Message "SaveManager: Ejecutando DISM /Commit-Image /Append para crear un indice nuevo en la imagen."
+                $saveResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR", '/Append', "/ScratchDir:$commitScratch")
+            }
+        } catch {
+            $sw.Stop()
+            Write-Log -LogLevel ERROR -Message "SaveManager: Excepcion al guardar cambios ($Mode) - $($_.Exception.Message)"
             Write-Host ""
-            Write-Log -LogLevel ACTION -Message "SaveManager: Ejecutando DISM /Commit-Image para sobrescribir el indice $Script:MOUNTED_INDEX."
-            $saveResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR")
-        } else {
-            Write-AIOWrappedHost (Get-AIOString 'save.append_start') -ForegroundColor Yellow
-            Write-AIOWrappedHost (Get-AIOString 'save.append_wait') -ForegroundColor Gray
+            Write-AIOSaveBanner -Title (Get-AIOString 'save.fail_title') -BorderColor Red -TitleColor Red
             Write-Host ""
-            Write-Log -LogLevel ACTION -Message "SaveManager: Ejecutando DISM /Commit-Image /Append para crear un indice nuevo en la imagen."
-            $saveResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR", '/Append')
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_status') -Value $_.Exception.Message -ValueColor Red
+            Write-AIOSaveField -Label (Get-AIOString 'save.lbl_elapsed') -Value $sw.Elapsed.ToString('hh\:mm\:ss') -ValueColor Gray
+            Write-Host ""
+            Pause
+            return
+        } finally {
+            if ($sw.IsRunning) { $sw.Stop() }
+            Remove-AIODismScratchDir -Path $commitScratch
         }
-        $sw.Stop()
         $dismExitCode = $saveResult.ExitCode
 
         $sizeAfterText = ''
@@ -229,7 +254,14 @@ function Save-Changes {
         Write-Host ""
         Write-Host (Get-AIOString 'save.preparing') -ForegroundColor Cyan
         Write-Log -LogLevel INFO -Message "SaveManager: Modo NewWim (Capture-Image) activado. Descargando hives antes de solicitar destino y metadatos."
-        Unmount-Hives
+        try {
+            Unmount-Hives
+        } catch {
+            Write-Log -LogLevel ERROR -Message "SaveManager: Error al desmontar hives en modo NewWim: $($_.Exception.Message)"
+            Write-AIOWrappedWarning $_.Exception.Message
+            Pause
+            return
+        }
 
         # 1. Seleccionar destino
         if ($Script:WIM_FILE_PATH) {
@@ -366,10 +398,12 @@ function Save-Changes {
         Write-Log -LogLevel ACTION -Message "SaveManager: Ejecutando DISM /Capture-Image desde la carpeta de montaje hacia '$DEST_WIM_PATH' (Nombre: $IMAGE_NAME)."
 
         $pending = Join-Path $destParent ('.captura-' + [Guid]::NewGuid().ToString('N') + '.wim')
+        $captureScratch = $null
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         try {
+            $captureScratch = New-AIODismScratchDir -Prefix 'capture'
             $arguments = @('/Capture-Image', "/ImageFile:$pending", "/CaptureDir:$Script:MOUNT_DIR", "/Name:$IMAGE_NAME",
-                "/Description:$IMAGE_DESC", '/Compress:max', '/CheckIntegrity', "/ScratchDir:$Script:Scratch_DIR")
+                "/Description:$IMAGE_DESC", '/Compress:max', '/CheckIntegrity', "/ScratchDir:$captureScratch")
             if ($bootable) { $arguments += '/Bootable' }
             $result = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments $arguments
             if ($result.ExitCode -ne 0) { throw (Get-AIOString 'errors.e039' -FormatArgs @(($result.ExitCode))) }
@@ -406,6 +440,7 @@ function Save-Changes {
             Write-Log -LogLevel ERROR -Message "SaveManager: $($_.Exception.Message)"
         } finally {
             if ([IO.File]::Exists($pending)) { Remove-Item -LiteralPath $pending -Force -ErrorAction Continue }
+            Remove-AIODismScratchDir -Path $captureScratch
         }
         Pause
         return

@@ -145,7 +145,7 @@ function Show-Services-Offline-GUI {
     $btnSelectAll.Size = New-Object System.Drawing.Size(140, 40)
     $btnSelectAll.BackColor = [System.Drawing.Color]::Gray
     $btnSelectAll.FlatStyle = "Flat"
-    $toolTip.SetToolTip($btnSelectAll, "Marca todos los servicios visibles en la pestana actual.")
+    $toolTip.SetToolTip($btnSelectAll, (Get-AIOString 'servicios.tip_select_all'))
     $pnlActions.Controls.Add($btnSelectAll)
 
     # Boton Restaurar (NUEVO)
@@ -157,7 +157,7 @@ function Show-Services-Offline-GUI {
     $btnRestore.ForeColor = [System.Drawing.Color]::White
     $btnRestore.FlatStyle = "Flat"
     $btnRestore.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
-    $toolTip.SetToolTip($btnRestore, "Devuelve los servicios seleccionados a su estado por defecto (Manual/Automatico).")
+    $toolTip.SetToolTip($btnRestore, (Get-AIOString 'servicios.tip_restore'))
     $pnlActions.Controls.Add($btnRestore)
 
     # Boton Deshabilitar
@@ -169,7 +169,7 @@ function Show-Services-Offline-GUI {
     $btnApply.ForeColor = [System.Drawing.Color]::White
     $btnApply.FlatStyle = "Flat"
     $btnApply.Font = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
-    $toolTip.SetToolTip($btnApply, "Deshabilita los servicios seleccionados.")
+    $toolTip.SetToolTip($btnApply, (Get-AIOString 'servicios.tip_apply'))
     $pnlActions.Controls.Add($btnApply)
 
     # Barra de Progreso
@@ -244,7 +244,7 @@ function Show-Services-Offline-GUI {
             if ($targetLV) {
                 $ctrlSet = Get-OfflineControlSet 
                 $regPath = "Registry::HKLM\OfflineSystem\$ctrlSet\Services\$($svc.Name)"
-                $currentStart = "No Encontrado"
+                $currentStart = Get-AIOString 'servicios.state_not_found'
                 $stateCode = "NOT_FOUND"
                 $isDisabled = $false
                 
@@ -252,22 +252,26 @@ function Show-Services-Offline-GUI {
                     $val = (Get-ItemProperty -LiteralPath $regPath -Name "Start" -ErrorAction SilentlyContinue).Start
                     
                     if ($val -eq 4) { 
-                        $currentStart = "Deshabilitado"
+                        $currentStart = Get-AIOString 'servicios.state_disabled'
                         $stateCode = "DISABLED"
                         $isDisabled = $true
                     }
-                    elseif ($val -eq 2) { $currentStart = "Automatico"; $stateCode = "AUTOMATIC" }
-                    elseif ($val -eq 3) { $currentStart = "Manual"; $stateCode = "MANUAL" }
-                    else { $currentStart = "Desconocido ($val)"; $stateCode = "UNKNOWN" }
+                    elseif ($val -eq 2) { $currentStart = Get-AIOString 'servicios.state_automatic'; $stateCode = "AUTOMATIC" }
+                    elseif ($val -eq 3) { $currentStart = Get-AIOString 'servicios.state_manual'; $stateCode = "MANUAL" }
+                    else { $currentStart = Get-AIOString 'servicios.state_unknown_fmt' $val; $stateCode = "UNKNOWN" }
                 }
 
                 $item = New-Object System.Windows.Forms.ListViewItem($svc.Name)
                 $subState = $item.SubItems.Add($currentStart)
                 $subState.Tag = $stateCode
                 
-                # Traducir DefaultStartupType del ingles al espanol para mostrar
-                $defDisplay = $svc.DefaultStartupType
-                if ($defDisplay -eq "Automatic") { $defDisplay = "Automatico" }
+                # Traducir DefaultStartupType al idioma de la interfaz
+                $defDisplay = switch ($svc.DefaultStartupType) {
+                    "Automatic" { Get-AIOString 'servicios.state_automatic' }
+                    "Manual"    { Get-AIOString 'servicios.state_manual' }
+                    "Disabled"  { Get-AIOString 'servicios.state_disabled' }
+                    default     { $svc.DefaultStartupType }
+                }
                 
                 $item.SubItems.Add($defDisplay) | Out-Null
                 $item.SubItems.Add($svc.Description) | Out-Null
@@ -374,7 +378,7 @@ function Show-Services-Offline-GUI {
                 $svcKey = $null
                 try {
                     if ($null -eq $servicesRootKey) {
-                        throw "No se pudo abrir la rama de servicios offline ($servicesBaseSubKey)."
+                        throw (Get-AIOString 'servicios.err_open_services_root' $servicesBaseSubKey)
                     }
 
                     # Fast-path .NET: intentar abrir y escribir directamente, con fallback a reg.exe si falla el acceso o la API.
@@ -395,7 +399,7 @@ function Show-Services-Offline-GUI {
                         }
 
                         if ($exists) {
-                            if ($null -eq $svcKey) { throw "No se pudo abrir '$svcSubKey' con permisos de escritura." }
+                            if ($null -eq $svcKey) { throw (Get-AIOString 'servicios.err_open_service_write' $svcSubKey) }
                             $svcKey.SetValue("Start", [int]$targetVal, [Microsoft.Win32.RegistryValueKind]::DWord)
                             $updatedViaNet = $true
                         }
@@ -461,7 +465,13 @@ function Show-Services-Offline-GUI {
                             $item.SubItems[1].Tag  = "DISABLED"
                             $item.ForeColor = [System.Drawing.Color]::LightGreen
                         } else {
-                            $restoredText = if ($targetVal -eq 2) { "Automatico" } else { "Manual" }
+                            if ($targetVal -eq 4) {
+                                $restoredText = Get-AIOString 'servicios.state_disabled'
+                            } elseif ($targetVal -eq 2) {
+                                $restoredText = Get-AIOString 'servicios.state_automatic'
+                            } else {
+                                $restoredText = Get-AIOString 'servicios.state_manual'
+                            }
                             $item.SubItems[1].Text = Get-AIOString 'servicios.state_restored_fmt' $restoredText
                             $item.SubItems[1].Tag  = "RESTORED"
                             $item.ForeColor = [System.Drawing.Color]::Cyan
@@ -559,6 +569,7 @@ function Show-Services-Offline-GUI {
         }
     })
 
+    if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $toolTip }
     $form.ShowDialog() | Out-Null
     } finally {
         try {

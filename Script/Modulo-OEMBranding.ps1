@@ -1,7 +1,10 @@
 ﻿# =================================================================
 #  Modulo-OEMBranding
 #
-#  CONTENIDO   : Show-OEMBranding-GUI
+#  CONTENIDO   : Test-AIOOobeIntroMp4File, Get-AIOOobeIntroVideoStatus,
+#                Set-AIOOobeIntroVideo, Restore-AIOOobeIntroVideo,
+#                Get-AIOOemPendingChangesSummary, Show-AIOOemApplySummaryDialog,
+#                Show-OEMBranding-GUI
 #  DEPENDENCIAS DEL NUCLEO (heredadas via dot-source):
 #    - Write-Log              : registro de eventos
 #    - $Script:IMAGE_MOUNTED  : estado de montaje (0 = sin imagen)
@@ -41,6 +44,967 @@
 # Please contact softmaxter@hotmail.com for commercial licensing inquiries.
 # ==============================================================================
 
+function Test-AIOOobeIntroMp4File {
+    <#
+    .SYNOPSIS
+        Valida estructura MP4 (ftyp), codec H.264/HEVC/AV1/VP9, pista de audio y tamano.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return [PSCustomObject]@{
+            IsValid          = $false
+            IsH264           = $false
+            CodecName        = ''
+            UnsupportedCodec = ''
+            HasAudio         = $false
+            Width            = 0
+            Height           = 0
+            DurationSec      = [double]0
+            Fps              = [double]0
+            FrameCount       = [int64]0
+            FileSizeKB       = 0
+            FileSizeMB       = 0
+            ErrorKey         = 'oem.oobe_video_err_invalid_mp4'
+        }
+    }
+
+    $ext = [System.IO.Path]::GetExtension($Path)
+    if (-not [string]::Equals($ext, '.mp4', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return [PSCustomObject]@{
+            IsValid          = $false
+            IsH264           = $false
+            CodecName        = ''
+            UnsupportedCodec = ''
+            HasAudio         = $false
+            Width            = 0
+            Height           = 0
+            DurationSec      = [double]0
+            Fps              = [double]0
+            FrameCount       = [int64]0
+            FileSizeKB       = 0
+            FileSizeMB       = 0
+            ErrorKey         = 'oem.oobe_video_err_invalid_mp4'
+        }
+    }
+
+    $fi = Get-Item -LiteralPath $Path -ErrorAction Stop
+    $len = [int64]$fi.Length
+    $sizeKB = [Math]::Round($len / 1KB, 1)
+    $sizeMB = [Math]::Round($len / 1MB, 2)
+
+    if ($len -lt 64) {
+        return [PSCustomObject]@{
+            IsValid          = $false
+            IsH264           = $false
+            CodecName        = ''
+            UnsupportedCodec = ''
+            HasAudio         = $false
+            Width            = 0
+            Height           = 0
+            DurationSec      = [double]0
+            Fps              = [double]0
+            FrameCount       = [int64]0
+            FileSizeKB       = $sizeKB
+            FileSizeMB       = $sizeMB
+            ErrorKey         = 'oem.oobe_video_err_invalid_mp4'
+        }
+    }
+
+    $chunkSize = 65536
+    $headCount = [int][Math]::Min([int64]$chunkSize, $len)
+    $headBuf = New-Object byte[] $headCount
+    $headRead = 0
+    $tailRead = 0
+    $tailBuf = $null
+    $moovBuf = $null
+
+    function Read-AIOOobeMp4U32([byte[]]$Buffer, [int]$Offset) {
+        return (([uint32]$Buffer[$Offset] -shl 24) -bor ([uint32]$Buffer[$Offset + 1] -shl 16) -bor ([uint32]$Buffer[$Offset + 2] -shl 8) -bor [uint32]$Buffer[$Offset + 3])
+    }
+
+    function Get-AIOOobeMp4ChildBoxes([byte[]]$Buffer, [int]$Start, [int]$End) {
+        $boxes = @()
+        $p = $Start
+        while (($p + 8) -le $End) {
+            [int64]$sz = Read-AIOOobeMp4U32 $Buffer $p
+            $t = [System.Text.Encoding]::ASCII.GetString($Buffer, $p + 4, 4)
+            $hl = 8
+            if ($sz -eq 1 -and ($p + 16) -le $End) {
+                $sz = ([int64](Read-AIOOobeMp4U32 $Buffer ($p + 8)) -shl 32) -bor [int64](Read-AIOOobeMp4U32 $Buffer ($p + 12))
+                $hl = 16
+            } elseif ($sz -eq 0) {
+                $sz = $End - $p
+            }
+            if ($sz -lt $hl -or ($p + $sz) -gt $End) { break }
+            $boxes += [PSCustomObject]@{ Type = $t; BodyStart = [int]($p + $hl); End = [int]($p + $sz) }
+            $p = [int]($p + $sz)
+        }
+        return $boxes
+    }
+
+    $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        $headRead = $fs.Read($headBuf, 0, $headCount)
+        if ($len -gt $chunkSize) {
+            $tailOffset = [Math]::Max([int64]$chunkSize, $len - $chunkSize)
+            $tailCount = [int]($len - $tailOffset)
+            if ($tailCount -gt 0) {
+                $tailBuf = New-Object byte[] $tailCount
+                [void]$fs.Seek($tailOffset, [System.IO.SeekOrigin]::Begin)
+                $tailRead = $fs.Read($tailBuf, 0, $tailCount)
+            }
+        }
+        if ($headRead -ge 12 -and [System.Text.Encoding]::ASCII.GetString($headBuf, 4, 4) -eq 'ftyp') {
+            try {
+                [int64]$pos = 0
+                $boxHdr = New-Object byte[] 16
+                while (($pos + 8) -le $len) {
+                    [void]$fs.Seek($pos, [System.IO.SeekOrigin]::Begin)
+                    if ($fs.Read($boxHdr, 0, 8) -lt 8) { break }
+                    [int64]$bSz = Read-AIOOobeMp4U32 $boxHdr 0
+                    $bType = [System.Text.Encoding]::ASCII.GetString($boxHdr, 4, 4)
+                    $bHdrLen = 8
+                    if ($bSz -eq 1 -and ($pos + 16) -le $len) {
+                        if ($fs.Read($boxHdr, 8, 8) -lt 8) { break }
+                        $bSz = ([int64](Read-AIOOobeMp4U32 $boxHdr 8) -shl 32) -bor [int64](Read-AIOOobeMp4U32 $boxHdr 12)
+                        $bHdrLen = 16
+                    } elseif ($bSz -eq 0) {
+                        $bSz = $len - $pos
+                    }
+                    if ($bSz -lt $bHdrLen -or ($pos + $bSz) -gt $len) { break }
+                    if ($bType -eq 'moov' -and ($bSz - $bHdrLen) -le 16MB) {
+                        $bodyLen = [int]($bSz - $bHdrLen)
+                        if ($bodyLen -gt 0) {
+                            $moovBuf = New-Object byte[] $bodyLen
+                            [void]$fs.Seek($pos + $bHdrLen, [System.IO.SeekOrigin]::Begin)
+                            $moovRead = $fs.Read($moovBuf, 0, $bodyLen)
+                            if ($moovRead -lt $bodyLen) { $moovBuf = $null }
+                        }
+                        break
+                    }
+                    $pos += $bSz
+                }
+            } catch {
+                $moovBuf = $null
+            }
+        }
+    } finally {
+        $fs.Dispose()
+    }
+
+    if ($headRead -lt 12 -or [System.Text.Encoding]::ASCII.GetString($headBuf, 4, 4) -ne 'ftyp') {
+        return [PSCustomObject]@{
+            IsValid          = $false
+            IsH264           = $false
+            CodecName        = ''
+            UnsupportedCodec = ''
+            HasAudio         = $false
+            Width            = 0
+            Height           = 0
+            DurationSec      = [double]0
+            Fps              = [double]0
+            FrameCount       = [int64]0
+            FileSizeKB       = $sizeKB
+            FileSizeMB       = $sizeMB
+            ErrorKey         = 'oem.oobe_video_err_invalid_mp4'
+        }
+    }
+
+    $headAscii = [System.Text.Encoding]::ASCII.GetString($headBuf, 0, $headRead)
+    $tailAscii = if ($tailRead -gt 0 -and $null -ne $tailBuf) {
+        [System.Text.Encoding]::ASCII.GetString($tailBuf, 0, $tailRead)
+    } else {
+        ''
+    }
+    $scanAscii = if ($tailAscii.Length -gt 0) { $headAscii + ' ' + $tailAscii } else { $headAscii }
+
+    $isH264 = $scanAscii.Contains('avc1') -or $scanAscii.Contains('avc3')
+    $unsupportedCodec = ''
+    if (-not $isH264) {
+        if ($scanAscii.Contains('hev1') -or $scanAscii.Contains('hvc1')) {
+            $unsupportedCodec = 'HEVC (H.265)'
+        } elseif ($scanAscii.Contains('av01')) {
+            $unsupportedCodec = 'AV1'
+        } elseif ($scanAscii.Contains('vp09')) {
+            $unsupportedCodec = 'VP9'
+        }
+    }
+
+    $codecName = if ($isH264) { 'H.264' } else { $unsupportedCodec }
+    $hasAudio = $scanAscii.Contains('mp4a') -or $scanAscii.Contains('soun')
+    $width = 0
+    $height = 0
+    $durationSec = [double]0
+    $fps = [double]0
+    $frameCount = [int64]0
+
+    if ($null -ne $moovBuf -and $moovBuf.Length -ge 8) {
+        try {
+            foreach ($trak in @(Get-AIOOobeMp4ChildBoxes $moovBuf 0 $moovBuf.Length | Where-Object { $_.Type -eq 'trak' })) {
+                $mdia = Get-AIOOobeMp4ChildBoxes $moovBuf $trak.BodyStart $trak.End | Where-Object { $_.Type -eq 'mdia' } | Select-Object -First 1
+                if (-not $mdia) { continue }
+                $mdiaKids = @(Get-AIOOobeMp4ChildBoxes $moovBuf $mdia.BodyStart $mdia.End)
+                $hdlr = $mdiaKids | Where-Object { $_.Type -eq 'hdlr' } | Select-Object -First 1
+                if (-not $hdlr -or ($hdlr.BodyStart + 12) -gt $hdlr.End) { continue }
+                $handlerType = [System.Text.Encoding]::ASCII.GetString($moovBuf, $hdlr.BodyStart + 8, 4)
+                if ($handlerType -ne 'vide') { continue }
+
+                $mdhd = $mdiaKids | Where-Object { $_.Type -eq 'mdhd' } | Select-Object -First 1
+                [uint32]$timescale = 0
+                [uint64]$mdDur = 0
+                if ($mdhd -and $mdhd.BodyStart -lt $mdhd.End) {
+                    $mVer = [int]$moovBuf[$mdhd.BodyStart]
+                    if ($mVer -eq 0 -and ($mdhd.BodyStart + 20) -le $mdhd.End) {
+                        $timescale = Read-AIOOobeMp4U32 $moovBuf ($mdhd.BodyStart + 12)
+                        $mdDur = [uint64](Read-AIOOobeMp4U32 $moovBuf ($mdhd.BodyStart + 16))
+                    } elseif ($mVer -eq 1 -and ($mdhd.BodyStart + 32) -le $mdhd.End) {
+                        $timescale = Read-AIOOobeMp4U32 $moovBuf ($mdhd.BodyStart + 20)
+                        $mdDur = ([uint64](Read-AIOOobeMp4U32 $moovBuf ($mdhd.BodyStart + 24)) -shl 32) -bor [uint64](Read-AIOOobeMp4U32 $moovBuf ($mdhd.BodyStart + 28))
+                    }
+                }
+
+                $minf = $mdiaKids | Where-Object { $_.Type -eq 'minf' } | Select-Object -First 1
+                $stbl = if ($minf) { Get-AIOOobeMp4ChildBoxes $moovBuf $minf.BodyStart $minf.End | Where-Object { $_.Type -eq 'stbl' } | Select-Object -First 1 } else { $null }
+                $stts = if ($stbl) { Get-AIOOobeMp4ChildBoxes $moovBuf $stbl.BodyStart $stbl.End | Where-Object { $_.Type -eq 'stts' } | Select-Object -First 1 } else { $null }
+                if ($stts -and $timescale -gt 0 -and ($stts.BodyStart + 8) -le $stts.End) {
+                    [uint32]$entryCount = Read-AIOOobeMp4U32 $moovBuf ($stts.BodyStart + 4)
+                    [int64]$samples = 0
+                    [int64]$totalDelta = 0
+                    $ep = $stts.BodyStart + 8
+                    for ($ei = [uint32]0; $ei -lt $entryCount -and ($ep + 8) -le $stts.End; $ei++) {
+                        $sc = [int64](Read-AIOOobeMp4U32 $moovBuf $ep)
+                        $sd = [int64](Read-AIOOobeMp4U32 $moovBuf ($ep + 4))
+                        $samples += $sc
+                        $totalDelta += ($sc * $sd)
+                        $ep += 8
+                    }
+                    $candFps = [double]0
+                    if ($samples -gt 0 -and $totalDelta -gt 0) {
+                        $candFps = [Math]::Round(([double]$samples * [double]$timescale / [double]$totalDelta), 2)
+                    } elseif ($samples -gt 0 -and $mdDur -gt 0) {
+                        $candFps = [Math]::Round(([double]$samples * [double]$timescale / [double]$mdDur), 2)
+                    }
+                    if ($candFps -gt 0 -and $candFps -le 1000) {
+                        $fps = $candFps
+                        $frameCount = $samples
+                    }
+                }
+                break
+            }
+        } catch {
+            $fps = [double]0
+            $frameCount = [int64]0
+        }
+    }
+
+    $bufList = @(@{ Buf = $headBuf; Len = $headRead; Ascii = $headAscii })
+    if ($tailAscii.Length -gt 0) {
+        $bufList += @{ Buf = $tailBuf; Len = $tailRead; Ascii = $tailAscii }
+    }
+
+    foreach ($chunk in $bufList) {
+        $cb = [byte[]]$chunk.Buf
+        $cl = [int]$chunk.Len
+        $ca = [string]$chunk.Ascii
+
+        if ($durationSec -le 0) {
+            $mi = $ca.IndexOf('mvhd')
+            while ($mi -ge 0 -and ($mi + 24) -le $cl) {
+                $ver = [int]$cb[$mi + 4]
+                if ($ver -eq 0 -and ($mi + 24) -le $cl) {
+                    $ts = ([uint32]$cb[$mi + 16] -shl 24) -bor ([uint32]$cb[$mi + 17] -shl 16) -bor ([uint32]$cb[$mi + 18] -shl 8) -bor [uint32]$cb[$mi + 19]
+                    $dr = ([uint32]$cb[$mi + 20] -shl 24) -bor ([uint32]$cb[$mi + 21] -shl 16) -bor ([uint32]$cb[$mi + 22] -shl 8) -bor [uint32]$cb[$mi + 23]
+                    if ($ts -gt 0) {
+                        $cand = [Math]::Round(([double]$dr / [double]$ts), 1)
+                        if ($cand -gt 0 -and $cand -lt 86400) { $durationSec = $cand; break }
+                    }
+                } elseif ($ver -eq 1 -and ($mi + 36) -le $cl) {
+                    $ts = ([uint32]$cb[$mi + 24] -shl 24) -bor ([uint32]$cb[$mi + 25] -shl 16) -bor ([uint32]$cb[$mi + 26] -shl 8) -bor [uint32]$cb[$mi + 27]
+                    $dHi = ([uint32]$cb[$mi + 28] -shl 24) -bor ([uint32]$cb[$mi + 29] -shl 16) -bor ([uint32]$cb[$mi + 30] -shl 8) -bor [uint32]$cb[$mi + 31]
+                    $dLo = ([uint32]$cb[$mi + 32] -shl 24) -bor ([uint32]$cb[$mi + 33] -shl 16) -bor ([uint32]$cb[$mi + 34] -shl 8) -bor [uint32]$cb[$mi + 35]
+                    $dr64 = ([uint64]$dHi -shl 32) -bor [uint64]$dLo
+                    if ($ts -gt 0) {
+                        $cand = [Math]::Round(([double]$dr64 / [double]$ts), 1)
+                        if ($cand -gt 0 -and $cand -lt 86400) { $durationSec = $cand; break }
+                    }
+                }
+                $mi = $ca.IndexOf('mvhd', $mi + 4)
+            }
+        }
+
+        if ($width -le 0 -or $height -le 0) {
+            foreach ($cc in @('avc1', 'avc3', 'hvc1', 'hev1', 'av01', 'vp09')) {
+                $ci = $ca.IndexOf($cc)
+                while ($ci -ge 0 -and ($ci + 32) -le $cl) {
+                    $wCand = ([int]$cb[$ci + 28] -shl 8) -bor [int]$cb[$ci + 29]
+                    $hCand = ([int]$cb[$ci + 30] -shl 8) -bor [int]$cb[$ci + 31]
+                    if ($wCand -ge 64 -and $wCand -le 16384 -and $hCand -ge 64 -and $hCand -le 16384) {
+                        $width = $wCand
+                        $height = $hCand
+                        break
+                    }
+                    $ci = $ca.IndexOf($cc, $ci + 4)
+                }
+                if ($width -gt 0 -and $height -gt 0) { break }
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        IsValid          = $true
+        IsH264           = $isH264
+        CodecName        = $codecName
+        UnsupportedCodec = $unsupportedCodec
+        HasAudio         = $hasAudio
+        Width            = $width
+        Height           = $height
+        DurationSec      = $durationSec
+        Fps              = $fps
+        FrameCount       = $frameCount
+        FileSizeKB       = $sizeKB
+        FileSizeMB       = $sizeMB
+        ErrorKey         = ''
+    }
+}
+
+function Get-AIOOobeIntroVideoStatus {
+    <#
+    .SYNOPSIS
+        Consulta si la imagen offline soporta personalizacion SFC-safe del video intro OOBE y su estado actual.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$MountDir
+    )
+
+    $cehDir = Join-Path $MountDir 'Windows\SystemApps\Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy'
+    $origVideo = Join-Path $cehDir 'media\oobe-intro.mp4'
+    $defaultJs = Join-Path $cehDir 'js\default.js'
+    $optionalJs = Join-Path $cehDir 'lib\optional.js'
+    $customVideo = Join-Path $cehDir 'media\oobe-intro-oem.mp4'
+    $samplesDir = Join-Path $cehDir 'samples'
+    $hookPath = Join-Path $samplesDir 'SampleImplementationCollection.js'
+
+    $origExists = Test-Path -LiteralPath $origVideo -PathType Leaf
+    $supported = (Test-Path -LiteralPath $cehDir -PathType Container) -and
+                 $origExists -and
+                 (Test-Path -LiteralPath $defaultJs -PathType Leaf) -and
+                 (Test-Path -LiteralPath $optionalJs -PathType Leaf)
+
+    $customVideoExists = Test-Path -LiteralPath $customVideo -PathType Leaf
+    $customVideoSizeKB = 0
+    if ($customVideoExists) {
+        try {
+            $customVideoSizeKB = [Math]::Round((Get-Item -LiteralPath $customVideo -ErrorAction Stop).Length / 1KB, 1)
+        } catch {
+            $customVideoSizeKB = 0
+        }
+    }
+
+    $hookExists = Test-Path -LiteralPath $hookPath -PathType Leaf
+    $hookOwnedByAIO = $false
+    if ($hookExists) {
+        try {
+            $hookRaw = [System.IO.File]::ReadAllText($hookPath)
+            if ($hookRaw -match 'AIO_OOBE_INTRO_HOOK') {
+                $hookOwnedByAIO = $true
+            }
+        } catch {
+            $hookOwnedByAIO = $false
+        }
+    }
+
+    $isCustomized = $customVideoExists -or $hookOwnedByAIO
+
+    return [PSCustomObject]@{
+        Supported           = $supported
+        PackageDir          = $cehDir
+        OriginalVideoPath   = $origVideo
+        OriginalVideoExists = $origExists
+        CustomVideoPath     = $customVideo
+        CustomVideoExists   = $customVideoExists
+        CustomVideoSizeKB   = $customVideoSizeKB
+        SamplesDir          = $samplesDir
+        HookPath            = $hookPath
+        HookExists          = $hookExists
+        HookOwnedByAIO      = $hookOwnedByAIO
+        IsCustomized        = $isCustomized
+    }
+}
+
+function Set-AIOOobeIntroVideo {
+    <#
+    .SYNOPSIS
+        Instala un video intro OOBE personalizado sin modificar archivos protegidos por SFC/WinSxS.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$MountDir,
+        [Parameter(Mandatory = $true)]
+        [string]$VideoSourcePath
+    )
+
+    $hasAioString = [bool](Get-Command -Name 'Get-AIOString' -ErrorAction SilentlyContinue)
+    $hasWriteLog = [bool](Get-Command -Name 'Write-Log' -ErrorAction SilentlyContinue)
+
+    $st = Get-AIOOobeIntroVideoStatus -MountDir $MountDir
+    if (-not $st.Supported) {
+        $msg = if ($hasAioString) { Get-AIOString 'oem.oobe_video_err_not_supported' } else { 'oem.oobe_video_err_not_supported' }
+        throw $msg
+    }
+    if ($st.HookExists -and -not $st.HookOwnedByAIO) {
+        $msg = if ($hasAioString) { Get-AIOString 'oem.oobe_video_err_foreign_hook' } else { 'oem.oobe_video_err_foreign_hook' }
+        throw $msg
+    }
+
+    $mp4 = Test-AIOOobeIntroMp4File -Path $VideoSourcePath
+    if (-not $mp4.IsValid) {
+        $msg = if ($hasAioString) { Get-AIOString $mp4.ErrorKey } else { $mp4.ErrorKey }
+        throw $msg
+    }
+
+    $origSizeBefore = (Get-Item -LiteralPath $st.OriginalVideoPath -ErrorAction Stop).Length
+
+    if (-not (Test-Path -LiteralPath $st.SamplesDir -PathType Container)) {
+        New-Item -Path $st.SamplesDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+    }
+
+    Copy-Item -LiteralPath $VideoSourcePath -Destination $st.CustomVideoPath -Force -ErrorAction Stop
+
+    $hookJs = @'
+// AIO_OOBE_INTRO_HOOK v1 - AdminImagenOffline (Custom OEM OOBE intro video)
+define([], function () {
+    "use strict";
+    try {
+        if (typeof window !== "undefined" &&
+            window.CloudExperienceHost &&
+            CloudExperienceHost.Discovery &&
+            typeof CloudExperienceHost.Discovery.getNavMesh === "function" &&
+            !CloudExperienceHost.Discovery.__aioIntroHooked) {
+
+            CloudExperienceHost.Discovery.__aioIntroHooked = true;
+            var origGetNavMesh = CloudExperienceHost.Discovery.getNavMesh.bind(CloudExperienceHost.Discovery);
+
+            CloudExperienceHost.Discovery.getNavMesh = function (experience) {
+                return origGetNavMesh(experience).then(function (navMesh) {
+                    try {
+                        if (navMesh && typeof navMesh.getIntroVideoPath === "function") {
+                            var origPath = navMesh.getIntroVideoPath();
+                            if (origPath && typeof origPath === "string" && origPath.length > 0 &&
+                                typeof Windows !== "undefined" &&
+                                Windows.ApplicationModel &&
+                                Windows.ApplicationModel.Package &&
+                                Windows.ApplicationModel.Package.current &&
+                                Windows.ApplicationModel.Package.current.installedLocation) {
+
+                                return Windows.ApplicationModel.Package.current.installedLocation
+                                    .getFileAsync("media\\oobe-intro-oem.mp4")
+                                    .then(function (file) {
+                                        return file.openReadAsync().then(function (stream) {
+                                            var resolvedUrl = "../media/oobe-intro-oem.mp4";
+                                            try {
+                                                if (typeof MSApp !== "undefined" &&
+                                                    typeof MSApp.createBlobFromRandomAccessStream === "function" &&
+                                                    typeof URL !== "undefined" &&
+                                                    typeof URL.createObjectURL === "function") {
+                                                    var blob = MSApp.createBlobFromRandomAccessStream("video/mp4", stream);
+                                                    resolvedUrl = URL.createObjectURL(blob);
+                                                }
+                                            } catch (e) {
+                                                resolvedUrl = "../media/oobe-intro-oem.mp4";
+                                            }
+                                            navMesh.getIntroVideoPath = function () { return resolvedUrl; };
+                                            return navMesh;
+                                        }, function () {
+                                            return navMesh;
+                                        });
+                                    }, function () {
+                                        return navMesh;
+                                    });
+                            }
+                        }
+                    } catch (e) { }
+                    return navMesh;
+                });
+            };
+        }
+    } catch (e) { }
+    return "";
+});
+'@
+
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($st.HookPath, $hookJs, $utf8NoBom)
+
+    if (-not (Test-Path -LiteralPath $st.CustomVideoPath -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $st.HookPath -PathType Leaf)) {
+        $msg = if ($hasAioString) { Get-AIOString 'oem.err_oobe_video_missing' } else { 'oem.err_oobe_video_missing' }
+        throw $msg
+    }
+
+    $origSizeAfter = (Get-Item -LiteralPath $st.OriginalVideoPath -ErrorAction Stop).Length
+    if ($origSizeAfter -ne $origSizeBefore) {
+        $msg = if ($hasAioString) { Get-AIOString 'oem.err_oobe_video_invalid' } else { 'oem.err_oobe_video_invalid' }
+        throw $msg
+    }
+
+    if ($hasWriteLog) {
+        Write-Log -LogLevel ACTION -Message "OEM_Branding: Video intro OOBE personalizado instalado -> $($st.CustomVideoPath) ($($mp4.FileSizeKB) KB)."
+    }
+
+    return (Get-AIOOobeIntroVideoStatus -MountDir $MountDir)
+}
+
+function Restore-AIOOobeIntroVideo {
+    <#
+    .SYNOPSIS
+        Elimina el hook y el video intro OOBE personalizado dejando la imagen exactamente con el video original de Microsoft.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$MountDir
+    )
+
+    $hasWriteLog = [bool](Get-Command -Name 'Write-Log' -ErrorAction SilentlyContinue)
+    $st = Get-AIOOobeIntroVideoStatus -MountDir $MountDir
+
+    if ($st.CustomVideoExists) {
+        Remove-Item -LiteralPath $st.CustomVideoPath -Force -ErrorAction Stop
+    }
+
+    if ($st.HookExists -and $st.HookOwnedByAIO) {
+        Remove-Item -LiteralPath $st.HookPath -Force -ErrorAction Stop
+    }
+
+    if (Test-Path -LiteralPath $st.SamplesDir -PathType Container) {
+        $remaining = @(Get-ChildItem -LiteralPath $st.SamplesDir -Force -ErrorAction SilentlyContinue)
+        if ($remaining.Count -eq 0) {
+            Remove-Item -LiteralPath $st.SamplesDir -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if ($hasWriteLog) {
+        Write-Log -LogLevel ACTION -Message "OEM_Branding: Personalizacion de video intro OOBE restaurada al original de Windows."
+    }
+
+    return (Get-AIOOobeIntroVideoStatus -MountDir $MountDir)
+}
+
+function Get-AIOOemPendingChangesSummary {
+    <#
+    .SYNOPSIS
+        Construye el resumen estructurado de cambios pendientes y advertencias antes de aplicar OEM Branding.
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$MountDir = '',
+        [string]$OsName = '',
+        [string]$Edition = '',
+        [string]$EditionCategory = '',
+        [int]$Build = 0,
+        [string]$WallpaperPath = '',
+        [string]$LockScreenPath = '',
+        [string]$AvatarPath = '',
+        [ValidateSet('None', 'Dark', 'Light')][string]$ThemeMode = 'None',
+        [bool]$ForcePolicy = $false,
+        [string]$Manufacturer = '',
+        [string]$Model = '',
+        [string]$SupportUrl = '',
+        [string]$SupportPhone = '',
+        [string]$SupportHours = '',
+        [string]$OobeVideoPath = '',
+        [string]$ToolsDir = ''
+    )
+
+    $resolvedToolsDir = $ToolsDir
+    if ([string]::IsNullOrWhiteSpace($resolvedToolsDir)) {
+        $parentDir = Split-Path -Path $PSScriptRoot -Parent
+        $resolvedToolsDir = Join-Path $parentDir 'Tools'
+    }
+
+    $items = New-Object 'System.Collections.Generic.List[object]'
+    $warnings = New-Object 'System.Collections.Generic.List[string]'
+
+    $gpoLockOk = ($EditionCategory -match 'Enterprise|Education|Server|LTSC') -or
+                 ($EditionCategory -eq 'Pro' -and $Build -ge 22621)
+
+    $wallWillApply = $false
+    if (-not [string]::IsNullOrWhiteSpace($WallpaperPath)) {
+        if (Test-Path -LiteralPath $WallpaperPath -PathType Leaf) {
+            $wallWillApply = $true
+            $wallExt = [System.IO.Path]::GetExtension($WallpaperPath)
+            $wallMethod = if ($ForcePolicy) { Get-AIOString 'oem.method_wall_csp' } else { Get-AIOString 'oem.method_wall_theme' }
+            [void]$items.Add([PSCustomObject]@{
+                Label  = Get-AIOString 'oem.sum_lbl_wall'
+                Method = $wallMethod
+                Detail = [System.IO.Path]::GetFileName($WallpaperPath)
+                Target = "Windows\Web\Wallpaper\Corporate\background$wallExt + oem.theme + Default User"
+            })
+        } else {
+            [void]$warnings.Add((Get-AIOString 'oem.sum_warn_file_missing' (Get-AIOString 'oem.sum_lbl_wall') $WallpaperPath))
+        }
+    }
+
+    $lockWillApply = $false
+    if (-not [string]::IsNullOrWhiteSpace($LockScreenPath)) {
+        if (Test-Path -LiteralPath $LockScreenPath -PathType Leaf) {
+            $lockExt = [System.IO.Path]::GetExtension($LockScreenPath)
+            $lockFile = [System.IO.Path]::GetFileName($LockScreenPath)
+            if ($ForcePolicy) {
+                $lockWillApply = $true
+                $lockMethod = if ($gpoLockOk) { Get-AIOString 'oem.method_lock_csp_gpo' } else { Get-AIOString 'oem.method_lock_csp_nogpo' }
+                $lockTarget = if ($gpoLockOk) {
+                    "Windows\Web\Screen\Corporate\lockscreen$lockExt + PersonalizationCSP + Policies\Personalization"
+                } else {
+                    "Windows\Web\Screen\Corporate\lockscreen$lockExt + PersonalizationCSP"
+                }
+                [void]$items.Add([PSCustomObject]@{
+                    Label  = Get-AIOString 'oem.sum_lbl_lock'
+                    Method = $lockMethod
+                    Detail = $lockFile
+                    Target = $lockTarget
+                })
+                if (-not $gpoLockOk) {
+                    [void]$warnings.Add((Get-AIOString 'oem.sum_warn_gpo_unsupported' $Edition $Build))
+                }
+            } else {
+                $zipSource = Join-Path $resolvedToolsDir 'SetLockScreen.zip'
+                if (Test-Path -LiteralPath $zipSource -PathType Leaf) {
+                    $lockWillApply = $true
+                    [void]$items.Add([PSCustomObject]@{
+                        Label  = Get-AIOString 'oem.sum_lbl_lock'
+                        Method = Get-AIOString 'oem.method_lock_active_setup'
+                        Detail = $lockFile
+                        Target = "Windows\Web\Screen\Corporate\lockscreen$lockExt + Program Files\CorporateIT\SetLockScreen.exe + Active Setup"
+                    })
+                } else {
+                    $lockWillApply = $true
+                    [void]$items.Add([PSCustomObject]@{
+                        Label  = Get-AIOString 'oem.sum_lbl_lock'
+                        Method = Get-AIOString 'oem.method_lock_active_setup'
+                        Detail = $lockFile
+                        Target = "Windows\Web\Screen\Corporate\lockscreen$lockExt + Spotlight Off"
+                    })
+                    [void]$warnings.Add((Get-AIOString 'oem.sum_warn_lockzip_missing'))
+                }
+            }
+        } else {
+            [void]$warnings.Add((Get-AIOString 'oem.sum_warn_file_missing' (Get-AIOString 'oem.sum_lbl_lock') $LockScreenPath))
+        }
+    }
+
+    if ($ThemeMode -ne 'None') {
+        $themeLabel = if ($ThemeMode -eq 'Dark') { Get-AIOString 'oem.rad_theme_dark' } else { Get-AIOString 'oem.rad_theme_light' }
+        [void]$items.Add([PSCustomObject]@{
+            Label  = Get-AIOString 'oem.sum_lbl_theme'
+            Method = Get-AIOString 'oem.method_theme' $themeLabel
+            Detail = $themeLabel
+            Target = 'OfflineUser + OfflineSoftware (Personalize)'
+        })
+    }
+
+    $metaPairs = New-Object 'System.Collections.Generic.List[string]'
+    if (-not [string]::IsNullOrWhiteSpace($Manufacturer)) { [void]$metaPairs.Add("$(Get-AIOString 'oem.sum_meta_fab'): $Manufacturer") }
+    if (-not [string]::IsNullOrWhiteSpace($Model))        { [void]$metaPairs.Add("$(Get-AIOString 'oem.sum_meta_model'): $Model") }
+    if (-not [string]::IsNullOrWhiteSpace($SupportUrl))   { [void]$metaPairs.Add("$(Get-AIOString 'oem.sum_meta_url'): $SupportUrl") }
+    if (-not [string]::IsNullOrWhiteSpace($SupportPhone)) { [void]$metaPairs.Add("$(Get-AIOString 'oem.sum_meta_phone'): $SupportPhone") }
+    if (-not [string]::IsNullOrWhiteSpace($SupportHours)) { [void]$metaPairs.Add("$(Get-AIOString 'oem.sum_meta_hours'): $SupportHours") }
+    if ($metaPairs.Count -gt 0) {
+        [void]$items.Add([PSCustomObject]@{
+            Label  = Get-AIOString 'oem.sum_lbl_oem_meta'
+            Method = Get-AIOString 'oem.method_oem_meta'
+            Detail = ($metaPairs -join ' | ')
+            Target = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OEMInformation'
+        })
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($AvatarPath)) {
+        if (Test-Path -LiteralPath $AvatarPath -PathType Leaf) {
+            [void]$items.Add([PSCustomObject]@{
+                Label  = Get-AIOString 'oem.sum_lbl_avatar'
+                Method = Get-AIOString 'oem.method_avatar'
+                Detail = [System.IO.Path]::GetFileName($AvatarPath)
+                Target = 'ProgramData\Microsoft\User Account Pictures (32/40/48/192/448 px)'
+            })
+        } else {
+            [void]$warnings.Add((Get-AIOString 'oem.sum_warn_file_missing' (Get-AIOString 'oem.sum_lbl_avatar') $AvatarPath))
+        }
+    }
+
+    if ($ForcePolicy) {
+        if ($wallWillApply -or $lockWillApply) {
+            $permMethod = if ($gpoLockOk) { Get-AIOString 'oem.method_perm_lock_ok' } else { Get-AIOString 'oem.method_perm_lock_partial' }
+            $permTarget = if ($lockWillApply -and $gpoLockOk) { 'PersonalizationCSP + Policies\Personalization' } else { 'PersonalizationCSP' }
+            [void]$items.Add([PSCustomObject]@{
+                Label  = Get-AIOString 'oem.sum_lbl_policy'
+                Method = $permMethod
+                Detail = $permMethod
+                Target = $permTarget
+            })
+        } else {
+            [void]$warnings.Add((Get-AIOString 'oem.sum_warn_policy_noop'))
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($OobeVideoPath)) {
+        if (Test-Path -LiteralPath $OobeVideoPath -PathType Leaf) {
+            $mp4 = Test-AIOOobeIntroMp4File -Path $OobeVideoPath
+            $ovSt = $null
+            if (-not [string]::IsNullOrWhiteSpace($MountDir)) {
+                $ovSt = Get-AIOOobeIntroVideoStatus -MountDir $MountDir
+            }
+
+            if (-not $mp4.IsValid) {
+                [void]$warnings.Add((Get-AIOString $mp4.ErrorKey))
+            } elseif ($null -ne $ovSt -and -not $ovSt.Supported) {
+                [void]$warnings.Add((Get-AIOString 'oem.oobe_video_err_not_supported'))
+            } elseif ($null -ne $ovSt -and $ovSt.HookExists -and -not $ovSt.HookOwnedByAIO) {
+                [void]$warnings.Add((Get-AIOString 'oem.oobe_video_err_foreign_hook'))
+            } else {
+                $oobeDetails = New-Object 'System.Collections.Generic.List[string]'
+                [void]$oobeDetails.Add([System.IO.Path]::GetFileName($OobeVideoPath))
+                if (-not [string]::IsNullOrWhiteSpace($mp4.CodecName)) { [void]$oobeDetails.Add($mp4.CodecName) }
+                if ($mp4.Width -gt 0 -and $mp4.Height -gt 0) { [void]$oobeDetails.Add("$($mp4.Width)x$($mp4.Height)") }
+                if ($mp4.Fps -gt 0) {
+                    $fpsTxt = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.##} FPS', $mp4.Fps)
+                    [void]$oobeDetails.Add($fpsTxt)
+                }
+                if ($mp4.DurationSec -gt 0) {
+                    $durTxt = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.0}s', $mp4.DurationSec)
+                    [void]$oobeDetails.Add($durTxt)
+                }
+                $sizeTxt = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.00} MB', $mp4.FileSizeMB)
+                [void]$oobeDetails.Add($sizeTxt)
+
+                [void]$items.Add([PSCustomObject]@{
+                    Label  = Get-AIOString 'oem.sum_lbl_oobe_video'
+                    Method = Get-AIOString 'oem.method_oobe_video'
+                    Detail = ($oobeDetails -join ' | ')
+                    Target = 'CloudExperienceHost\media\oobe-intro-oem.mp4 + samples\SampleImplementationCollection.js'
+                })
+
+                if (-not [string]::IsNullOrWhiteSpace($mp4.UnsupportedCodec)) {
+                    [void]$warnings.Add((Get-AIOString 'oem.sum_warn_oobe_codec' $mp4.UnsupportedCodec))
+                }
+                if ($mp4.Fps -gt 0 -and ($mp4.Fps -lt 23.0 -or $mp4.Fps -gt 60.5)) {
+                    $warnFpsTxt = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.##}', $mp4.Fps)
+                    [void]$warnings.Add((Get-AIOString 'oem.sum_warn_oobe_fps' $warnFpsTxt))
+                }
+                if ($mp4.FileSizeMB -gt 50) {
+                    $warnSizeTxt = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.00}', $mp4.FileSizeMB)
+                    [void]$warnings.Add((Get-AIOString 'oem.sum_warn_oobe_size' $warnSizeTxt))
+                }
+            }
+        } else {
+            [void]$warnings.Add((Get-AIOString 'oem.sum_warn_file_missing' (Get-AIOString 'oem.sum_lbl_oobe_video') $OobeVideoPath))
+        }
+    }
+
+    $headerText = Get-AIOString 'oem.os_detected' $OsName $Edition $EditionCategory $Build
+    $targetPrefix = Get-AIOString 'oem.sum_target_prefix'
+
+    $plainLines = New-Object 'System.Collections.Generic.List[string]'
+    [void]$plainLines.Add((Get-AIOString 'oem.sum_sec_actions'))
+    if ($items.Count -eq 0) {
+        [void]$plainLines.Add("  - $(Get-AIOString 'oem.sum_no_actions')")
+    } else {
+        foreach ($it in $items) {
+            [void]$plainLines.Add("  - [$($it.Label)] $($it.Detail)")
+            [void]$plainLines.Add("    $($targetPrefix): $($it.Target)")
+        }
+    }
+    if ($warnings.Count -gt 0) {
+        [void]$plainLines.Add('')
+        [void]$plainLines.Add((Get-AIOString 'oem.sum_sec_warnings'))
+        foreach ($w in $warnings) {
+            [void]$plainLines.Add("  ! $w")
+        }
+    }
+
+    return [PSCustomObject]@{
+        HasExecutableChanges = ($items.Count -gt 0)
+        ActionCount          = $items.Count
+        WarningCount         = $warnings.Count
+        HeaderText           = $headerText
+        Items                = @($items.ToArray())
+        Warnings             = @($warnings.ToArray())
+        PlainText            = ($plainLines -join [Environment]::NewLine)
+    }
+}
+
+function Show-AIOOemApplySummaryDialog {
+    <#
+    .SYNOPSIS
+        Muestra un cuadro de dialogo modal con el resumen de cambios OEM Branding antes de escribir en la imagen.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][psobject]$Summary,
+        [System.Windows.Forms.IWin32Window]$Owner = $null,
+        [switch]$PassThruForm
+    )
+
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text            = Get-AIOString 'oem.sum_dialog_title'
+    $dlg.Size            = New-Object System.Drawing.Size(640, 480)
+    $dlg.BackColor       = [System.Drawing.Color]::FromArgb(30, 30, 30)
+    $dlg.ForeColor       = [System.Drawing.Color]::White
+    $dlg.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $dlg.MaximizeBox     = $false
+    $dlg.MinimizeBox     = $false
+    $dlg.ShowInTaskbar   = $false
+    $dlg.StartPosition   = if ($null -ne $Owner) {
+        [System.Windows.Forms.FormStartPosition]::CenterParent
+    } else {
+        [System.Windows.Forms.FormStartPosition]::CenterScreen
+    }
+
+    $lblHdr           = New-Object System.Windows.Forms.Label
+    $lblHdr.Text      = Get-AIOString 'oem.sum_dialog_header'
+    $lblHdr.Font      = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
+    $lblHdr.ForeColor = [System.Drawing.Color]::Cyan
+    $lblHdr.Location  = New-Object System.Drawing.Point(16, 14)
+    $lblHdr.Size      = New-Object System.Drawing.Size(592, 22)
+    $dlg.Controls.Add($lblHdr)
+
+    $lblSub           = New-Object System.Windows.Forms.Label
+    $lblSub.Text      = [string]$Summary.HeaderText
+    $lblSub.Font      = New-Object System.Drawing.Font('Segoe UI', 8.5)
+    $lblSub.ForeColor = [System.Drawing.Color]::Silver
+    $lblSub.Location  = New-Object System.Drawing.Point(16, 38)
+    $lblSub.Size      = New-Object System.Drawing.Size(592, 18)
+    $dlg.Controls.Add($lblSub)
+
+    $lblCounts           = New-Object System.Windows.Forms.Label
+    $lblCounts.Font      = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $lblCounts.Location  = New-Object System.Drawing.Point(16, 60)
+    $lblCounts.Size      = New-Object System.Drawing.Size(592, 20)
+    if ($Summary.WarningCount -gt 0) {
+        $lblCounts.Text      = Get-AIOString 'oem.sum_counts_warn' $Summary.ActionCount $Summary.WarningCount
+        $lblCounts.ForeColor = [System.Drawing.Color]::Gold
+    } else {
+        $lblCounts.Text      = Get-AIOString 'oem.sum_counts' $Summary.ActionCount
+        $lblCounts.ForeColor = [System.Drawing.Color]::LightGreen
+    }
+    $dlg.Controls.Add($lblCounts)
+
+    $rtbSummary             = New-Object System.Windows.Forms.RichTextBox
+    $rtbSummary.Name        = 'rtbSummary'
+    $rtbSummary.Location    = New-Object System.Drawing.Point(16, 86)
+    $rtbSummary.Size        = New-Object System.Drawing.Size(592, 286)
+    $rtbSummary.BackColor   = [System.Drawing.Color]::FromArgb(22, 22, 26)
+    $rtbSummary.ForeColor   = [System.Drawing.Color]::White
+    $rtbSummary.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $rtbSummary.Font        = New-Object System.Drawing.Font('Segoe UI', 9)
+    $rtbSummary.ReadOnly    = $true
+    $rtbSummary.DetectUrls  = $false
+    $rtbSummary.WordWrap    = $true
+    $rtbSummary.ScrollBars  = [System.Windows.Forms.RichTextBoxScrollBars]::Vertical
+    $dlg.Controls.Add($rtbSummary)
+
+    $boldFont   = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $normFont   = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Regular)
+    $targetFont = New-Object System.Drawing.Font('Segoe UI', 8.5, [System.Drawing.FontStyle]::Regular)
+
+    $appendColored = {
+        param([string]$Text, [System.Drawing.Color]$Color, [System.Drawing.Font]$Font)
+        $rtbSummary.SelectionStart  = $rtbSummary.TextLength
+        $rtbSummary.SelectionLength = 0
+        $rtbSummary.SelectionFont   = $Font
+        $rtbSummary.SelectionColor  = $Color
+        $rtbSummary.AppendText($Text)
+    }
+
+    & $appendColored ((Get-AIOString 'oem.sum_sec_actions') + [Environment]::NewLine) ([System.Drawing.Color]::Cyan) $boldFont
+    if (-not $Summary.HasExecutableChanges -or @($Summary.Items).Count -eq 0) {
+        & $appendColored ("  • " + (Get-AIOString 'oem.sum_no_actions') + [Environment]::NewLine) ([System.Drawing.Color]::Salmon) $normFont
+    } else {
+        $targetPrefix = Get-AIOString 'oem.sum_target_prefix'
+        foreach ($it in @($Summary.Items)) {
+            & $appendColored ("  • $($it.Label): ") ([System.Drawing.Color]::White) $boldFont
+            & $appendColored ("$($it.Method)" + [Environment]::NewLine) ([System.Drawing.Color]::LightGreen) $normFont
+            if (-not [string]::IsNullOrWhiteSpace($it.Detail) -and $it.Detail -ne $it.Method) {
+                & $appendColored ("     $($it.Detail)" + [Environment]::NewLine) ([System.Drawing.Color]::Gainsboro) $targetFont
+            }
+            if (-not [string]::IsNullOrWhiteSpace($it.Target)) {
+                & $appendColored ("     $($targetPrefix): $($it.Target)" + [Environment]::NewLine) ([System.Drawing.Color]::Silver) $targetFont
+            }
+        }
+    }
+
+    if (@($Summary.Warnings).Count -gt 0) {
+        & $appendColored ([Environment]::NewLine + (Get-AIOString 'oem.sum_sec_warnings') + [Environment]::NewLine) ([System.Drawing.Color]::Gold) $boldFont
+        foreach ($w in @($Summary.Warnings)) {
+            & $appendColored ("  ! $w" + [Environment]::NewLine) ([System.Drawing.Color]::Khaki) $normFont
+        }
+    }
+    $rtbSummary.SelectionStart  = 0
+    $rtbSummary.SelectionLength = 0
+
+    $lblPrompt           = New-Object System.Windows.Forms.Label
+    $lblPrompt.Text      = Get-AIOString 'oem.sum_confirm_prompt'
+    $lblPrompt.Font      = New-Object System.Drawing.Font('Segoe UI', 8.5)
+    $lblPrompt.ForeColor = [System.Drawing.Color]::Silver
+    $lblPrompt.Location  = New-Object System.Drawing.Point(16, 378)
+    $lblPrompt.Size      = New-Object System.Drawing.Size(592, 20)
+    $dlg.Controls.Add($lblPrompt)
+
+    $btnCancel              = New-Object System.Windows.Forms.Button
+    $btnCancel.Name         = 'btnCancel'
+    $btnCancel.Text         = Get-AIOString 'oem.sum_btn_cancel'
+    $btnCancel.Location     = New-Object System.Drawing.Point(338, 404)
+    $btnCancel.Size         = New-Object System.Drawing.Size(125, 32)
+    $btnCancel.BackColor    = [System.Drawing.Color]::FromArgb(72, 72, 78)
+    $btnCancel.ForeColor    = [System.Drawing.Color]::White
+    $btnCancel.FlatStyle    = [System.Windows.Forms.FlatStyle]::Flat
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.Controls.Add($btnCancel)
+
+    $btnConfirm              = New-Object System.Windows.Forms.Button
+    $btnConfirm.Name         = 'btnConfirm'
+    $btnConfirm.Text         = Get-AIOString 'oem.sum_btn_confirm'
+    $btnConfirm.Location     = New-Object System.Drawing.Point(473, 404)
+    $btnConfirm.Size         = New-Object System.Drawing.Size(135, 32)
+    $btnConfirm.FlatStyle    = [System.Windows.Forms.FlatStyle]::Flat
+    $btnConfirm.Font         = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $btnConfirm.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    if ($Summary.HasExecutableChanges) {
+        $btnConfirm.Enabled   = $true
+        $btnConfirm.BackColor = [System.Drawing.Color]::SeaGreen
+        $btnConfirm.ForeColor = [System.Drawing.Color]::White
+    } else {
+        $btnConfirm.Enabled   = $false
+        $btnConfirm.BackColor = [System.Drawing.Color]::FromArgb(52, 52, 56)
+        $btnConfirm.ForeColor = [System.Drawing.Color]::FromArgb(140, 140, 140)
+    }
+    $dlg.Controls.Add($btnConfirm)
+
+    $dlg.CancelButton = $btnCancel
+    if ($btnConfirm.Enabled) { $dlg.AcceptButton = $btnConfirm }
+
+    if ($PassThruForm) {
+        return $dlg
+    }
+
+    try {
+        $res = if ($null -ne $Owner) { $dlg.ShowDialog($Owner) } else { $dlg.ShowDialog() }
+        return [bool]($res -eq [System.Windows.Forms.DialogResult]::OK)
+    } finally {
+        $dlg.Dispose()
+        if ($null -ne $boldFont)   { $boldFont.Dispose() }
+        if ($null -ne $normFont)   { $normFont.Dispose() }
+        if ($null -ne $targetFont) { $targetFont.Dispose() }
+    }
+}
+
 function Show-OEMBranding-GUI {
 
     Add-Type -AssemblyName System.Windows.Forms
@@ -64,6 +1028,7 @@ function Show-OEMBranding-GUI {
     $picWall   = $null
     $picLock   = $null
     $picAvatar = $null
+    $badgeFont = $null
 
     try {
     # ------------------------------------------------------------------
@@ -159,7 +1124,8 @@ function Show-OEMBranding-GUI {
             }
         }
 
-        if ([string]::IsNullOrWhiteSpace($edition)) { $edition = "Desconocida" }
+        $editionRaw = $edition
+        if ([string]::IsNullOrWhiteSpace($edition)) { $edition = Get-AIOString 'common.unknown' }
 
         if ([string]::IsNullOrWhiteSpace($osName)) {
             $osName = if     ($build -ge 26100) { "Windows 11 24H2+" }
@@ -176,6 +1142,7 @@ function Show-OEMBranding-GUI {
         return [pscustomobject]@{
             Build          = $build
             Edition        = $edition
+            EditionRaw     = $editionRaw
             DisplayVersion = $dispVer
             OsName         = $osName
             Source         = $source
@@ -187,15 +1154,16 @@ function Show-OEMBranding-GUI {
     # ------------------------------------------------------------------
     $form                 = New-Object System.Windows.Forms.Form
     $form.Text            = Get-AIOString 'oem.form_title'
-    $form.Size            = New-Object System.Drawing.Size(980, 560)
+    $form.Size            = New-Object System.Drawing.Size(980, 700)
     $form.StartPosition   = "CenterScreen"
     $form.BackColor       = [System.Drawing.Color]::FromArgb(30, 30, 30)
     $form.ForeColor       = [System.Drawing.Color]::White
     $form.FormBorderStyle = "FixedDialog"
     $form.MaximizeBox     = $false
 
-    $lblTitle          = New-Object System.Windows.Forms.Label
-    $lblTitle.Text     = Get-AIOString 'oem.title'
+    $lblTitle             = New-Object System.Windows.Forms.Label
+    $lblTitle.Text        = Get-AIOString 'oem.title'
+    $lblTitle.UseMnemonic = $false
     $lblTitle.Font     = New-Object System.Drawing.Font("Segoe UI", 12, [System.Drawing.FontStyle]::Bold)
     $lblTitle.Location = "20, 15"
     $lblTitle.AutoSize = $true
@@ -454,36 +1422,324 @@ function Show-OEMBranding-GUI {
     $grpOem.Controls.Add($txtHours)
 
     # ==================================================================
+    # SECCION INFERIOR: Video de Intro OOBE
+    # ==================================================================
+    $grpOobeVideo           = New-Object System.Windows.Forms.GroupBox
+    $grpOobeVideo.Text      = Get-AIOString 'oem.grp_oobe_video'
+    $grpOobeVideo.Location  = "20, 460"
+    $grpOobeVideo.Size      = "920, 128"
+    $grpOobeVideo.ForeColor = [System.Drawing.Color]::MediumSpringGreen
+    $form.Controls.Add($grpOobeVideo)
+
+    $lblOobeVideo           = New-Object System.Windows.Forms.Label
+    $lblOobeVideo.Text      = Get-AIOString 'oem.lbl_oobe_video'
+    $lblOobeVideo.Location  = "15, 24"
+    $lblOobeVideo.AutoSize  = $true
+    $lblOobeVideo.ForeColor = [System.Drawing.Color]::White
+    $grpOobeVideo.Controls.Add($lblOobeVideo)
+
+    $lblOobeVideoHint           = New-Object System.Windows.Forms.Label
+    $lblOobeVideoHint.Text      = Get-AIOString 'oem.lbl_oobe_video_hint'
+    $lblOobeVideoHint.Location  = "210, 24"
+    $lblOobeVideoHint.AutoSize  = $true
+    $lblOobeVideoHint.ForeColor = [System.Drawing.Color]::Silver
+    $grpOobeVideo.Controls.Add($lblOobeVideoHint)
+
+    $txtOobeVideo           = New-Object System.Windows.Forms.TextBox
+    $txtOobeVideo.Location  = "15, 46"
+    $txtOobeVideo.Size      = "615, 23"
+    $txtOobeVideo.BackColor = [System.Drawing.Color]::FromArgb(50, 50, 50)
+    $txtOobeVideo.ForeColor = [System.Drawing.Color]::White
+    $txtOobeVideo.ReadOnly  = $true
+    $grpOobeVideo.Controls.Add($txtOobeVideo)
+
+    $btnOobeVideo           = New-Object System.Windows.Forms.Button
+    $btnOobeVideo.Text      = Get-AIOString 'oem.btn_browse'
+    $btnOobeVideo.Location  = "640, 44"
+    $btnOobeVideo.Size      = "110, 26"
+    $btnOobeVideo.BackColor = [System.Drawing.Color]::Gray
+    $btnOobeVideo.ForeColor = [System.Drawing.Color]::White
+    $btnOobeVideo.FlatStyle = "Flat"
+    $grpOobeVideo.Controls.Add($btnOobeVideo)
+
+    $btnOobeVideoRestore           = New-Object System.Windows.Forms.Button
+    $btnOobeVideoRestore.Text      = Get-AIOString 'oem.btn_oobe_video_restore'
+    $btnOobeVideoRestore.Location  = "760, 44"
+    $btnOobeVideoRestore.Size      = "145, 26"
+    $btnOobeVideoRestore.BackColor = [System.Drawing.Color]::FromArgb(52, 52, 56)
+    $btnOobeVideoRestore.ForeColor = [System.Drawing.Color]::FromArgb(130, 130, 130)
+    $btnOobeVideoRestore.FlatStyle = "Flat"
+    $btnOobeVideoRestore.Enabled   = $false
+    $grpOobeVideo.Controls.Add($btnOobeVideoRestore)
+
+    $badgeFont = New-Object System.Drawing.Font("Segoe UI", 8.2, [System.Drawing.FontStyle]::Bold)
+
+    $badgeOobeMp4             = New-Object System.Windows.Forms.Label
+    $badgeOobeMp4.Location    = "15, 74"
+    $badgeOobeMp4.Size        = "124, 24"
+    $badgeOobeMp4.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $badgeOobeMp4.TextAlign   = [System.Drawing.ContentAlignment]::MiddleCenter
+    $badgeOobeMp4.Font        = $badgeFont
+    $grpOobeVideo.Controls.Add($badgeOobeMp4)
+
+    $badgeOobeCodec             = New-Object System.Windows.Forms.Label
+    $badgeOobeCodec.Location    = "147, 74"
+    $badgeOobeCodec.Size        = "146, 24"
+    $badgeOobeCodec.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $badgeOobeCodec.TextAlign   = [System.Drawing.ContentAlignment]::MiddleCenter
+    $badgeOobeCodec.Font        = $badgeFont
+    $grpOobeVideo.Controls.Add($badgeOobeCodec)
+
+    $badgeOobeRes             = New-Object System.Windows.Forms.Label
+    $badgeOobeRes.Location    = "301, 74"
+    $badgeOobeRes.Size        = "154, 24"
+    $badgeOobeRes.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $badgeOobeRes.TextAlign   = [System.Drawing.ContentAlignment]::MiddleCenter
+    $badgeOobeRes.Font        = $badgeFont
+    $grpOobeVideo.Controls.Add($badgeOobeRes)
+
+    $badgeOobeFps             = New-Object System.Windows.Forms.Label
+    $badgeOobeFps.Location    = "463, 74"
+    $badgeOobeFps.Size        = "122, 24"
+    $badgeOobeFps.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $badgeOobeFps.TextAlign   = [System.Drawing.ContentAlignment]::MiddleCenter
+    $badgeOobeFps.Font        = $badgeFont
+    $grpOobeVideo.Controls.Add($badgeOobeFps)
+
+    $badgeOobeDur             = New-Object System.Windows.Forms.Label
+    $badgeOobeDur.Location    = "593, 74"
+    $badgeOobeDur.Size        = "142, 24"
+    $badgeOobeDur.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $badgeOobeDur.TextAlign   = [System.Drawing.ContentAlignment]::MiddleCenter
+    $badgeOobeDur.Font        = $badgeFont
+    $grpOobeVideo.Controls.Add($badgeOobeDur)
+
+    $badgeOobeSize             = New-Object System.Windows.Forms.Label
+    $badgeOobeSize.Location    = "743, 74"
+    $badgeOobeSize.Size        = "162, 24"
+    $badgeOobeSize.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $badgeOobeSize.TextAlign   = [System.Drawing.ContentAlignment]::MiddleCenter
+    $badgeOobeSize.Font        = $badgeFont
+    $grpOobeVideo.Controls.Add($badgeOobeSize)
+
+    $lblOobeVideoStatus           = New-Object System.Windows.Forms.Label
+    $lblOobeVideoStatus.Text      = ''
+    $lblOobeVideoStatus.Location  = "15, 104"
+    $lblOobeVideoStatus.Size      = "890, 18"
+    $lblOobeVideoStatus.Font      = New-Object System.Drawing.Font("Segoe UI", 8.5)
+    $lblOobeVideoStatus.ForeColor = [System.Drawing.Color]::Silver
+    $grpOobeVideo.Controls.Add($lblOobeVideoStatus)
+
+    # ==================================================================
     # BARRA DE ESTADO Y BOTON APLICAR
     # ==================================================================
     $lblStatus           = New-Object System.Windows.Forms.Label
     $lblStatus.Text      = Get-AIOString 'drivers.status_ready'
-    $lblStatus.Location  = "20, 480"
-    $lblStatus.Size      = "450, 18"
+    $lblStatus.Location  = "20, 612"
+    $lblStatus.Size      = "520, 20"
     $lblStatus.ForeColor = [System.Drawing.Color]::Silver
     $form.Controls.Add($lblStatus)
 
     $btnApply           = New-Object System.Windows.Forms.Button
     $btnApply.Text      = Get-AIOString 'oem.btn_apply'
-    $btnApply.Location  = "560, 465"
+    $btnApply.Location  = "560, 598"
     $btnApply.Size      = "380, 40"
     $btnApply.BackColor = [System.Drawing.Color]::SeaGreen
     $btnApply.FlatStyle = "Flat"
     $btnApply.Font      = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
     $form.Controls.Add($btnApply)
 
+    # Colapso dinamico de la seccion OOBE Intro Video cuando la imagen no es compatible
+    $oobeLayoutState = @{
+        Collapsed = $false
+        Delta     = 138
+    }
+
+    $setOobeSectionCollapsed = {
+        param([bool]$Collapse)
+        if ($Collapse -and -not $oobeLayoutState.Collapsed) {
+            $delta = if ($form.IsHandleCreated -and $grpOobeVideo.Visible) { $btnApply.Top - $grpOobeVideo.Top } else { $oobeLayoutState.Delta }
+            $oobeLayoutState.Delta = $delta
+            $grpOobeVideo.Visible  = $false
+            $grpOobeVideo.Enabled  = $false
+            $lblStatus.Top         = $lblStatus.Top - $delta
+            $btnApply.Top          = $btnApply.Top - $delta
+            $form.Height           = $form.Height - $delta
+            $oobeLayoutState.Collapsed = $true
+        } elseif (-not $Collapse -and $oobeLayoutState.Collapsed) {
+            $delta = $oobeLayoutState.Delta
+            $grpOobeVideo.Visible  = $true
+            $grpOobeVideo.Enabled  = $true
+            $lblStatus.Top         = $lblStatus.Top + $delta
+            $btnApply.Top          = $btnApply.Top + $delta
+            $form.Height           = $form.Height + $delta
+            $oobeLayoutState.Collapsed = $false
+        }
+    }
+
+    $initialOobeStatus = Get-AIOOobeIntroVideoStatus -MountDir $Script:MOUNT_DIR
+    if (-not $initialOobeStatus.Supported) {
+        & $setOobeSectionCollapsed $true
+        if (Get-Command -Name 'Write-Log' -ErrorAction SilentlyContinue) {
+            Write-Log -LogLevel INFO -Message "OEM_Branding: Seccion Video Intro OOBE ocultada automaticamente (imagen sin CloudExperienceHost OOBE compatible)."
+        }
+    }
+
     # ------------------------------------------------------------------
     # 3. Eventos
     # ------------------------------------------------------------------
+
+    $setValidatorBadge = {
+        param([System.Windows.Forms.Label]$Badge, [string]$State, [string]$Text)
+        $Badge.Text = $Text
+        switch ($State) {
+            'OK' {
+                $Badge.BackColor = [System.Drawing.Color]::FromArgb(22, 68, 42)
+                $Badge.ForeColor = [System.Drawing.Color]::FromArgb(144, 238, 144)
+            }
+            'Warn' {
+                $Badge.BackColor = [System.Drawing.Color]::FromArgb(78, 56, 18)
+                $Badge.ForeColor = [System.Drawing.Color]::FromArgb(255, 214, 102)
+            }
+            'Error' {
+                $Badge.BackColor = [System.Drawing.Color]::FromArgb(88, 26, 26)
+                $Badge.ForeColor = [System.Drawing.Color]::FromArgb(255, 160, 160)
+            }
+            default {
+                $Badge.BackColor = [System.Drawing.Color]::FromArgb(44, 44, 48)
+                $Badge.ForeColor = [System.Drawing.Color]::FromArgb(155, 155, 165)
+            }
+        }
+    }
+
+    $updateOobeVideoBadges = {
+        param($Mp4Info)
+
+        if ($null -eq $Mp4Info) {
+            & $setValidatorBadge $badgeOobeMp4   'Neutral' (Get-AIOString 'oem.oobe_val_mp4_idle')
+            & $setValidatorBadge $badgeOobeCodec 'Neutral' (Get-AIOString 'oem.oobe_val_codec_idle')
+            & $setValidatorBadge $badgeOobeRes   'Neutral' (Get-AIOString 'oem.oobe_val_res_idle')
+            & $setValidatorBadge $badgeOobeFps   'Neutral' (Get-AIOString 'oem.oobe_val_fps_idle')
+            & $setValidatorBadge $badgeOobeDur   'Neutral' (Get-AIOString 'oem.oobe_val_dur_idle')
+            & $setValidatorBadge $badgeOobeSize  'Neutral' (Get-AIOString 'oem.oobe_val_size_idle')
+            return
+        }
+
+        if (-not $Mp4Info.IsValid) {
+            & $setValidatorBadge $badgeOobeMp4   'Error'   (Get-AIOString 'oem.oobe_val_mp4_err')
+            & $setValidatorBadge $badgeOobeCodec 'Neutral' (Get-AIOString 'oem.oobe_val_codec_idle')
+            & $setValidatorBadge $badgeOobeRes   'Neutral' (Get-AIOString 'oem.oobe_val_res_idle')
+            & $setValidatorBadge $badgeOobeFps   'Neutral' (Get-AIOString 'oem.oobe_val_fps_idle')
+            & $setValidatorBadge $badgeOobeDur   'Neutral' (Get-AIOString 'oem.oobe_val_dur_idle')
+            & $setValidatorBadge $badgeOobeSize  'Neutral' (Get-AIOString 'oem.oobe_val_size_idle')
+            return
+        }
+
+        & $setValidatorBadge $badgeOobeMp4 'OK' (Get-AIOString 'oem.oobe_val_mp4_ok')
+
+        if ($Mp4Info.IsH264) {
+            & $setValidatorBadge $badgeOobeCodec 'OK' (Get-AIOString 'oem.oobe_val_codec_ok' $Mp4Info.CodecName)
+        } elseif (-not [string]::IsNullOrWhiteSpace($Mp4Info.UnsupportedCodec)) {
+            & $setValidatorBadge $badgeOobeCodec 'Warn' (Get-AIOString 'oem.oobe_val_codec_warn' $Mp4Info.UnsupportedCodec)
+        } else {
+            & $setValidatorBadge $badgeOobeCodec 'Warn' (Get-AIOString 'oem.oobe_val_codec_unknown')
+        }
+
+        if ($Mp4Info.Width -gt 0 -and $Mp4Info.Height -gt 0) {
+            if ($Mp4Info.Width -ge 640 -and $Mp4Info.Height -ge 360 -and $Mp4Info.Width -ge $Mp4Info.Height) {
+                & $setValidatorBadge $badgeOobeRes 'OK' (Get-AIOString 'oem.oobe_val_res_ok' $Mp4Info.Width $Mp4Info.Height)
+            } else {
+                & $setValidatorBadge $badgeOobeRes 'Warn' (Get-AIOString 'oem.oobe_val_res_warn' $Mp4Info.Width $Mp4Info.Height)
+            }
+        } else {
+            & $setValidatorBadge $badgeOobeRes 'Neutral' (Get-AIOString 'oem.oobe_val_res_idle')
+        }
+
+        if ($Mp4Info.Fps -gt 0) {
+            $fpsFmt = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.##}', $Mp4Info.Fps)
+            if ($Mp4Info.Fps -ge 23.0 -and $Mp4Info.Fps -le 60.5) {
+                & $setValidatorBadge $badgeOobeFps 'OK' (Get-AIOString 'oem.oobe_val_fps_ok' $fpsFmt)
+            } else {
+                & $setValidatorBadge $badgeOobeFps 'Warn' (Get-AIOString 'oem.oobe_val_fps_warn' $fpsFmt)
+            }
+        } else {
+            & $setValidatorBadge $badgeOobeFps 'Neutral' (Get-AIOString 'oem.oobe_val_fps_idle')
+        }
+
+        if ($Mp4Info.DurationSec -gt 0) {
+            $durFmt = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.0}', $Mp4Info.DurationSec)
+            if ($Mp4Info.DurationSec -le 15.0) {
+                & $setValidatorBadge $badgeOobeDur 'OK' (Get-AIOString 'oem.oobe_val_dur_ok' $durFmt)
+            } else {
+                & $setValidatorBadge $badgeOobeDur 'Warn' (Get-AIOString 'oem.oobe_val_dur_warn' $durFmt)
+            }
+        } else {
+            & $setValidatorBadge $badgeOobeDur 'Neutral' (Get-AIOString 'oem.oobe_val_dur_idle')
+        }
+
+        $audioTag = if ($Mp4Info.HasAudio) { Get-AIOString 'oem.oobe_val_audio_aac' } else { Get-AIOString 'oem.oobe_val_audio_none' }
+        $sizeFmt = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.00}', $Mp4Info.FileSizeMB)
+        if ($Mp4Info.FileSizeMB -le 50.0) {
+            & $setValidatorBadge $badgeOobeSize 'OK' (Get-AIOString 'oem.oobe_val_size_ok' $sizeFmt $audioTag)
+        } else {
+            & $setValidatorBadge $badgeOobeSize 'Warn' (Get-AIOString 'oem.oobe_val_size_warn' $sizeFmt $audioTag)
+        }
+    }
+
+    $updateOobeVideoUI = {
+        $ovStatus = Get-AIOOobeIntroVideoStatus -MountDir $Script:MOUNT_DIR
+        if (-not $ovStatus.Supported) {
+            $txtOobeVideo.Text = ''
+            $btnOobeVideo.Enabled = $false
+            $btnOobeVideo.BackColor = [System.Drawing.Color]::FromArgb(52, 52, 56)
+            $btnOobeVideo.ForeColor = [System.Drawing.Color]::FromArgb(130, 130, 130)
+            $btnOobeVideoRestore.Enabled = $false
+            $btnOobeVideoRestore.BackColor = [System.Drawing.Color]::FromArgb(52, 52, 56)
+            $btnOobeVideoRestore.ForeColor = [System.Drawing.Color]::FromArgb(130, 130, 130)
+            $lblOobeVideoStatus.Text = Get-AIOString 'oem.oobe_video_state_unsupported'
+            $lblOobeVideoStatus.ForeColor = [System.Drawing.Color]::Gray
+            & $updateOobeVideoBadges $null
+            & $setOobeSectionCollapsed $true
+        } elseif ($ovStatus.IsCustomized) {
+            & $setOobeSectionCollapsed $false
+            $btnOobeVideo.Enabled = $true
+            $btnOobeVideo.BackColor = [System.Drawing.Color]::Gray
+            $btnOobeVideo.ForeColor = [System.Drawing.Color]::White
+            $btnOobeVideoRestore.Enabled = $true
+            $btnOobeVideoRestore.BackColor = [System.Drawing.Color]::FromArgb(145, 52, 52)
+            $btnOobeVideoRestore.ForeColor = [System.Drawing.Color]::White
+            $lblOobeVideoStatus.Text = Get-AIOString 'oem.oobe_video_state_custom' $ovStatus.CustomVideoSizeKB
+            $lblOobeVideoStatus.ForeColor = [System.Drawing.Color]::LightGreen
+            if ($ovStatus.CustomVideoExists -and [string]::IsNullOrWhiteSpace($txtOobeVideo.Text)) {
+                $curMp4 = Test-AIOOobeIntroMp4File -Path $ovStatus.CustomVideoPath
+                & $updateOobeVideoBadges $curMp4
+            }
+        } else {
+            & $setOobeSectionCollapsed $false
+            $btnOobeVideo.Enabled = $true
+            $btnOobeVideo.BackColor = [System.Drawing.Color]::Gray
+            $btnOobeVideo.ForeColor = [System.Drawing.Color]::White
+            $btnOobeVideoRestore.Enabled = $false
+            $btnOobeVideoRestore.BackColor = [System.Drawing.Color]::FromArgb(52, 52, 56)
+            $btnOobeVideoRestore.ForeColor = [System.Drawing.Color]::FromArgb(130, 130, 130)
+            $lblOobeVideoStatus.Text = Get-AIOString 'oem.oobe_video_state_stock'
+            $lblOobeVideoStatus.ForeColor = [System.Drawing.Color]::Silver
+            if ([string]::IsNullOrWhiteSpace($txtOobeVideo.Text)) {
+                & $updateOobeVideoBadges $null
+            }
+        }
+    }
 
     # Precarga de datos existentes y deteccion de OS en el registro offline
     $form.Add_Shown({
         $form.Refresh()
         Write-Log -LogLevel INFO -Message "OEM_Branding: Precargando datos y analizando imagen (Motor Nativo)..."
 
+        & $updateOobeVideoUI
+
         $imgMeta = Get-OemImageMetadata
-        if ($imgMeta.Build -gt 0 -or $imgMeta.Edition -ne "Desconocida") {
-            $editionCategory = Get-EditionCategory -EditionId $imgMeta.Edition
+        if ($imgMeta.Build -gt 0 -or -not [string]::IsNullOrWhiteSpace($imgMeta.EditionRaw)) {
+            $editionCategory = Get-EditionCategory -EditionId $imgMeta.EditionRaw
             $lblOsInfo.Text  = Get-AIOString 'oem.os_detected' $imgMeta.OsName $imgMeta.Edition $editionCategory $imgMeta.Build
             Write-Log -LogLevel INFO -Message "OEM_Branding: Metadatos de imagen obtenidos desde $($imgMeta.Source) ($($imgMeta.OsName) | Edicion: $($imgMeta.Edition) | Build: $($imgMeta.Build))."
         }
@@ -517,77 +1773,116 @@ function Show-OEMBranding-GUI {
     })
 
     $btnWall.Add_Click({
-        $ofd = New-Object System.Windows.Forms.OpenFileDialog
-        try {
-            $ofd.Filter = Get-AIOString 'oem.filter_images'
-            if ($ofd.ShowDialog() -eq 'OK') {
-                $txtWall.Text = $ofd.FileName
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'oem.filter_images') -Owner $form
+        if ($dlgRes.Accepted -and $dlgRes.Path) {
+            $txtWall.Text = $dlgRes.Path
+            try {
+                if ($null -ne $picWall.Image) { $oldImg = $picWall.Image; $picWall.Image = $null; $oldImg.Dispose() }
+                $bytes = [System.IO.File]::ReadAllBytes($dlgRes.Path)
+                $ms = [System.IO.MemoryStream]::new($bytes)
+                $tmpImg = $null
                 try {
-                    if ($null -ne $picWall.Image) { $oldImg = $picWall.Image; $picWall.Image = $null; $oldImg.Dispose() }
-                    $bytes = [System.IO.File]::ReadAllBytes($ofd.FileName)
-                    $ms = [System.IO.MemoryStream]::new($bytes)
-                    $tmpImg = $null
-                    try {
-                        $tmpImg = [System.Drawing.Image]::FromStream($ms)
-                        $picWall.Image = New-Object System.Drawing.Bitmap($tmpImg)
-                    } finally {
-                        if ($null -ne $tmpImg) { $tmpImg.Dispose() }
-                        $ms.Dispose()
-                    }
-                } catch {}
-            }
-        } finally {
-            $ofd.Dispose()
+                    $tmpImg = [System.Drawing.Image]::FromStream($ms)
+                    $picWall.Image = New-Object System.Drawing.Bitmap($tmpImg)
+                } finally {
+                    if ($null -ne $tmpImg) { $tmpImg.Dispose() }
+                    $ms.Dispose()
+                }
+            } catch {}
         }
     })
 
     $btnLock.Add_Click({
-        $ofd = New-Object System.Windows.Forms.OpenFileDialog
-        try {
-            $ofd.Filter = Get-AIOString 'oem.filter_images'
-            if ($ofd.ShowDialog() -eq 'OK') {
-                $txtLock.Text = $ofd.FileName
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'oem.filter_images') -Owner $form
+        if ($dlgRes.Accepted -and $dlgRes.Path) {
+            $txtLock.Text = $dlgRes.Path
+            try {
+                if ($null -ne $picLock.Image) { $oldImg = $picLock.Image; $picLock.Image = $null; $oldImg.Dispose() }
+                $bytes = [System.IO.File]::ReadAllBytes($dlgRes.Path)
+                $ms = [System.IO.MemoryStream]::new($bytes)
+                $tmpImg = $null
                 try {
-                    if ($null -ne $picLock.Image) { $oldImg = $picLock.Image; $picLock.Image = $null; $oldImg.Dispose() }
-                    $bytes = [System.IO.File]::ReadAllBytes($ofd.FileName)
-                    $ms = [System.IO.MemoryStream]::new($bytes)
-                    $tmpImg = $null
-                    try {
-                        $tmpImg = [System.Drawing.Image]::FromStream($ms)
-                        $picLock.Image = New-Object System.Drawing.Bitmap($tmpImg)
-                    } finally {
-                        if ($null -ne $tmpImg) { $tmpImg.Dispose() }
-                        $ms.Dispose()
-                    }
-                } catch {}
-            }
-        } finally {
-            $ofd.Dispose()
+                    $tmpImg = [System.Drawing.Image]::FromStream($ms)
+                    $picLock.Image = New-Object System.Drawing.Bitmap($tmpImg)
+                } finally {
+                    if ($null -ne $tmpImg) { $tmpImg.Dispose() }
+                    $ms.Dispose()
+                }
+            } catch {}
         }
     })
 
     $btnAvatar.Add_Click({
-        $ofd = New-Object System.Windows.Forms.OpenFileDialog
-        try {
-            $ofd.Filter = Get-AIOString 'oem.filter_images'
-            if ($ofd.ShowDialog() -eq 'OK') {
-                $txtAvatar.Text = $ofd.FileName
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'oem.filter_images') -Owner $form
+        if ($dlgRes.Accepted -and $dlgRes.Path) {
+            $txtAvatar.Text = $dlgRes.Path
+            try {
+                if ($null -ne $picAvatar.Image) { $oldImg = $picAvatar.Image; $picAvatar.Image = $null; $oldImg.Dispose() }
+                $bytes = [System.IO.File]::ReadAllBytes($dlgRes.Path)
+                $ms = [System.IO.MemoryStream]::new($bytes)
+                $tmpImg = $null
                 try {
-                    if ($null -ne $picAvatar.Image) { $oldImg = $picAvatar.Image; $picAvatar.Image = $null; $oldImg.Dispose() }
-                    $bytes = [System.IO.File]::ReadAllBytes($ofd.FileName)
-                    $ms = [System.IO.MemoryStream]::new($bytes)
-                    $tmpImg = $null
-                    try {
-                        $tmpImg = [System.Drawing.Image]::FromStream($ms)
-                        $picAvatar.Image = New-Object System.Drawing.Bitmap($tmpImg)
-                    } finally {
-                        if ($null -ne $tmpImg) { $tmpImg.Dispose() }
-                        $ms.Dispose()
-                    }
-                } catch {}
+                    $tmpImg = [System.Drawing.Image]::FromStream($ms)
+                    $picAvatar.Image = New-Object System.Drawing.Bitmap($tmpImg)
+                } finally {
+                    if ($null -ne $tmpImg) { $tmpImg.Dispose() }
+                    $ms.Dispose()
+                }
+            } catch {}
+        }
+    })
+
+    $btnOobeVideo.Add_Click({
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'oem.filter_mp4') -Owner $form
+        if ($dlgRes.Accepted -and $dlgRes.Path) {
+            $mp4 = Test-AIOOobeIntroMp4File -Path $dlgRes.Path
+            & $updateOobeVideoBadges $mp4
+            if (-not $mp4.IsValid) {
+                [System.Windows.Forms.MessageBox]::Show(
+                    (Get-AIOString $mp4.ErrorKey),
+                    (Get-AIOString 'common.error_title'), 'OK', 'Error')
+                return
             }
-        } finally {
-            $ofd.Dispose()
+            $txtOobeVideo.Text = $dlgRes.Path
+            $lblOobeVideoStatus.Text = Get-AIOString 'oem.oobe_video_state_pending' ([System.IO.Path]::GetFileName($dlgRes.Path))
+            $lblOobeVideoStatus.ForeColor = [System.Drawing.Color]::LightSkyBlue
+            if (-not [string]::IsNullOrWhiteSpace($mp4.UnsupportedCodec)) {
+                [System.Windows.Forms.MessageBox]::Show(
+                    (Get-AIOString 'oem.oobe_video_warn_codec' $mp4.UnsupportedCodec),
+                    (Get-AIOString 'servicios.notice_title'), 'OK', 'Warning')
+            } elseif ($mp4.Fps -gt 0 -and ($mp4.Fps -lt 23.0 -or $mp4.Fps -gt 60.5)) {
+                $fpsWarnFmt = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.##}', $mp4.Fps)
+                [System.Windows.Forms.MessageBox]::Show(
+                    (Get-AIOString 'oem.oobe_video_warn_fps' $fpsWarnFmt),
+                    (Get-AIOString 'servicios.notice_title'), 'OK', 'Warning')
+            } elseif ($mp4.FileSizeMB -gt 50) {
+                [System.Windows.Forms.MessageBox]::Show(
+                    (Get-AIOString 'oem.oobe_video_warn_size' $mp4.FileSizeMB),
+                    (Get-AIOString 'servicios.notice_title'), 'OK', 'Warning')
+            }
+        }
+    })
+
+    $btnOobeVideoRestore.Add_Click({
+        $confirmRestore = [System.Windows.Forms.MessageBox]::Show(
+            (Get-AIOString 'oem.oobe_video_confirm_restore'),
+            (Get-AIOString 'servicios.notice_title'),
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question)
+        if ($confirmRestore -ne 'Yes') { return }
+
+        try {
+            Restore-AIOOobeIntroVideo -MountDir $Script:MOUNT_DIR | Out-Null
+            $txtOobeVideo.Text = ''
+            & $updateOobeVideoUI
+            [System.Windows.Forms.MessageBox]::Show(
+                (Get-AIOString 'oem.oobe_video_restored_ok'),
+                (Get-AIOString 'features.success_title'), 'OK', 'Information')
+        } catch {
+            Write-Log -LogLevel ERROR -Message "OEM_Branding: Error al restaurar video intro OOBE - $($_.Exception.Message)"
+            [System.Windows.Forms.MessageBox]::Show(
+                (Get-AIOString 'oem.oobe_video_err_restore' $_.Exception.Message),
+                (Get-AIOString 'common.error_title'), 'OK', 'Error')
         }
     })
 
@@ -598,8 +1893,37 @@ function Show-OEMBranding-GUI {
 
         if (-not $txtWall.Text  -and -not $txtLock.Text  -and $radThemeNone.Checked -and
             -not $txtFab.Text   -and -not $txtMod.Text   -and -not $txtUrl.Text -and
-            -not $txtPhone.Text -and -not $txtHours.Text -and -not $txtAvatar.Text) {
+            -not $txtPhone.Text -and -not $txtHours.Text -and -not $txtAvatar.Text -and
+            -not $txtOobeVideo.Text) {
             [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'oem.select_one_param'), (Get-AIOString 'servicios.notice_title'), 'OK', 'Warning')
+            return
+        }
+
+        $preMeta           = Get-OemImageMetadata
+        $preCategory       = Get-EditionCategory -EditionId $preMeta.Edition
+        $selectedThemeMode = if ($radThemeDark.Checked) { 'Dark' } elseif ($radThemeLight.Checked) { 'Light' } else { 'None' }
+        $pendingSummary    = Get-AIOOemPendingChangesSummary `
+            -MountDir $Script:MOUNT_DIR `
+            -OsName $preMeta.OsName `
+            -Edition $preMeta.Edition `
+            -EditionCategory $preCategory `
+            -Build $preMeta.Build `
+            -WallpaperPath $txtWall.Text `
+            -LockScreenPath $txtLock.Text `
+            -AvatarPath $txtAvatar.Text `
+            -ThemeMode $selectedThemeMode `
+            -ForcePolicy $chkForcePolicy.Checked `
+            -Manufacturer $txtFab.Text `
+            -Model $txtMod.Text `
+            -SupportUrl $txtUrl.Text `
+            -SupportPhone $txtPhone.Text `
+            -SupportHours $txtHours.Text `
+            -OobeVideoPath $txtOobeVideo.Text
+
+        if (-not (Show-AIOOemApplySummaryDialog -Summary $pendingSummary -Owner $form)) {
+            Write-Log -LogLevel INFO -Message "OEM_Branding: Aplicacion cancelada por el usuario tras revisar el resumen previo."
+            $lblStatus.Text      = Get-AIOString 'oem.status_cancelled'
+            $lblStatus.ForeColor = [System.Drawing.Color]::Silver
             return
         }
 
@@ -640,6 +1964,7 @@ function Show-OEMBranding-GUI {
             $wallInternal   = $null
             $lockInternal   = $null
             $avatarInternal = $null
+            $lockZipMissing = $false
 
             # ── Bloque 1: Fondo de escritorio (Inyeccion Zero-GPO via OEM.Theme) ──────
             if ($txtWall.Text -and -not (Test-Path -LiteralPath $txtWall.Text)) {
@@ -802,6 +2127,7 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
                     $zipSource = Join-Path $toolsDir "SetLockScreen.zip"
 
                     if (-not (Test-Path -LiteralPath $zipSource)) {
+                        $lockZipMissing = $true
                         Write-Log -LogLevel ERROR -Message "OEM_Branding: SetLockScreen.zip no encontrado. Se omite LockScreen."
                     } else {
                         $lblStatus.Text = Get-AIOString 'oem.status_lock_active'
@@ -838,7 +2164,7 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
                 $form.Refresh()
 
                 $themeVal   = if ($radThemeDark.Checked) { 0 } else { 1 }
-                $themeLabel = if ($radThemeDark.Checked) { "Oscuro" } else { "Claro" }
+                $themeLabel = if ($radThemeDark.Checked) { Get-AIOString 'oem.rad_theme_dark' } else { Get-AIOString 'oem.rad_theme_light' }
 
                 $themeValues = @{
                     "AppsUseLightTheme"    = @{ Value = $themeVal; Type = "DWord" }
@@ -997,48 +2323,67 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
                 Write-Log -LogLevel ACTION -Message "OEM_Branding: Politicas de bloqueo corporativo (CSP y GPO) evaluadas e inyectadas."
             }
 
+            # ── Bloque 7: Video de Intro OOBE (SFC-Safe) ──────────────────────
+            $oobeVideoApplied = $false
+            if ($txtOobeVideo.Text -and -not (Test-Path -LiteralPath $txtOobeVideo.Text -PathType Leaf)) {
+                Write-Log -LogLevel WARN -Message "OEM_Branding: Video intro OOBE seleccionado ya no existe en disco ($($txtOobeVideo.Text)). Se omite."
+            }
+            if ($txtOobeVideo.Text -and (Test-Path -LiteralPath $txtOobeVideo.Text -PathType Leaf)) {
+                $lblStatus.Text = Get-AIOString 'oem.status_oobe_video'
+                $form.Refresh()
+
+                Set-AIOOobeIntroVideo -MountDir $Script:MOUNT_DIR -VideoSourcePath $txtOobeVideo.Text | Out-Null
+                $oobeVideoApplied = $true
+                $txtOobeVideo.Text = ''
+                & $updateOobeVideoUI
+            }
+
             $methodsUsed = @()
             
             if ($null -ne $wallInternal) { 
                 if ($chkForcePolicy.Checked) {
-                    $methodsUsed += "Fondo de escritorio (Inyeccion CSP)"
+                    $methodsUsed += Get-AIOString 'oem.method_wall_csp'
                 } else {
-                    $methodsUsed += "Fondo de escritorio (oem.theme)"
+                    $methodsUsed += Get-AIOString 'oem.method_wall_theme'
                 }
             }
             
             if ($null -ne $lockInternal) { 
                 if ($chkForcePolicy.Checked) {
                     if ($gpoLockOk) {
-                        $methodsUsed += "Pantalla de Bloqueo (Inyeccion CSP y GPO)"
+                        $methodsUsed += Get-AIOString 'oem.method_lock_csp_gpo'
                     } else {
-                        $methodsUsed += "Pantalla de Bloqueo (Inyeccion CSP - Bloqueo GPO Omitido)"
+                        $methodsUsed += Get-AIOString 'oem.method_lock_csp_nogpo'
                     }
                 } else {
-                    $methodsUsed += "Pantalla de Bloqueo (Active Setup / Zero-GPO)"
+                    $methodsUsed += Get-AIOString 'oem.method_lock_active_setup'
                 }
             }
             
-            if ($null -ne $themeVal)       { $methodsUsed += "Tema visual ($themeLabel)" }
-            if ($oemApplied)               { $methodsUsed += "Metadatos OEM (OEMInformation)" }
-            if ($null -ne $avatarInternal) { $methodsUsed += "Foto de Perfil (Escalado GDI+)" }
+            if ($null -ne $themeVal)       { $methodsUsed += Get-AIOString 'oem.method_theme' $themeLabel }
+            if ($oemApplied)               { $methodsUsed += Get-AIOString 'oem.method_oem_meta' }
+            if ($null -ne $avatarInternal) { $methodsUsed += Get-AIOString 'oem.method_avatar' }
+            if ($oobeVideoApplied)         { $methodsUsed += Get-AIOString 'oem.method_oobe_video' }
             
-            if ($chkForcePolicy.Checked) { 
+            if ($chkForcePolicy.Checked -and ($null -ne $wallInternal -or $null -ne $lockInternal)) { 
                 if ($gpoLockOk) {
-                    $methodsUsed += "Bloqueo Permanente (Politicas Aplicadas)" 
+                    $methodsUsed += Get-AIOString 'oem.method_perm_lock_ok'
                 } else {
-                    $methodsUsed += "Bloqueo Permanente (Parcial - Edicion/Build no soportada)" 
+                    $methodsUsed += Get-AIOString 'oem.method_perm_lock_partial'
                 }
             }
 
-            $msg  = "Branding aplicado exitosamente.`n`n"
-            $msg += "OS: $osLabel | Edicion: $editionId ($editionCategory)`n"
-            $msg += "Arquitectura desplegada:`n  - $($methodsUsed -join "`n  - ")"
+            $msg = Get-AIOString 'oem.msg_success_summary' $osLabel $editionId $editionCategory ($methodsUsed -join "`n  - ")
+            $msgIcon = 'Information'
+            if ($lockZipMissing) {
+                $msg += "`n`n" + (Get-AIOString 'oem.warn_lockscreen_zip_missing')
+                $msgIcon = 'Warning'
+            }
 
             Write-Log -LogLevel ACTION -Message "OEM_Branding: Proceso Zero-GPO completado. $($methodsUsed -join ' | ')"
             $lblStatus.Text      = Get-AIOString 'oem.status_done'
             $lblStatus.ForeColor = [System.Drawing.Color]::LightGreen
-            [System.Windows.Forms.MessageBox]::Show($msg, (Get-AIOString 'features.success_title'), 'OK', 'Information')
+            [System.Windows.Forms.MessageBox]::Show($msg, (Get-AIOString 'features.success_title'), 'OK', $msgIcon)
 
         } catch {
             Write-Log -LogLevel ERROR -Message "OEM_Branding: Fallo critico - $($_.Exception.Message)"
@@ -1082,6 +2427,25 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
         }
     })
 
+    $toolTip = if (Get-Command -Name 'New-AIOToolTip' -ErrorAction SilentlyContinue) { New-AIOToolTip } else { New-Object System.Windows.Forms.ToolTip }
+    $toolTip.SetToolTip($btnWall, (Get-AIOString 'tips.oem.btnWall'))
+    $toolTip.SetToolTip($btnLock, (Get-AIOString 'tips.oem.btnLock'))
+    $toolTip.SetToolTip($btnAvatar, (Get-AIOString 'tips.oem.btnAvatar'))
+    $toolTip.SetToolTip($radThemeNone, (Get-AIOString 'tips.oem.radThemeNone'))
+    $toolTip.SetToolTip($radThemeDark, (Get-AIOString 'tips.oem.radThemeDark'))
+    $toolTip.SetToolTip($radThemeLight, (Get-AIOString 'tips.oem.radThemeLight'))
+    $toolTip.SetToolTip($chkForcePolicy, (Get-AIOString 'tips.oem.chkForcePolicy'))
+    $toolTip.SetToolTip($btnOobeVideo, (Get-AIOString 'tips.oem.btnOobeVideo'))
+    $toolTip.SetToolTip($btnOobeVideoRestore, (Get-AIOString 'tips.oem.btnOobeVideoRestore'))
+    $toolTip.SetToolTip($badgeOobeMp4, (Get-AIOString 'tips.oem.badgeOobeMp4'))
+    $toolTip.SetToolTip($badgeOobeCodec, (Get-AIOString 'tips.oem.badgeOobeCodec'))
+    $toolTip.SetToolTip($badgeOobeRes, (Get-AIOString 'tips.oem.badgeOobeRes'))
+    $toolTip.SetToolTip($badgeOobeFps, (Get-AIOString 'tips.oem.badgeOobeFps'))
+    $toolTip.SetToolTip($badgeOobeDur, (Get-AIOString 'tips.oem.badgeOobeDur'))
+    $toolTip.SetToolTip($badgeOobeSize, (Get-AIOString 'tips.oem.badgeOobeSize'))
+    $toolTip.SetToolTip($btnApply, (Get-AIOString 'tips.oem.btnApply'))
+    if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $toolTip }
+
     # ------------------------------------------------------------------
     # 4. Mostrar y limpiar
     # ------------------------------------------------------------------
@@ -1100,7 +2464,9 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
                     $img.Dispose()
                 }
             }
-            if ($null -ne $form) { $form.Dispose() }
+            if ($null -ne $toolTip)   { $toolTip.Dispose() }
+            if ($null -ne $form)      { $form.Dispose() }
+            if ($null -ne $badgeFont) { $badgeFont.Dispose() }
             [GC]::Collect()
         }
     }

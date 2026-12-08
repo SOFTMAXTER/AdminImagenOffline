@@ -39,12 +39,13 @@ function ConvertTo-AIOEditionArgument {
 }
 
 function Initialize-AIOEditionNativeReader {
-    if ('AIOEditionNativeReaderV2' -as [type]) { return }
-    Add-Type -TypeDefinition @'
+    if (-not ('AIOEditionNativeReaderV2' -as [type])) {
+        Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 public sealed class AIOEditionNativeReaderV2 : IDisposable {
+    public static string ErrProcessStart = "No se pudo iniciar el proceso.";
     private readonly Process process;
     public readonly ConcurrentQueue<string> Output = new ConcurrentQueue<string>();
     public readonly ConcurrentQueue<string> Error = new ConcurrentQueue<string>();
@@ -58,7 +59,7 @@ public sealed class AIOEditionNativeReaderV2 : IDisposable {
         process.ErrorDataReceived += (sender, args) => { if (args.Data != null) Error.Enqueue(args.Data); };
     }
     public void Start() {
-        if (!process.Start()) throw new InvalidOperationException("No se pudo iniciar el proceso.");
+        if (!process.Start()) throw new InvalidOperationException(ErrProcessStart);
         process.BeginOutputReadLine(); process.BeginErrorReadLine();
     }
     public bool HasExited { get { return process.HasExited; } }
@@ -83,6 +84,8 @@ public sealed class AIOEditionNativeReaderV2 : IDisposable {
     public void Dispose() { process.Dispose(); }
 }
 '@
+    }
+    [AIOEditionNativeReaderV2]::ErrProcessStart = Get-AIOString 'edition.err_process_start'
 }
 
 function Get-AIOEditionPercent {
@@ -585,6 +588,9 @@ function Get-AIOEditionCaptureMetadata {
 }
 
 function New-AIOEditionDarkGrid {
+    param(
+        [System.Drawing.Font]$HeaderFont = $null
+    )
     $grid = New-Object System.Windows.Forms.DataGridView
     $grid.Dock = 'Fill'
     $grid.RowHeadersVisible = $false
@@ -604,7 +610,9 @@ function New-AIOEditionDarkGrid {
     $grid.ColumnHeadersDefaultCellStyle.ForeColor = [System.Drawing.Color]::FromArgb(220, 220, 228)
     $grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = [System.Drawing.Color]::FromArgb(50, 50, 56)
     $grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = [System.Drawing.Color]::FromArgb(220, 220, 228)
-    $grid.ColumnHeadersDefaultCellStyle.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    if ($null -ne $HeaderFont) {
+        $grid.ColumnHeadersDefaultCellStyle.Font = $HeaderFont
+    }
     $grid.DefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(40, 40, 44)
     $grid.DefaultCellStyle.ForeColor = [System.Drawing.Color]::White
     $grid.DefaultCellStyle.SelectionBackColor = [System.Drawing.Color]::FromArgb(0, 90, 158)
@@ -618,12 +626,16 @@ function Show-CambioEdicion-GUI {
     [CmdletBinding()]
     param(
         [string]$CurrentEdition = '',
-        [string]$OsVersionFriendly = 'Desconocida',
+        [string]$OsVersionFriendly = '',
         [string[]]$InitialTargets = @()
     )
 
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
+
+    if ([string]::IsNullOrWhiteSpace($OsVersionFriendly)) {
+        $OsVersionFriendly = Get-AIOString 'common.unknown'
+    }
 
     if ($Script:IMAGE_MOUNTED -eq 0) {
         [System.Windows.Forms.MessageBox]::Show(
@@ -657,7 +669,7 @@ function Show-CambioEdicion-GUI {
 
     $getFriendly = {
         param([string]$EdId)
-        if ([string]::IsNullOrWhiteSpace($EdId)) { return 'Desconocida' }
+        if ([string]::IsNullOrWhiteSpace($EdId)) { return (Get-AIOString 'common.unknown') }
         if (Get-Command Get-WindowsEditionMetadata -ErrorAction SilentlyContinue) {
             $m = Get-WindowsEditionMetadata -QueryString $EdId
             return ($m.Name -replace '(?i)^Windows ', '')
@@ -680,7 +692,7 @@ function Show-CambioEdicion-GUI {
     $canAppendMounted = ($Script:IMAGE_MOUNTED -eq 1 -and -not $isEsd)
 
     $defaultDir = 'C:\'
-    $defaultBase = 'Imagen'
+    $defaultBase = Get-AIOString 'edition.image_fallback_fmt'
     if ($Script:WIM_FILE_PATH -and (Test-Path -LiteralPath $Script:WIM_FILE_PATH)) {
         $wimObj = Get-Item -LiteralPath $Script:WIM_FILE_PATH
         $defaultDir = $wimObj.DirectoryName
@@ -707,15 +719,23 @@ function Show-CambioEdicion-GUI {
     }
 
     # --- Ventana principal (compacta, sin consola redundante) ---
-    $form = New-Object System.Windows.Forms.Form
-    $form.Text = Get-AIOString 'edition.gui_title'
-    $form.Size = New-Object System.Drawing.Size(900, 620)
-    $form.MinimumSize = New-Object System.Drawing.Size(800, 560)
-    $form.StartPosition = 'CenterScreen'
-    $form.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
-    $form.ForeColor = [System.Drawing.Color]::White
-    $form.Font = New-Object System.Drawing.Font('Segoe UI', 9)
-    $form.AutoScaleMode = 'Dpi'
+    $form = $null
+    $tips = $null
+    $ownedFonts = New-Object 'System.Collections.Generic.List[System.Drawing.Font]'
+    try {
+        $form = New-Object System.Windows.Forms.Form
+        $form.Text = Get-AIOString 'edition.gui_title'
+        $form.Size = New-Object System.Drawing.Size(900, 620)
+        $form.MinimumSize = New-Object System.Drawing.Size(800, 560)
+        $form.StartPosition = 'CenterScreen'
+        $form.BackColor = [System.Drawing.Color]::FromArgb(30, 30, 30)
+        $form.ForeColor = [System.Drawing.Color]::White
+        $fontBase = New-Object System.Drawing.Font('Segoe UI', 9)
+        $ownedFonts.Add($fontBase)
+        $form.Font = $fontBase
+        $fontGridHeader = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+        $ownedFonts.Add($fontGridHeader)
+        $form.AutoScaleMode = 'Dpi'
 
     # Layout raiz: Header | Tabs (DataGridView oscuro) | Opciones guardado | Barras de estado/progreso | Botonera
     $root = New-Object System.Windows.Forms.TableLayoutPanel
@@ -739,7 +759,9 @@ function Show-CambioEdicion-GUI {
 
     $lblTitle = New-Object System.Windows.Forms.Label
     $lblTitle.Text = Get-AIOString 'edition.gui_header'
-    $lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $fontTitle = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $ownedFonts.Add($fontTitle)
+    $lblTitle.Font = $fontTitle
     $lblTitle.ForeColor = [System.Drawing.Color]::FromArgb(100, 210, 255)
     $lblTitle.AutoSize = $true
     $lblTitle.Location = New-Object System.Drawing.Point(12, 8)
@@ -781,7 +803,7 @@ function Show-CambioEdicion-GUI {
     $lblSingleHint.Dock = 'Fill'
     $singleLayout.Controls.Add($lblSingleHint, 0, 0)
 
-    $dgvSingle = New-AIOEditionDarkGrid
+    $dgvSingle = New-AIOEditionDarkGrid -HeaderFont $fontGridHeader
     $dgvSingle.ReadOnly = $true
     $cS1 = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
     $cS1.HeaderText = Get-AIOString 'edition.gui_col_edition'; $cS1.Width = 210; $cS1.SortMode = 'NotSortable'
@@ -854,7 +876,7 @@ function Show-CambioEdicion-GUI {
     $lblCustomCount.Margin = New-Object System.Windows.Forms.Padding(12, 6, 0, 0)
     $customBar.Controls.Add($lblCustomCount)
 
-    $dgvCustom = New-AIOEditionDarkGrid
+    $dgvCustom = New-AIOEditionDarkGrid -HeaderFont $fontGridHeader
     $dgvCustom.ReadOnly = $false
     $cC0 = New-Object System.Windows.Forms.DataGridViewCheckBoxColumn
     $cC0.HeaderText = ''; $cC0.Width = 34; $cC0.Resizable = 'False'; $cC0.SortMode = 'NotSortable'
@@ -1154,7 +1176,10 @@ function Show-CambioEdicion-GUI {
     }
 
     $setRunningUi = {
-        param([bool]$Running)
+        param(
+            [bool]$Running,
+            [bool]$AllowCancel = $true
+        )
         $state.IsRunning = $Running
         # Nunca deshabilitar TabControl ni DataGridView para evitar fondo blanco nativo; bloquear solo edicion/botones.
         $dgvCustom.ReadOnly = $Running
@@ -1162,7 +1187,7 @@ function Show-CambioEdicion-GUI {
         $btnSelNone.Enabled = -not $Running
         $btnRun.Enabled = -not $Running
         $btnClose.Enabled = -not $Running
-        $btnCancel.Enabled = $Running
+        $btnCancel.Enabled = ($Running -and $AllowCancel)
         if (-not $Running) {
             $state.ProgressBusy = $false
             $state.Native.NativeActive = $false
@@ -1251,7 +1276,7 @@ function Show-CambioEdicion-GUI {
             )
             if ($ans -ne 'Yes') { return }
 
-            & $setRunningUi $true
+            & $setRunningUi $true $false
             $singleOk = $false
             $singleErrMsg = $null
             try {
@@ -1261,8 +1286,14 @@ function Show-CambioEdicion-GUI {
                 Write-Log -LogLevel ACTION -Message "CAMBIO_EDICION (GUI): Cambiando edicion de '$curFriendly' a '$targetEd'."
 
                 Unmount-Hives
-                $res = Invoke-AIOEditionNativeProcess -Executable $dismExe -Arguments @((Format-AIOEditionDismImageArg $Script:MOUNT_DIR), "/Set-Edition:$targetEd") `
-                    -ProgressState $state.Native -OnTick $onProgressTick -InitialPhase (Get-AIOString 'edition.gui_phase_dism')
+                $edScratch = $null
+                try {
+                    $edScratch = New-AIODismScratchDir -Prefix 'ed'
+                    $res = Invoke-AIOEditionNativeProcess -Executable $dismExe -Arguments @((Format-AIOEditionDismImageArg $Script:MOUNT_DIR), "/Set-Edition:$targetEd", "/ScratchDir:$edScratch") `
+                        -ProgressState $state.Native -OnTick $onProgressTick -InitialPhase (Get-AIOString 'edition.gui_phase_dism')
+                } finally {
+                    Remove-AIODismScratchDir -Path $edScratch
+                }
 
                 $state.ProgressBusy = $false
                 if ($res.ExitCode -in @(0, 3010)) {
@@ -1341,6 +1372,9 @@ function Show-CambioEdicion-GUI {
                 return
             }
             try {
+                if ($destWimPath -notmatch '(?i)\.wim$') {
+                    throw (Get-AIOString 'edition.err_dest_must_be_wim')
+                }
                 $destParent = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($destWimPath))
                 if (-not (Test-Path -LiteralPath $destParent -PathType Container)) {
                     throw (Get-AIOString 'errors.e014')
@@ -1367,6 +1401,14 @@ function Show-CambioEdicion-GUI {
                     'OK', 'Error'
                 ) | Out-Null
                 return
+            }
+            if ($null -ne $previousSnapshot) {
+                $overwriteAns = [System.Windows.Forms.MessageBox]::Show(
+                    (Get-AIOString 'edition.confirm_overwrite_dest' $destWimPath),
+                    (Get-AIOString 'edition.gui_title'),
+                    'YesNo', 'Warning'
+                )
+                if ($overwriteAns -ne 'Yes') { return }
             }
         }
 
@@ -1397,6 +1439,7 @@ function Show-CambioEdicion-GUI {
         $fatalErrorMessage = $null
         $publishedSummaryLine = $null
         $unmountedAndPatched = $false
+        $unmountedForMeta = $false
         $stepNum = 0
         $maxSteps = 25
         $pendingWim = if ($saveMode -eq 'NewWim') { Join-Path $destParent ('.escalado-' + [Guid]::NewGuid().ToString('N') + '.wim') } else { $null }
@@ -1412,8 +1455,14 @@ function Show-CambioEdicion-GUI {
                 Unmount-Hives
                 if ($saveMode -eq 'AppendMounted') {
                     Write-Log -LogLevel ACTION -Message "CAMBIO_EDICION (GUI): DISM /Commit-Image /Append para '$ImgName'."
-                    $r = Invoke-AIOEditionNativeProcess -Executable $dismExe -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR", '/Append') `
-                        -ProgressState $state.Native -OnTick $onProgressTick -InitialPhase (Get-AIOString 'edition.gui_phase_dism')
+                    $edScratch = $null
+                    try {
+                        $edScratch = New-AIODismScratchDir -Prefix 'ed_append'
+                        $r = Invoke-AIOEditionNativeProcess -Executable $dismExe -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR", '/Append', "/ScratchDir:$edScratch") `
+                            -ProgressState $state.Native -OnTick $onProgressTick -InitialPhase (Get-AIOString 'edition.gui_phase_dism')
+                    } finally {
+                        Remove-AIODismScratchDir -Path $edScratch
+                    }
                     if ($r.ExitCode -eq 0) {
                         $newIdx = $initialMountedWimCount + $appendedMetaList.Count + 1
                         [void]$appendedMetaList.Add([PSCustomObject]@{
@@ -1460,14 +1509,14 @@ function Show-CambioEdicion-GUI {
             try {
                 if ($saveMode -eq 'AppendMounted') {
                     if (-not $Script:WIM_FILE_PATH) {
-                        throw "No se encontro la ruta del archivo WIM montado para anexar indices."
+                        throw (Get-AIOString 'edition.err_mounted_wim_missing')
                     }
                     $initialMountedWimCount = Get-AIOEditionWimIndexCount -WimlibExe $wimlibExe -WimPath $Script:WIM_FILE_PATH
                     if ($initialMountedWimCount -le 0) {
                         try { $initialMountedWimCount = @(Get-WindowsImage -ImagePath $Script:WIM_FILE_PATH -ErrorAction Stop).Count } catch { $initialMountedWimCount = 0 }
                     }
                     if ($initialMountedWimCount -le 0) {
-                        throw "No se pudo determinar la cantidad de indices existentes en '$($Script:WIM_FILE_PATH)'. Se aborta el anexado para evitar sobrescribir metadatos de indices previos."
+                        throw (Get-AIOString 'edition.err_mounted_index_count' $Script:WIM_FILE_PATH)
                     }
                 }
 
@@ -1482,8 +1531,14 @@ function Show-CambioEdicion-GUI {
                 if ($saveMode -eq 'AppendMounted' -and $commitBaseFirst) {
                     & $setStatus (Get-AIOString 'edition.step_committing_base' -FormatArgs @($Script:MOUNTED_INDEX, (& $getFriendly $activeEdition))) ([System.Drawing.Color]::Cyan)
                     Unmount-Hives
-                    $cRes = Invoke-AIOEditionNativeProcess -Executable $dismExe -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR") `
-                        -ProgressState $state.Native -OnTick $onProgressTick -InitialPhase (Get-AIOString 'edition.gui_phase_dism')
+                    $edScratch = $null
+                    try {
+                        $edScratch = New-AIODismScratchDir -Prefix 'ed_commit'
+                        $cRes = Invoke-AIOEditionNativeProcess -Executable $dismExe -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR", "/ScratchDir:$edScratch") `
+                            -ProgressState $state.Native -OnTick $onProgressTick -InitialPhase (Get-AIOString 'edition.gui_phase_dism')
+                    } finally {
+                        Remove-AIODismScratchDir -Path $edScratch
+                    }
                     if ($cRes.ExitCode -ne 0) {
                         & $setStatus (Get-AIOString 'edition.step_commit_failed' -FormatArgs @($Script:MOUNTED_INDEX, $cRes.ExitCode)) ([System.Drawing.Color]::Salmon)
                         Write-Log -LogLevel ERROR -Message "CAMBIO_EDICION (GUI): Fallo Commit previo. Codigo: $($cRes.ExitCode)"
@@ -1518,8 +1573,14 @@ function Show-CambioEdicion-GUI {
                         Write-Log -LogLevel ACTION -Message "CAMBIO_EDICION (GUI): Paso $stepNum - Escalando '$activeEdition' -> '$nextSku'."
 
                         Unmount-Hives
-                        $setRes = Invoke-AIOEditionNativeProcess -Executable $dismExe -Arguments @((Format-AIOEditionDismImageArg $Script:MOUNT_DIR), "/Set-Edition:$nextSku") `
-                            -ProgressState $state.Native -OnTick $onProgressTick -InitialPhase (Get-AIOString 'edition.gui_phase_dism')
+                        $edScratch = $null
+                        try {
+                            $edScratch = New-AIODismScratchDir -Prefix 'ed'
+                            $setRes = Invoke-AIOEditionNativeProcess -Executable $dismExe -Arguments @((Format-AIOEditionDismImageArg $Script:MOUNT_DIR), "/Set-Edition:$nextSku", "/ScratchDir:$edScratch") `
+                                -ProgressState $state.Native -OnTick $onProgressTick -InitialPhase (Get-AIOString 'edition.gui_phase_dism')
+                        } finally {
+                            Remove-AIODismScratchDir -Path $edScratch
+                        }
                         if ($setRes.ExitCode -notin @(0, 3010)) {
                             & $setStatus (Get-AIOString 'edition.step_set_failed' -FormatArgs @((& $getFriendly $nextSku), $setRes.ExitCode)) ([System.Drawing.Color]::Salmon)
                             Write-Log -LogLevel ERROR -Message "CAMBIO_EDICION (GUI): Fallo /Set-Edition:$nextSku. Codigo: $($setRes.ExitCode)"
@@ -1571,8 +1632,14 @@ function Show-CambioEdicion-GUI {
                             Write-Log -LogLevel ACTION -Message "CAMBIO_EDICION (GUI): Paso puente '$activeEdition' -> '$bridgeSku'."
 
                             Unmount-Hives
-                            $bRes = Invoke-AIOEditionNativeProcess -Executable $dismExe -Arguments @((Format-AIOEditionDismImageArg $Script:MOUNT_DIR), "/Set-Edition:$bridgeSku") `
-                                -ProgressState $state.Native -OnTick $onProgressTick -InitialPhase (Get-AIOString 'edition.gui_phase_dism')
+                            $edScratch = $null
+                            try {
+                                $edScratch = New-AIODismScratchDir -Prefix 'ed_bridge'
+                                $bRes = Invoke-AIOEditionNativeProcess -Executable $dismExe -Arguments @((Format-AIOEditionDismImageArg $Script:MOUNT_DIR), "/Set-Edition:$bridgeSku", "/ScratchDir:$edScratch") `
+                                    -ProgressState $state.Native -OnTick $onProgressTick -InitialPhase (Get-AIOString 'edition.gui_phase_dism')
+                            } finally {
+                                Remove-AIODismScratchDir -Path $edScratch
+                            }
                             if ($bRes.ExitCode -notin @(0, 3010)) {
                                 & $setStatus (Get-AIOString 'edition.step_set_failed' -FormatArgs @((& $getFriendly $bridgeSku), $bRes.ExitCode)) ([System.Drawing.Color]::Salmon)
                                 $hadFatalError = $true
@@ -1597,8 +1664,14 @@ function Show-CambioEdicion-GUI {
                         Write-Log -LogLevel ACTION -Message "CAMBIO_EDICION (GUI): Paso $stepNum (Custom) - Escalando '$activeEdition' -> '$desiredSku'."
 
                         Unmount-Hives
-                        $setRes = Invoke-AIOEditionNativeProcess -Executable $dismExe -Arguments @((Format-AIOEditionDismImageArg $Script:MOUNT_DIR), "/Set-Edition:$desiredSku") `
-                            -ProgressState $state.Native -OnTick $onProgressTick -InitialPhase (Get-AIOString 'edition.gui_phase_dism')
+                        $edScratch = $null
+                        try {
+                            $edScratch = New-AIODismScratchDir -Prefix 'ed'
+                            $setRes = Invoke-AIOEditionNativeProcess -Executable $dismExe -Arguments @((Format-AIOEditionDismImageArg $Script:MOUNT_DIR), "/Set-Edition:$desiredSku", "/ScratchDir:$edScratch") `
+                                -ProgressState $state.Native -OnTick $onProgressTick -InitialPhase (Get-AIOString 'edition.gui_phase_dism')
+                        } finally {
+                            Remove-AIODismScratchDir -Path $edScratch
+                        }
                         if ($setRes.ExitCode -notin @(0, 3010)) {
                             & $setStatus (Get-AIOString 'edition.step_set_failed' -FormatArgs @((& $getFriendly $desiredSku), $setRes.ExitCode)) ([System.Drawing.Color]::Salmon)
                             Write-Log -LogLevel ERROR -Message "CAMBIO_EDICION (GUI): Fallo /Set-Edition:$desiredSku. Codigo: $($setRes.ExitCode)"
@@ -1624,21 +1697,25 @@ function Show-CambioEdicion-GUI {
                 }
 
                 if ($saveMode -eq 'NewWim' -and $savedEditions.Count -gt 0 -and (Test-Path -LiteralPath $pendingWim -PathType Leaf)) {
-                    $state.ProgressBusy = $false
-                    $state.ProgressValue = 92
-                    & $renderProgress
-                    & $setStatus (Get-AIOString 'edition.publishing_wim') ([System.Drawing.Color]::Cyan)
-
-                    $idxCount = Get-AIOEditionWimIndexCount -WimlibExe $wimlibExe -WimPath $pendingWim
-                    if ($idxCount -ne $savedEditions.Count) { throw (Get-AIOString 'errors.e513') }
-                    if ((Get-AIOFileIdentity $destParent).Id -ne $parentIdentity.Id) { throw (Get-AIOString 'errors.e014') }
-                    Publish-AIOVerifiedFile $pendingWim $destWimPath $previousSnapshot
-                    if ($hadFatalError -or $state.CancelPending) {
-                        $publishedSummaryLine = Get-AIOString 'edition.publish_partial' -FormatArgs @($savedEditions.Count, $destWimPath)
-                        Write-Log -LogLevel WARN -Message "CAMBIO_EDICION (GUI): Publicado WIM parcial en '$destWimPath' ($($savedEditions.Count) indices)."
+                    if (($hadFatalError -or $state.CancelPending) -and ($null -ne $previousSnapshot)) {
+                        Write-Log -LogLevel WARN -Message "CAMBIO_EDICION (GUI): Se omite sobrescribir '$destWimPath' con un WIM parcial porque ya existia un archivo previo."
                     } else {
-                        $publishedSummaryLine = Get-AIOString 'edition.publish_ok' -FormatArgs @($destWimPath)
-                        Write-Log -LogLevel INFO -Message "CAMBIO_EDICION (GUI): Publicado WIM en '$destWimPath' ($($savedEditions.Count) indices)."
+                        $state.ProgressBusy = $false
+                        $state.ProgressValue = 92
+                        & $renderProgress
+                        & $setStatus (Get-AIOString 'edition.publishing_wim') ([System.Drawing.Color]::Cyan)
+
+                        $idxCount = Get-AIOEditionWimIndexCount -WimlibExe $wimlibExe -WimPath $pendingWim
+                        if ($idxCount -ne $savedEditions.Count) { throw (Get-AIOString 'errors.e513') }
+                        if ((Get-AIOFileIdentity $destParent).Id -ne $parentIdentity.Id) { throw (Get-AIOString 'errors.e014') }
+                        Publish-AIOVerifiedFile $pendingWim $destWimPath $previousSnapshot
+                        if ($hadFatalError -or $state.CancelPending) {
+                            $publishedSummaryLine = Get-AIOString 'edition.publish_partial' -FormatArgs @($savedEditions.Count, $destWimPath)
+                            Write-Log -LogLevel WARN -Message "CAMBIO_EDICION (GUI): Publicado WIM parcial en '$destWimPath' ($($savedEditions.Count) indices)."
+                        } else {
+                            $publishedSummaryLine = Get-AIOString 'edition.publish_ok' -FormatArgs @($destWimPath)
+                            Write-Log -LogLevel INFO -Message "CAMBIO_EDICION (GUI): Publicado WIM en '$destWimPath' ($($savedEditions.Count) indices)."
+                        }
                     }
                 }
 
@@ -1670,6 +1747,7 @@ function Show-CambioEdicion-GUI {
                         $uRes = Invoke-AIOEditionNativeProcess -Executable $dismExe -Arguments @('/Unmount-Image', "/MountDir:$Script:MOUNT_DIR", '/Discard') `
                             -ProgressState $state.Native -OnTick $onProgressTick -InitialPhase (Get-AIOString 'edition.gui_phase_dism')
                         if ($uRes.ExitCode -eq 0) {
+                            $unmountedForMeta = $true
                             $Script:IMAGE_MOUNTED = 0
                             $Script:WIM_FILE_PATH = $null
                             $Script:MOUNTED_INDEX = $null
@@ -1682,9 +1760,21 @@ function Show-CambioEdicion-GUI {
                                     -EditionID $am.EditionID -ImageName $am.Name -ImageDesc $am.Description -SourceWindowsMeta $null
                                 if ($ok) { $patchedOk++ }
                             }
-                            $unmountedAndPatched = $true
-                            Write-Log -LogLevel INFO -Message "CAMBIO_EDICION (GUI): Imagen desmontada (/Discard) y metadatos aplicados con wimlib a $patchedOk/$($appendedMetaList.Count) indices en '$targetWimForMeta'."
+                            $unmountedAndPatched = ($patchedOk -eq $appendedMetaList.Count)
+                            if ($patchedOk -lt $appendedMetaList.Count) {
+                                $hadFatalError = $true
+                                $appendMetaWarn = Get-AIOString 'edition.warn_append_meta_partial' $patchedOk $appendedMetaList.Count
+                                $fatalErrorMessage = if ($fatalErrorMessage) { "$fatalErrorMessage`n$appendMetaWarn" } else { $appendMetaWarn }
+                                & $setStatus $appendMetaWarn ([System.Drawing.Color]::Gold)
+                                Write-Log -LogLevel WARN -Message "CAMBIO_EDICION (GUI): Imagen desmontada (/Discard), pero solo se aplicaron metadatos con wimlib a $patchedOk/$($appendedMetaList.Count) indices en '$targetWimForMeta'."
+                            } else {
+                                Write-Log -LogLevel INFO -Message "CAMBIO_EDICION (GUI): Imagen desmontada (/Discard) y metadatos aplicados con wimlib a $patchedOk/$($appendedMetaList.Count) indices en '$targetWimForMeta'."
+                            }
                         } else {
+                            $hadFatalError = $true
+                            $unmountErr = Get-AIOString 'edition.err_append_unmount_failed' $uRes.ExitCode
+                            $fatalErrorMessage = if ($fatalErrorMessage) { "$fatalErrorMessage`n$unmountErr" } else { $unmountErr }
+                            & $setStatus $unmountErr ([System.Drawing.Color]::Salmon)
                             Write-Log -LogLevel ERROR -Message "CAMBIO_EDICION (GUI): Fallo al desmontar imagen para aplicar metadatos. Codigo: $($uRes.ExitCode)"
                         }
                     } catch {
@@ -1697,13 +1787,15 @@ function Show-CambioEdicion-GUI {
                 }
             }
 
-            if (-not $unmountedAndPatched) {
+            if (-not $unmountedForMeta) {
                 $state.CurrentEdition = $activeEdition
                 $state.DirectTargets = Get-AIOTargetEditionsFromMount
                 & $populateLists
             }
 
-            & $setStatus (Get-AIOString 'edition.gui_status_done' -FormatArgs @($savedEditions.Count)) $(if ($hadFatalError) { [System.Drawing.Color]::Gold } else { [System.Drawing.Color]::LightGreen })
+            if (-not $hadFatalError) {
+                & $setStatus (Get-AIOString 'edition.gui_status_done' -FormatArgs @($savedEditions.Count)) ([System.Drawing.Color]::LightGreen)
+            }
         } finally {
             $state.ProgressBusy = $false
             & $setRunningUi $false
@@ -1755,17 +1847,20 @@ function Show-CambioEdicion-GUI {
             (Get-AIOString 'edition.gui_title'),
             'OK', $(if ($hadFatalError) { 'Warning' } else { 'Information' })
         ) | Out-Null
-        if ($unmountedAndPatched) { $form.Close() }
+        if ($unmountedForMeta) { $form.Close() }
     })
 
     $form.Add_Shown({ $form.Activate() })
 
-    try {
         & $populateLists
         & $syncSaveControls
+        if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $tips }
         [void]$form.ShowDialog()
     } finally {
-        $tips.Dispose()
-        $form.Dispose()
+        if ($null -ne $tips) { $tips.Dispose() }
+        if ($null -ne $form) { $form.Dispose() }
+        foreach ($fnt in $ownedFonts) {
+            if ($null -ne $fnt) { $fnt.Dispose() }
+        }
     }
 }

@@ -158,7 +158,8 @@ function Show-Drivers-GUI {
 
     $Script:ProcessInfFile = {
         param($fileObj)
-        $classType   = "Desconocido"
+        $unknownClass = Get-AIOString 'common.unknown'
+        $classType   = $unknownClass
         $localVersion = "---"
         $statusText  = (Get-AIOString 'drivers.state_new')
         $isInstalled = $false
@@ -169,7 +170,7 @@ function Show-Drivers-GUI {
             while ($null -ne ($line = $stream.ReadLine()) -and $linesRead -lt 300) {
                 if ($line -match "^Class\s*=\s*(.*)") { $classType = $matches[1].Trim() }
                 if ($line -match "DriverVer\s*=\s*.*?,([0-9\.\s]+)") { $localVersion = $matches[1].Trim() }
-                if ($classType -ne "Desconocido" -and $localVersion -ne "---") { break }
+                if ($classType -ne $unknownClass -and $localVersion -ne "---") { break }
                 $linesRead++
             }
         } catch {} finally { if ($null -ne $stream) { $stream.Close(); $stream.Dispose() } }
@@ -224,38 +225,29 @@ function Show-Drivers-GUI {
     })
 
     $btnLoadFolder.Add_Click({
-        $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
-        try {
-            if ($fbd.ShowDialog() -eq 'OK') {
-                $lblStatus.Text = Get-AIOString 'drivers.status_scanning'; $form.Refresh()
-                $listView.BeginUpdate()
-                try {
-                    $files = Get-ChildItem -LiteralPath $fbd.SelectedPath -Filter "*.inf" -Recurse
-                    foreach ($f in $files) { $listView.Items.Add((& $Script:ProcessInfFile -fileObj $f)) | Out-Null }
-                } finally {
-                    $listView.EndUpdate()
-                }
-                $lblStatus.Text = Get-AIOString 'drivers.status_loaded' $listView.Items.Count
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'Folder' -Owner $form
+        if ($dlgRes.Accepted -and $dlgRes.Path) {
+            $lblStatus.Text = Get-AIOString 'drivers.status_scanning'; $form.Refresh()
+            $listView.BeginUpdate()
+            try {
+                $files = Get-ChildItem -LiteralPath $dlgRes.Path -Filter "*.inf" -Recurse -ErrorAction SilentlyContinue
+                foreach ($f in $files) { $listView.Items.Add((& $Script:ProcessInfFile -fileObj $f)) | Out-Null }
+            } finally {
+                $listView.EndUpdate()
             }
-        } finally {
-            $fbd.Dispose()
+            $lblStatus.Text = Get-AIOString 'drivers.status_loaded' $listView.Items.Count
         }
     })
 
     $btnAddFile.Add_Click({
-        $ofd = New-Object System.Windows.Forms.OpenFileDialog
-        try {
-            $ofd.Filter = Get-AIOString 'drivers.inf_filter'; $ofd.Multiselect = $true
-            if ($ofd.ShowDialog() -eq 'OK') {
-                $listView.BeginUpdate()
-                try {
-                    foreach ($fn in $ofd.FileNames) { try { $listView.Items.Add((& $Script:ProcessInfFile -fileObj (Get-Item -LiteralPath $fn))) | Out-Null } catch {} }
-                } finally {
-                    $listView.EndUpdate()
-                }
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'drivers.inf_filter') -Multiselect -Owner $form
+        if ($dlgRes.Accepted) {
+            $listView.BeginUpdate()
+            try {
+                foreach ($fn in $dlgRes.Paths) { try { $listView.Items.Add((& $Script:ProcessInfFile -fileObj (Get-Item -LiteralPath $fn))) | Out-Null } catch {} }
+            } finally {
+                $listView.EndUpdate()
             }
-        } finally {
-            $ofd.Dispose()
         }
     })
 
@@ -298,10 +290,6 @@ function Show-Drivers-GUI {
         }
 
         try {
-            $scratchBase = $Script:Scratch_DIR
-            if ([string]::IsNullOrWhiteSpace($scratchBase)) { $scratchBase = [System.IO.Path]::GetTempPath() }
-            if (-not (Test-Path -LiteralPath $scratchBase)) { New-Item -Path $scratchBase -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null }
-
             foreach ($item in $checkedItems) {
                 if ($script:cancelDrivers) { break }
                 $driverName = $item.SubItems[1].Text
@@ -311,13 +299,16 @@ function Show-Drivers-GUI {
                 $form.Refresh()
 
                 $proc = $null
+                $dismScratch = $null
                 $dismLogPath = $null
                 try {
-                    $dismLogPath = Join-Path $scratchBase "dism_drv_$([Guid]::NewGuid().ToString('N').Substring(0,8)).log"
-                    $args = "/Image:$mountArg /Add-Driver /Driver:`"$driverPath`" /LogPath:`"$dismLogPath`" /LogLevel:3"
+                    $dismScratch = New-AIODismScratchDir -Prefix 'drv'
+                    $dismLogPath = Join-Path $dismScratch "dism_drv_$([Guid]::NewGuid().ToString('N').Substring(0,8)).log"
+                    $args = "/Image:$mountArg /Add-Driver /Driver:`"$driverPath`" /ScratchDir:`"$dismScratch`" /LogPath:`"$dismLogPath`" /LogLevel:3"
                     if ($chkForceUnsigned.Checked) { $args += " /ForceUnsigned" }
                     
-                    $proc = Start-Process $dismExe -ArgumentList $args -WindowStyle Hidden -PassThru
+                    $proc = Start-Process $dismExe -ArgumentList $args -WindowStyle Hidden -PassThru -ErrorAction Stop
+                    if ($null -eq $proc) { throw (Get-AIOString 'drivers.err_dism_start') }
                     while (-not $proc.HasExited) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
 
                     if ($proc.ExitCode -eq 0) {
@@ -340,6 +331,7 @@ function Show-Drivers-GUI {
                 } finally {
                     if ($null -ne $proc) { $proc.Dispose() }
                     if ($null -ne $dismLogPath -and (Test-Path -LiteralPath $dismLogPath -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $dismLogPath -Force -ErrorAction SilentlyContinue }
+                    Remove-AIODismScratchDir -Path $dismScratch
                     # Contar el objeto solo despues de terminar su procesamiento.
                     $count++
                     $progressBar.Value = [Math]::Min($count, $progressBar.Maximum)
@@ -379,7 +371,18 @@ function Show-Drivers-GUI {
         if ([System.Windows.Forms.MessageBox]::Show((Get-AIOString 'drivers.confirm_close'), (Get-AIOString 'drivers.confirm_title'), 'YesNo', 'Question') -eq 'No') { $_.Cancel = $true }
     })
 
+    $toolTip = if (Get-Command -Name 'New-AIOToolTip' -ErrorAction SilentlyContinue) { New-AIOToolTip } else { New-Object System.Windows.Forms.ToolTip }
+    $toolTip.SetToolTip($btnLoadFolder, (Get-AIOString 'tips.drivers.btnLoadFolder'))
+    $toolTip.SetToolTip($btnAddFile, (Get-AIOString 'tips.drivers.btnAddFile'))
+    $toolTip.SetToolTip($listView, (Get-AIOString 'tips.drivers.listViewInject'))
+    $toolTip.SetToolTip($btnSelectNew, (Get-AIOString 'tips.drivers.btnSelectNew'))
+    $toolTip.SetToolTip($chkForceUnsigned, (Get-AIOString 'tips.drivers.chkForceUnsigned'))
+    $toolTip.SetToolTip($btnCancelAfterCurrent, (Get-AIOString 'tips.drivers.btnCancelAfterCurrent'))
+    $toolTip.SetToolTip($btnInstall, (Get-AIOString 'tips.drivers.btnInstall'))
+    if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $toolTip }
+
     $form.ShowDialog() | Out-Null
+    if ($null -ne $toolTip) { $toolTip.Dispose() }
     if ($null -ne $listView) { $listView.Dispose() }
     $form.Dispose()
     $Script:ProcessInfFile = $null
@@ -553,10 +556,6 @@ function Show-Uninstall-Drivers-GUI {
         }
 
         try {
-            $scratchBase = $Script:Scratch_DIR
-            if ([string]::IsNullOrWhiteSpace($scratchBase)) { $scratchBase = [System.IO.Path]::GetTempPath() }
-            if (-not (Test-Path -LiteralPath $scratchBase)) { New-Item -Path $scratchBase -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null }
-
             foreach ($item in $checkedItems) {
                 if ($script:cancelDrivers) { break }
                 $oemInf   = $item.Tag.Driver
@@ -566,18 +565,21 @@ function Show-Uninstall-Drivers-GUI {
                 $form.Refresh()
 
                 $proc = $null
+                $dismScratch = $null
                 $dismLogPath = $null
                 try {
-                    $dismLogPath = Join-Path $scratchBase "dism_rmdrv_$([Guid]::NewGuid().ToString('N').Substring(0,8)).log"
-                    $args = "/Image:$mountArg /Remove-Driver /Driver:`"$oemInf`" /LogPath:`"$dismLogPath`" /LogLevel:3"
+                    $dismScratch = New-AIODismScratchDir -Prefix 'rmdrv'
+                    $dismLogPath = Join-Path $dismScratch "dism_rmdrv_$([Guid]::NewGuid().ToString('N').Substring(0,8)).log"
+                    $args = "/Image:$mountArg /Remove-Driver /Driver:`"$oemInf`" /ScratchDir:`"$dismScratch`" /LogPath:`"$dismLogPath`" /LogLevel:3"
                     
-                    $proc = Start-Process $dismExe -ArgumentList $args -WindowStyle Hidden -PassThru
+                    $proc = Start-Process $dismExe -ArgumentList $args -WindowStyle Hidden -PassThru -ErrorAction Stop
+                    if ($null -eq $proc) { throw (Get-AIOString 'drivers.err_dism_start') }
                     while (-not $proc.HasExited) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 100 }
 
                     if ($proc.ExitCode -eq 0) {
                         $item.BackColor   = [System.Drawing.Color]::Gray
                         $item.ForeColor   = [System.Drawing.Color]::Black
-                        $item.Text        += " [BORRADO]"
+                        $item.Text        += (Get-AIOString 'drivers.tag_deleted')
                         $item.Tag.Deleted = $true
                         $item.Checked     = $false
                     } else {
@@ -593,6 +595,7 @@ function Show-Uninstall-Drivers-GUI {
                 } finally {
                     if ($null -ne $proc) { $proc.Dispose() }
                     if ($null -ne $dismLogPath -and (Test-Path -LiteralPath $dismLogPath -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $dismLogPath -Force -ErrorAction SilentlyContinue }
+                    Remove-AIODismScratchDir -Path $dismScratch
                     # Contar el objeto solo despues de terminar su procesamiento.
                     $count++
                     $progressBar.Value = [Math]::Min($count, $progressBar.Maximum)
@@ -622,7 +625,15 @@ function Show-Uninstall-Drivers-GUI {
         if ([System.Windows.Forms.MessageBox]::Show((Get-AIOString 'drivers.confirm_close'), (Get-AIOString 'drivers.confirm_title'), 'YesNo', 'Question') -eq 'No') { $_.Cancel = $true }
     })
 
+    $toolTipRm = if (Get-Command -Name 'New-AIOToolTip' -ErrorAction SilentlyContinue) { New-AIOToolTip } else { New-Object System.Windows.Forms.ToolTip }
+    $toolTipRm.SetToolTip($listView, (Get-AIOString 'tips.drivers.listViewRemove'))
+    $toolTipRm.SetToolTip($btnSelectAll, (Get-AIOString 'tips.drivers.btnSelectAll'))
+    $toolTipRm.SetToolTip($btnCancelAfterCurrent, (Get-AIOString 'tips.drivers.btnCancelAfterCurrent'))
+    $toolTipRm.SetToolTip($btnDelete, (Get-AIOString 'tips.drivers.btnDelete'))
+    if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $toolTipRm }
+
     $form.ShowDialog() | Out-Null
+    if ($null -ne $toolTipRm) { $toolTipRm.Dispose() }
     if ($null -ne $listView) { $listView.Dispose() }
     $form.Dispose()
     [GC]::Collect()

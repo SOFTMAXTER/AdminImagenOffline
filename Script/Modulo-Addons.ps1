@@ -91,10 +91,16 @@ function Expand-AddonArchive {
 
         # 4. Extraer usando DISM nativo
         $safeDestPath = if ($DestPath -match '^[A-Za-z]:[\\/]*$') { $DestPath.Substring(0, 2) + '\' } else { $DestPath.TrimEnd('\', '/') }
-        $proc = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Apply-Image', "/ImageFile:$FilePath", "/Index:$actualIndexToExtract", "/ApplyDir:$safeDestPath")
-        
-        if ($proc.ExitCode -ne 0) {
-            throw (Get-AIOString 'errors.e030' -FormatArgs @(($proc.ExitCode)))
+        $addonScratch = $null
+        try {
+            $addonScratch = New-AIODismScratchDir -Prefix 'addon'
+            $proc = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Apply-Image', "/ImageFile:$FilePath", "/Index:$actualIndexToExtract", "/ApplyDir:$safeDestPath", "/ScratchDir:$addonScratch")
+            
+            if ($proc.ExitCode -ne 0) {
+                throw (Get-AIOString 'errors.e030' -FormatArgs @(($proc.ExitCode)))
+            }
+        } finally {
+            Remove-AIODismScratchDir -Path $addonScratch
         }
     }
     else {
@@ -106,7 +112,7 @@ function Expand-AddonArchive {
 function New-AIOAddonResult {
     param([string]$Message, [int]$BlockedSections = 0, [switch]$PassThru)
     $status = if ($BlockedSections -gt 0) { 'CompletedWithOmissions' } else { 'Completed' }
-    if ($BlockedSections -gt 0) { $Message += " [Con omisiones: $BlockedSections secciones de registro protegidas]" }
+    if ($BlockedSections -gt 0) { $Message += (Get-AIOString 'addons.skipped_sections_suffix' $BlockedSections) }
     if ($PassThru) {
         [pscustomobject]@{ Status=$status; Message=$Message; BlockedSections=$BlockedSections }
     } else { $Message }
@@ -126,7 +132,7 @@ function Install-OfflineAddon {
     }
 
     if ($ext -match '\.(wim|tpk|bpk)$') {
-        $tempExtract = Join-Path $Script:Scratch_DIR "Addon_$baseName"
+        $tempExtract = Join-Path $Script:Scratch_DIR "Addon_${baseName}_$([Guid]::NewGuid().ToString('N').Substring(0,8))"
 
         try {
             # Extraemos el payload usando nuestro extractor blindado
@@ -186,8 +192,12 @@ function Install-OfflineAddon {
             return (New-AIOAddonResult -Message $msg.Trim() -BlockedSections $blockedSections -PassThru:$PassThru)
 
         } finally {
-            # Limpieza absoluta garantizada
-            if (Test-Path -LiteralPath $tempExtract) { Remove-Item -LiteralPath $tempExtract -Recurse -Force -ErrorAction SilentlyContinue }
+            # Limpieza absoluta garantizada (sin seguir puntos de reanalisis)
+            try {
+                if (Test-Path -LiteralPath $tempExtract) { Remove-AIODeltaScratch ([System.IO.DirectoryInfo]::new($tempExtract)) }
+            } catch {
+                Write-Log -LogLevel WARN -Message "Addons: No se pudo limpiar temporal '$tempExtract': $($_.Exception.Message)"
+            }
         }
     }
     throw (Get-AIOString 'errors.e272')
@@ -349,9 +359,15 @@ function Invoke-DeltaPackActions {
                     $infFull = Resolve-AIODeltaChild $Script:MOUNT_DIR $drv.infPath
                     if (Test-Path -LiteralPath $infFull) {
                         Write-Log -LogLevel ACTION -Message "DeltaPackActions: Registrando driver offline -> $($drv.infPath)"
-                        $proc = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @("/Image:$safeMountDir",'/Add-Driver',"/Driver:$infFull",'/ForceUnsigned')
-                        if ($proc.ExitCode -ne 0) {
-                            throw (Get-AIOString 'errors.e028' -FormatArgs @(($proc.ExitCode), ($drv.infPath)))
+                        $drvScratch = $null
+                        try {
+                            $drvScratch = New-AIODismScratchDir -Prefix 'addon_drv'
+                            $proc = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @("/Image:$safeMountDir",'/Add-Driver',"/Driver:$infFull",'/ForceUnsigned',"/ScratchDir:$drvScratch")
+                            if ($proc.ExitCode -ne 0) {
+                                throw (Get-AIOString 'errors.e028' -FormatArgs @(($proc.ExitCode), ($drv.infPath)))
+                            }
+                        } finally {
+                            Remove-AIODismScratchDir -Path $drvScratch
                         }
                     } else {
                         throw (Get-AIOString 'errors.e284' -FormatArgs @(($drv.infPath)))
@@ -361,11 +377,12 @@ function Invoke-DeltaPackActions {
                 $driverError = $_
             }
             if (-not (Mount-Hives)) {
+                $remountErr = Get-AIOString 'addons.err_remount_hives'
                 if ($null -ne $driverError) {
                     Write-Log -LogLevel ERROR -Message "DeltaPackActions: Fallo adicional al remontar colmenas tras error en DISM /Add-Driver."
-                    throw $driverError
+                    throw "$($driverError.Exception.Message) | $remountErr"
                 }
-                throw "DeltaPackActions: No se pudieron remontar las colmenas de registro offline tras DISM /Add-Driver."
+                throw $remountErr
             }
             if ($null -ne $driverError) { throw $driverError }
         }
@@ -455,8 +472,14 @@ function Install-DeltaPackPackage {
             $mount = (Get-AIOFileIdentity $Script:MOUNT_DIR).Path
             if (Test-AIOPathWithin $scratch $mount) { throw (Get-AIOString 'errors.e565') }
             $stage = (New-Item -ItemType Directory -Path (Join-Path $Script:Scratch_DIR ('DeltaPack_' + [Guid]::NewGuid().ToString('N'))) -ErrorAction Stop).FullName
-            $result = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Apply-Image',"/ImageFile:$($outputs.wimFile)","/Index:$index","/ApplyDir:$stage")
-            if ($result.ExitCode -ne 0) { throw (Get-AIOString 'errors.e233' -FormatArgs @(($result.ExitCode))) }
+            $deltaScratch = $null
+            try {
+                $deltaScratch = New-AIODismScratchDir -Prefix 'delta'
+                $result = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Apply-Image',"/ImageFile:$($outputs.wimFile)","/Index:$index","/ApplyDir:$stage","/ScratchDir:$deltaScratch")
+                if ($result.ExitCode -ne 0) { throw (Get-AIOString 'errors.e233' -FormatArgs @(($result.ExitCode))) }
+            } finally {
+                Remove-AIODismScratchDir -Path $deltaScratch
+            }
             if ($outputs.checksumsFile) { Assert-AIODeltaChecksums $outputs.checksumsFile $stage }
             # Verificar tanto el arbol extraido como cada ruta equivalente en el destino antes de copiar.
             Get-AIODeltaTree $stage | ForEach-Object {
@@ -489,14 +512,14 @@ function Install-DeltaPackPackage {
     } finally {
         if ($stage) {
             try { Remove-AIODeltaScratch ([IO.DirectoryInfo]::new($stage)) }
-            catch { Write-Warning "Extraccion temporal pendiente en $stage. $($_.Exception.Message)" }
+            catch { Write-Warning (Get-AIOString 'addons.warn_temp_extract' $stage $_.Exception.Message) }
         }
     }
     $applied = @(
         if ($outputs.wimFile) { 'WIM' }
-        if ($outputs.actionsFile) { 'Acciones' }
-        if ($outputs.deletionsFile) { "Eliminaciones: $($entries.Count)" }
-        if ($outputs.regFile) { 'Registro' }
+        if ($outputs.actionsFile) { Get-AIOString 'addons.applied_actions' }
+        if ($outputs.deletionsFile) { Get-AIOString 'addons.applied_deletions' $entries.Count }
+        if ($outputs.regFile) { Get-AIOString 'addons.applied_registry' }
     ) -join ', '
     return (New-AIOAddonResult -Message "DeltaPack '$fullName' [$applied]" -BlockedSections $blockedSections -PassThru:$PassThru)
 }
@@ -579,7 +602,7 @@ function Show-Addons-GUI {
         $form.Controls.Add($grpArch)
 
         $radX86 = New-Object System.Windows.Forms.RadioButton
-        $radX86.Text = "x86 / 32-bits"
+        $radX86.Text = Get-AIOString 'addons.arch_x86'
         $radX86.Location = "20, 22"
         $radX86.AutoSize = $true
         $radX86.ForeColor = [System.Drawing.Color]::White
@@ -587,7 +610,7 @@ function Show-Addons-GUI {
         $grpArch.Controls.Add($radX86)
 
         $radX64 = New-Object System.Windows.Forms.RadioButton
-        $radX64.Text = "x64 / 64-bits"
+        $radX64.Text = Get-AIOString 'addons.arch_x64'
         $radX64.Location = "200, 22"
         $radX64.AutoSize = $true
         $radX64.ForeColor = [System.Drawing.Color]::White
@@ -689,14 +712,11 @@ function Show-Addons-GUI {
 
         # --- EVENTOS ---
         $btnAddFiles.Add_Click({
-            $ofd = New-Object System.Windows.Forms.OpenFileDialog
-            try {
-                $ofd.Filter = Get-AIOString 'addons.filter_addons'
-                $ofd.Multiselect = $true
-                if ($ofd.ShowDialog() -eq 'OK') {
-                    $lv.BeginUpdate()
-                    try {
-                        foreach ($file in $ofd.FileNames) {
+            $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'addons.filter_addons') -Multiselect -Owner $form
+            if ($dlgRes.Accepted) {
+                $lv.BeginUpdate()
+                try {
+                    foreach ($file in $dlgRes.Paths) {
 
                             # --- Paquete DeltaPack Dual-Engine: se agrega seleccionando su manifest_*.json ---
                             if ([System.IO.Path]::GetFileName($file) -match '^(?i)manifest_.*\.json$') {
@@ -736,9 +756,6 @@ function Show-Addons-GUI {
                         $lv.EndUpdate()
                     }
                 }
-            } finally {
-                $ofd.Dispose()
-            }
         })
 
         $btnRemoveItem.Add_Click({
@@ -910,6 +927,18 @@ function Show-Addons-GUI {
                             $item.ForeColor = $ColorError
                             $errors++
                             Write-Log -LogLevel ERROR -Message "AddonInjector: Fallo critico instalando addon [$fileName] - $($_.Exception.Message)"
+
+                            $hivesLost = ($_.Exception.Message -like "*$(Get-AIOString 'addons.err_remount_hives')*")
+                            if (-not $hivesLost -and (Get-Command -Name 'Get-AIOOfflineMountedHives' -ErrorAction SilentlyContinue)) {
+                                $hivesLost = (@(Get-AIOOfflineMountedHives).Count -eq 0)
+                            }
+                            if ($hivesLost) {
+                                $abortMsg = Get-AIOString 'addons.err_batch_aborted_hives'
+                                Write-Log -LogLevel ERROR -Message "AddonInjector: $abortMsg"
+                                $script:AddonHivesUnmounted = $true
+                                [System.Windows.Forms.MessageBox]::Show($form, $abortMsg, (Get-AIOString 'common.error_title'), 'OK', 'Error') | Out-Null
+                                break
+                            }
                         }
                     } finally {
                         # Contar el objeto solo despues de terminar su procesamiento.
@@ -976,21 +1005,34 @@ function Show-Addons-GUI {
                 $form.Refresh()
                 Start-Sleep -Milliseconds 500
                 if (-not $script:AddonHivesUnmounted) {
-                    Unmount-Hives
                     $script:AddonHivesUnmounted = $true
+                    Unmount-Hives
                 }
             }
         })
         
+        $toolTip = if (Get-Command -Name 'New-AIOToolTip' -ErrorAction SilentlyContinue) { New-AIOToolTip } else { New-Object System.Windows.Forms.ToolTip }
+        $toolTip.SetToolTip($btnHelp, (Get-AIOString 'tips.addons.btnHelp'))
+        $toolTip.SetToolTip($btnAddFiles, (Get-AIOString 'tips.addons.btnAddFiles'))
+        $toolTip.SetToolTip($radX86, (Get-AIOString 'tips.addons.radArch'))
+        $toolTip.SetToolTip($radX64, (Get-AIOString 'tips.addons.radArch'))
+        $toolTip.SetToolTip($radArm64, (Get-AIOString 'tips.addons.radArch'))
+        $toolTip.SetToolTip($lv, (Get-AIOString 'tips.addons.lv'))
+        $toolTip.SetToolTip($btnRemoveItem, (Get-AIOString 'tips.addons.btnRemoveItem'))
+        $toolTip.SetToolTip($btnCancel, (Get-AIOString 'tips.addons.btnCancel'))
+        $toolTip.SetToolTip($btnInstall, (Get-AIOString 'tips.addons.btnInstall'))
+        if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $toolTip }
+
         $form.ShowDialog() | Out-Null
+        if ($null -ne $toolTip) { $toolTip.Dispose() }
         $form.Dispose()
     } catch {
         Write-Log -LogLevel ERROR -Message "AddonInjector: Error inesperado construyendo la GUI - $($_.Exception.Message)"
         [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'addons.err_open' $_.Exception.Message), (Get-AIOString 'common.error_title'), 'OK', 'Error') | Out-Null
     } finally {
         if (-not $script:AddonHivesUnmounted) {
-            Unmount-Hives
             $script:AddonHivesUnmounted = $true
+            Unmount-Hives
         }
         [GC]::Collect()
     }

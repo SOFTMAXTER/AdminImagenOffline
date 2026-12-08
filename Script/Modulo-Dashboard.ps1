@@ -239,8 +239,12 @@ function Get-AIODashboardRegistryData {
         throw (Get-AIOString 'errors.e476' -FormatArgs @(($load.ExitCode), ($load.Lines -join ' ')))
     }
     $data = $null
+    $tryFailed = $false
     try {
         $data = Read-AIODashboardRegistryKey -SubKey $temporaryKey
+    } catch {
+        $tryFailed = $true
+        throw
     } finally {
         # Read-AIODashboardRegistryKey ya ha cerrado TODOS sus handles.
         $unloaded = $false
@@ -249,9 +253,14 @@ function Get-AIODashboardRegistryData {
             [GC]::Collect()
             [GC]::WaitForPendingFinalizers()
             [GC]::Collect()
-            $unload = Invoke-AIODashboardReg -Arguments @('unload', "HKLM\$temporaryKey")
-            $lastCode = $unload.ExitCode
-            $unloaded = ($lastCode -eq 0)
+            try {
+                $unload = Invoke-AIODashboardReg -Arguments @('unload', "HKLM\$temporaryKey")
+                $lastCode = $unload.ExitCode
+                $unloaded = ($lastCode -eq 0)
+            } catch {
+                $lastCode = $_.Exception.Message
+                $unloaded = $false
+            }
             if (-not $unloaded -and ([System.Management.Automation.PSTypeName]'NativeRegistry').Type) {
                 try {
                     if (Get-Command Enable-Privileges -ErrorAction SilentlyContinue) {
@@ -261,6 +270,8 @@ function Get-AIODashboardRegistryData {
                     if ($nativeCode -eq 0) {
                         $unloaded = $true
                         $lastCode = 0
+                    } elseif ($null -eq $lastCode) {
+                        $lastCode = $nativeCode
                     }
                 } catch {}
             }
@@ -269,7 +280,12 @@ function Get-AIODashboardRegistryData {
             }
         }
         if (-not $unloaded) {
-            throw (Get-AIOString 'errors.e482' -FormatArgs @($temporaryKey, $lastCode))
+            $unloadErrMsg = Get-AIOString 'errors.e482' -FormatArgs @($temporaryKey, $lastCode)
+            if ($tryFailed) {
+                Write-Log -LogLevel ERROR -Message $unloadErrMsg
+            } else {
+                throw $unloadErrMsg
+            }
         }
     }
     return $data

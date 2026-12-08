@@ -323,6 +323,8 @@ TuCarpetaPrincipal\
 
 El archivo `Idiomas_AAAAMMDD_HHMMSS.log` en `Logs` es la transcripción DISM de la ejecución; se copia al terminar, tanto si la operación finaliza correctamente como si falla.
 
+Las carpetas efímeras por operación (Scratch de DISM y extracción de ESD) y los logs temporales por operación de DISM se eliminan automáticamente cuando finalizan con éxito (conservando el log temporal de DISM en `Logs\` si ocurre un fallo). Al restaurar archivos protegidos, la verificación compara descriptores SDDL equivalentes (`D:P` frente a `D:PAI` añadido por NTFS/`Set-Acl`) para evitar falsos fallos de permisos.
+
 El reporte HTML (`Idiomas_AAAAMMDD_HHMMSS.html`) se genera en el idioma activo de la interfaz (`es`/`en`), con atributo `lang`, encabezados, columnas y etiquetas de estado precisas y localizadas para cada resultado. Además, registra la fase en curso de cada operación (por ejemplo, inicialización, `install.wim` índice N o `boot.wim` índice N) y, si ocurre un fallo, renderiza una sección dedicada con el detalle del error, la fase y la línea afectada.
 
 ### Diagnóstico ante errores

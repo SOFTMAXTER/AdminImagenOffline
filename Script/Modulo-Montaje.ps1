@@ -599,20 +599,14 @@ function Select-WindowsMediaSource {
     Add-Type -AssemblyName System.Windows.Forms
 
     # --- 1. SELECCION DE ISO ---
-    $ofd = New-Object System.Windows.Forms.OpenFileDialog
-    $ofd.Filter = Get-AIOString 'montaje.iso_filter'
-    $ofd.Title = Get-AIOString 'montaje.iso_dialog_title'
     $IsoPath = $null
-    try {
-        if ($ofd.ShowDialog() -ne 'OK') {
-            Write-Log -LogLevel INFO -Message "SourceSelector: Usuario cancelo la seleccion de ISO."
-            Write-Warning (Get-AIOString 'common.operation_cancelled')
-            return $null
-        }
-        $IsoPath = $ofd.FileName
-    } finally {
-        $ofd.Dispose()
+    $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'montaje.iso_filter') -Title (Get-AIOString 'montaje.iso_dialog_title')
+    if (-not $dlgRes.Accepted -or [string]::IsNullOrWhiteSpace($dlgRes.Path)) {
+        Write-Log -LogLevel INFO -Message "SourceSelector: Usuario cancelo la seleccion de ISO."
+        Write-Warning (Get-AIOString 'common.operation_cancelled')
+        return $null
     }
+    $IsoPath = $dlgRes.Path
 
     Write-Log -LogLevel INFO -Message "SourceSelector: ISO seleccionada -> $IsoPath"
 
@@ -721,6 +715,7 @@ function Expand-AIOSelectedIso {
         Write-Log -LogLevel ACTION -Message "SourceSelector: Copiando contenido de $driveRoot a $ExtractDir via Robocopy (/A-:R /R:2 /W:2). Total=$totalFiles archivos, $totalBytes bytes."
 
         $barWidth = 24
+        $isoFilesAbbr = Get-AIOString 'montaje.iso_files_abbr'
         $swCopy = [Diagnostics.Stopwatch]::StartNew()
         $renderProgress = {
             param([long]$BytesDone, [int]$FilesDone, [string]$CurrentFile, [switch]$Force)
@@ -742,7 +737,7 @@ function Expand-AIOSelectedIso {
             $filesPart = if ($totalFiles -gt 0) { "$FilesDone/$totalFiles" } else { "$FilesDone" }
             $sizePart  = if ($totalBytes -gt 0) { ("{0:N2}/{1:N2} GB" -f $doneGB, $totalGB) } else { ("{0:N2} GB" -f $doneGB) }
             $fileSuffix = if ($CurrentFile) { " | $CurrentFile" } else { '' }
-            $line = ("  [{0}] {1,5:N1}% | {2} | {3} arch. | {4}{5}" -f $barStr, $pct, $sizePart, $filesPart, $elapsed, $fileSuffix)
+            $line = ("  [{0}] {1,5:N1}% | {2} | {3} {4} | {5}{6}" -f $barStr, $pct, $sizePart, $filesPart, $isoFilesAbbr, $elapsed, $fileSuffix)
 
             $availableWidth = 79
             try {
@@ -770,6 +765,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 public sealed class AIOMountProcReaderV1 : IDisposable {
+    public static string ErrProcessStart = "No se pudo iniciar robocopy.exe.";
     private readonly Process process;
     private bool started;
     private bool disposed;
@@ -785,7 +781,7 @@ public sealed class AIOMountProcReaderV1 : IDisposable {
         process.ErrorDataReceived  += (s, e) => { if (e.Data != null) Lines.Enqueue(e.Data); };
     }
     public void Start() {
-        if (!process.Start()) throw new InvalidOperationException("No se pudo iniciar robocopy.exe.");
+        if (!process.Start()) throw new InvalidOperationException(ErrProcessStart);
         started = true;
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
@@ -817,6 +813,7 @@ public sealed class AIOMountProcReaderV1 : IDisposable {
 }
 '@
         }
+        [AIOMountProcReaderV1]::ErrProcessStart = Get-AIOString 'montaje.err_robocopy_start'
 
         # /A-:R retira Solo Lectura al vuelo; /R:2 /W:2 evita reintentos infinitos;
         # lector asincrono para actualizar el reloj cada ~250 ms aunque Windows vacie cache.
@@ -879,7 +876,7 @@ public sealed class AIOMountProcReaderV1 : IDisposable {
         if ($roboExit -in (0..7)) {
             $finalBytes = if ($totalBytes -gt 0) { $totalBytes } else { $completedBytes }
             $finalFiles = if ($totalFiles -gt 0) { $totalFiles } else { $copiedFiles }
-            & $renderProgress -BytesDone $finalBytes -FilesDone $finalFiles -CurrentFile 'Completado' -Force
+            & $renderProgress -BytesDone $finalBytes -FilesDone $finalFiles -CurrentFile (Get-AIOString 'montaje.status_completed') -Force
         }
         if ($progState.Active) { Write-Host ''; $progState.Active = $false }
         if ($null -eq $roboExit -or $roboExit -notin (0..7)) {
@@ -896,7 +893,20 @@ public sealed class AIOMountProcReaderV1 : IDisposable {
 
         return $null
     } finally {
-        if ($mountedHere) { Dismount-DiskImage -ImagePath $IsoPath -ErrorAction Continue | Out-Null }
+        if ($mountedHere) {
+            for ($dismountTry = 1; $dismountTry -le 4; $dismountTry++) {
+                try {
+                    Dismount-DiskImage -ImagePath $IsoPath -ErrorAction Stop | Out-Null
+                    break
+                } catch {
+                    if ($dismountTry -eq 4) {
+                        Write-Log -LogLevel WARN -Message "SourceSelector: No se pudo desmontar la ISO '$IsoPath' tras 4 intentos: $($_.Exception.Message)"
+                    } else {
+                        Start-Sleep -Milliseconds 300
+                    }
+                }
+            }
+        }
     }
 
     return $SelectedPath
@@ -1308,12 +1318,29 @@ function Mount-Image {
     Write-Log -LogLevel ACTION -Message "MountManager: Ejecutando DISM /Mount-Wim para adjuntar indice $INDEX en $Script:MOUNT_DIR."
 
     $swWim = [Diagnostics.Stopwatch]::StartNew()
-    $mountResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -WaitForToolOnly -Arguments @(
-        '/Mount-Wim',
-        "/WimFile:$selectedImagePath",
-        "/Index:$INDEX",
-        "/MountDir:$Script:MOUNT_DIR"
-    )
+    $mountResult = $null
+    try {
+        $mountResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -WaitForToolOnly -Arguments @(
+            '/Mount-Wim',
+            "/WimFile:$selectedImagePath",
+            "/Index:$INDEX",
+            "/MountDir:$Script:MOUNT_DIR"
+        )
+    } catch {
+        $swWim.Stop()
+        Write-Log -LogLevel ERROR -Message "MountManager: Excepcion al ejecutar DISM /Mount-Wim - $($_.Exception.Message)"
+        Write-Host ""
+        Write-AIOMountBanner -Title (Get-AIOString 'montaje.wim_fail_title') -BorderColor Red -TitleColor Red
+        Write-Host ""
+        Write-AIOMountField -Label (Get-AIOString 'montaje.lbl_status') -Value $_.Exception.Message -ValueColor Red
+        Write-AIOMountField -Label (Get-AIOString 'montaje.lbl_image') -Value $selectedImagePath -ValueColor White
+        Write-AIOMountField -Label (Get-AIOString 'montaje.lbl_index') -Value $indexDisplay -ValueColor Gray
+        Write-AIOMountField -Label (Get-AIOString 'montaje.lbl_mount_dir') -Value $Script:MOUNT_DIR -ValueColor Gray
+        Write-AIOMountField -Label (Get-AIOString 'montaje.lbl_elapsed') -Value $swWim.Elapsed.ToString('hh\:mm\:ss') -ValueColor Gray
+        Write-Host ""
+        Pause
+        return
+    }
     $swWim.Stop()
 
     Write-Host ""
@@ -1422,7 +1449,16 @@ function Unmount-Image {
     # 1. Cierre proactivo de Hives (CRITICO)
     Write-Host (Get-AIOString 'montaje.unmount_hives') -ForegroundColor Gray
     Write-Log -LogLevel INFO -Message "UnmountManager: Ejecutando Unmount-Hives para liberar bloqueos de registro."
-    Unmount-Hives
+    try {
+        Unmount-Hives
+    } catch {
+        $swUnmount.Stop()
+        Write-Log -LogLevel ERROR -Message "UnmountManager: Error al desmontar hives antes del desmontaje: $($_.Exception.Message)"
+        Write-Host ""
+        Write-AIOWrappedWarning $_.Exception.Message
+        Pause
+        return
+    }
 
     # 2. Garbage Collection para liberar handles de .NET
     Write-Log -LogLevel INFO -Message "UnmountManager: Forzando recoleccion de basura (.NET GC) para soltar handles residuales."
@@ -1506,7 +1542,22 @@ function Unmount-Image {
             Write-AIOWrappedHost (Get-AIOString 'montaje.unmount_discard_msg2') -ForegroundColor Gray
         }
 
-        $unmountResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Unmount-Wim', "/MountDir:$Script:MOUNT_DIR", $dismArg)
+        try {
+            $unmountResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Unmount-Wim', "/MountDir:$Script:MOUNT_DIR", $dismArg)
+        } catch {
+            $swUnmount.Stop()
+            Write-Log -LogLevel ERROR -Message "UnmountManager: Excepcion al ejecutar DISM /Unmount-Wim (Intento $retry de $maxRetries): $($_.Exception.Message)"
+            Write-Host ""
+            Write-AIOMountBanner -Title (Get-AIOString 'montaje.unmount_fail_title') -BorderColor Red -TitleColor Red
+            Write-Host ""
+            Write-AIOMountField -Label (Get-AIOString 'montaje.lbl_status') -Value $_.Exception.Message -ValueColor Red
+            Write-AIOMountField -Label (Get-AIOString 'montaje.lbl_image') -Value $wimPathBefore -ValueColor White
+            Write-AIOMountField -Label (Get-AIOString 'montaje.lbl_mount_dir') -Value $mountDirBefore -ValueColor Gray
+            Write-AIOMountField -Label (Get-AIOString 'montaje.lbl_elapsed') -Value $swUnmount.Elapsed.ToString('hh\:mm\:ss') -ValueColor Gray
+            Write-Host ""
+            Pause
+            return
+        }
         $lastUnmountCode = $unmountResult.ExitCode
 
         if ($lastUnmountCode -eq 0) {
@@ -1520,7 +1571,11 @@ function Unmount-Image {
             if ($retry -eq 2) {
                 Write-Host (Get-AIOString 'montaje.unmount_cleanup_try') -ForegroundColor Red
                 Write-Log -LogLevel WARN -Message "UnmountManager: Ejecutando DISM /cleanup-wim de emergencia antes del ultimo intento."
-                [void](Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Cleanup-Wim'))
+                try {
+                    [void](Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Cleanup-Wim'))
+                } catch {
+                    Write-Log -LogLevel WARN -Message "UnmountManager: Excepcion en DISM /Cleanup-Wim de emergencia: $($_.Exception.Message)"
+                }
             }
         }
     }

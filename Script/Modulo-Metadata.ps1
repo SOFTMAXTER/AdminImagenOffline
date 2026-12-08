@@ -205,8 +205,12 @@ public class WimMasterEngine
     # 4. Compilacion — guarda en el tipo solo una vez por sesion de PS
     try {
         if (-not ([System.Management.Automation.PSTypeName]'WimMasterEngine').Type) {
-            $refs = @("System.Xml", "System.Xml.Linq", "System.Core")
-            Add-Type -TypeDefinition $wimEngineSource -Language CSharp -ReferencedAssemblies $refs
+            if ($PSVersionTable.PSEdition -eq 'Core') {
+                Add-Type -TypeDefinition $wimEngineSource -Language CSharp
+            } else {
+                $refs = @("System.Xml", "System.Xml.Linq", "System.Core")
+                Add-Type -TypeDefinition $wimEngineSource -Language CSharp -ReferencedAssemblies $refs
+            }
         }
     } catch {
         [System.Windows.Forms.MessageBox]::Show(
@@ -353,49 +357,43 @@ public class WimMasterEngine
     # EVENTO: Boton "..." — abrir archivo WIM y poblar el ComboBox
     # ---------------------------------------------------------------
     $btnBrowse.Add_Click({
-        $ofd        = New-Object System.Windows.Forms.OpenFileDialog
-        $ofd.Filter = "WIM|*.wim"
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter "WIM|*.wim" -Owner $form
+        if ($dlgRes.Accepted -and $dlgRes.Path) {
+            $txtPath.Text = $dlgRes.Path
+            $cmbIndex.Items.Clear()
+            $cmbEditionAuto.Items.Clear()
+            $cmbEditionAuto.Enabled = $false
+            $dgv.Rows.Clear()
+            $btnSave.Enabled  = $false
+            $lblStatus.Text   = Get-AIOString 'metadata.status_scanning'
+            $form.Refresh()
 
-        try {
-            if ($ofd.ShowDialog() -eq 'OK') {
-                $txtPath.Text = $ofd.FileName
-                $cmbIndex.Items.Clear()
-                $cmbEditionAuto.Items.Clear()
-                $cmbEditionAuto.Enabled = $false
-                $dgv.Rows.Clear()
-                $btnSave.Enabled  = $false
-                $lblStatus.Text   = Get-AIOString 'metadata.status_scanning'
-                $form.Refresh()
-
-                try {
-                    $count = [WimMasterEngine]::GetImageCount($ofd.FileName)
-                    if ($count -gt 0) {
-                        for ($i = 1; $i -le $count; $i++) {
-                            $name = Get-AIOString 'common.unknown'
-                            try {
-                                $xmlRaw = [WimMasterEngine]::GetImageXml($ofd.FileName, $i)
-                                $xml    = [System.Xml.Linq.XDocument]::Parse($xmlRaw)
-                                $nameEl = $xml.Root.Element("NAME")
-                                if ($null -ne $nameEl) { $name = $nameEl.Value }
-                            } catch {}
-                            $cmbIndex.Items.Add("[$i] $name")
-                        }
-                        $cmbIndex.SelectedIndex = 0
-                        $lblStatus.Text = Get-AIOString 'metadata.status_loaded'
-                    } else {
-                        $lblStatus.Text = Get-AIOString 'metadata.status_read_error'
-                        [System.Windows.Forms.MessageBox]::Show(
-                            (Get-AIOString 'errors.e335'),
-                            (Get-AIOString 'common.error_title'), 'OK', 'Warning'
-                        )
+            try {
+                $count = [WimMasterEngine]::GetImageCount($dlgRes.Path)
+                if ($count -gt 0) {
+                    for ($i = 1; $i -le $count; $i++) {
+                        $name = Get-AIOString 'common.unknown'
+                        try {
+                            $xmlRaw = [WimMasterEngine]::GetImageXml($dlgRes.Path, $i)
+                            $xml    = [System.Xml.Linq.XDocument]::Parse($xmlRaw)
+                            $nameEl = $xml.Root.Element("NAME")
+                            if ($null -ne $nameEl) { $name = $nameEl.Value }
+                        } catch {}
+                        $cmbIndex.Items.Add("[$i] $name")
                     }
-                } catch {
+                    $cmbIndex.SelectedIndex = 0
+                    $lblStatus.Text = Get-AIOString 'metadata.status_loaded'
+                } else {
                     $lblStatus.Text = Get-AIOString 'metadata.status_read_error'
-                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'metadata.msg_error' $_.Exception.Message))
+                    [System.Windows.Forms.MessageBox]::Show(
+                        (Get-AIOString 'errors.e335'),
+                        (Get-AIOString 'common.error_title'), 'OK', 'Warning'
+                    )
                 }
+            } catch {
+                $lblStatus.Text = Get-AIOString 'metadata.status_read_error'
+                [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'metadata.msg_error' $_.Exception.Message))
             }
-        } finally {
-            $ofd.Dispose()
         }
     })
 
@@ -619,10 +617,21 @@ public class WimMasterEngine
         }
     })
 
+    $toolTip = if (Get-Command -Name 'New-AIOToolTip' -ErrorAction SilentlyContinue) { New-AIOToolTip } else { New-Object System.Windows.Forms.ToolTip }
+    $toolTip.SetToolTip($btnBrowse, (Get-AIOString 'tips.metadata.btnBrowse'))
+    $toolTip.SetToolTip($cmbIndex, (Get-AIOString 'tips.metadata.cmbIndex'))
+    $toolTip.SetToolTip($cmbEditionAuto, (Get-AIOString 'tips.metadata.cmbEditionAuto'))
+    $toolTip.SetToolTip($dgv, (Get-AIOString 'tips.metadata.dgv'))
+    $toolTip.SetToolTip($btnSave, (Get-AIOString 'tips.metadata.btnSave'))
     # 5. Mostrar y limpiar
-    $form.ShowDialog() | Out-Null
-    $form.Dispose()
-    $form = $null
+    try {
+        if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $toolTip }
+        $form.ShowDialog() | Out-Null
+    } finally {
+        if ($null -ne $toolTip) { $toolTip.Dispose() }
+        if ($null -ne $form) { $form.Dispose() }
+        $form = $null
+    }
     [GC]::Collect()
     [GC]::WaitForPendingFinalizers()
     Start-Sleep -Milliseconds 500

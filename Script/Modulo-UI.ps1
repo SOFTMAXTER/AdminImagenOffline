@@ -97,6 +97,268 @@ function Set-AIOTabControlStyle {
     $TabControl.Invalidate()
 }
 
+# =================================================================
+# Motor centralizado de ToolTips WinForms (PS 5.1 y PS 7).
+# =================================================================
+
+function Format-AIOToolTipText {
+    [CmdletBinding()]
+    param([AllowEmptyString()][string]$Text = '')
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    return (($Text -replace "`r`n", "`n" -replace "`r", "`n") -replace "`n", "`r`n")
+}
+
+function Get-AIOToolTipState {
+    param([Parameter(Mandatory = $true)][System.Windows.Forms.ToolTip]$ToolTip)
+    $prop = $ToolTip.PSObject.Properties['AIOToolTipState']
+    if ($null -ne $prop -and $null -ne $prop.Value) { return $prop.Value }
+    $state = @{
+        DisabledTips          = (New-Object System.Collections.Hashtable)
+        HookedParents         = (New-Object 'System.Collections.Generic.List[object]')
+        HookedControls        = (New-Object 'System.Collections.Generic.List[object]')
+        CurrentDisabledTarget = $null
+        CurrentDisabledParent = $null
+    }
+    Add-Member -InputObject $ToolTip -MemberType NoteProperty -Name AIOToolTipState -Value $state -Force
+    return $state
+}
+
+function Hide-AIODisabledToolTip {
+    param([Parameter(Mandatory = $true)]$State, [Parameter(Mandatory = $true)][System.Windows.Forms.ToolTip]$ToolTip)
+    if ($null -ne $State.CurrentDisabledParent) {
+        try {
+            if (-not $State.CurrentDisabledParent.IsDisposed) {
+                $ToolTip.Hide($State.CurrentDisabledParent)
+            }
+        } catch {}
+    }
+    $State.CurrentDisabledTarget = $null
+    $State.CurrentDisabledParent = $null
+}
+
+function Register-AIOToolTipParentHook {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][System.Windows.Forms.ToolTip]$ToolTip,
+        [Parameter(Mandatory = $true)][System.Windows.Forms.Control]$Parent
+    )
+    if ($null -eq $Parent -or $Parent.IsDisposed) { return }
+    $st = Get-AIOToolTipState -ToolTip $ToolTip
+    if ($st.HookedParents.Contains($Parent)) { return }
+    [void]$st.HookedParents.Add($Parent)
+
+    Add-Member -InputObject $Parent -MemberType NoteProperty -Name AIOToolTipHost -Value @{ ToolTip = $ToolTip } -Force
+
+    $Parent.Add_MouseMove({
+        param($sender, $e)
+        try {
+            if ($null -eq $sender -or $sender.IsDisposed) { return }
+            $hostProp = $sender.PSObject.Properties['AIOToolTipHost']
+            if ($null -eq $hostProp -or $null -eq $hostProp.Value) { return }
+            $tt = $hostProp.Value.ToolTip
+            if ($null -eq $tt) { return }
+            $stProp = $tt.PSObject.Properties['AIOToolTipState']
+            if ($null -eq $stProp -or $null -eq $stProp.Value) { return }
+            $st = $stProp.Value
+
+            $child = $sender.GetChildAtPoint($e.Location, [System.Windows.Forms.GetChildAtPointSkip]::Invisible)
+            if ($null -ne $child -and (-not $child.Enabled) -and $st.DisabledTips.ContainsKey($child)) {
+                $tipText = [string]$st.DisabledTips[$child]
+                if (-not [string]::IsNullOrWhiteSpace($tipText)) {
+                    if (-not [object]::ReferenceEquals($st.CurrentDisabledTarget, $child)) {
+                        Hide-AIODisabledToolTip -State $st -ToolTip $tt
+                        $st.CurrentDisabledTarget = $child
+                        $st.CurrentDisabledParent = $sender
+                        $tt.Show($tipText, $sender, ($e.X + 12), ($e.Y + 18), $tt.AutoPopDelay)
+                    }
+                    return
+                }
+            }
+            if ($null -ne $st.CurrentDisabledTarget) {
+                Hide-AIODisabledToolTip -State $st -ToolTip $tt
+            }
+        } catch {}
+    })
+
+    $Parent.Add_MouseLeave({
+        param($sender, $e)
+        try {
+            if ($null -eq $sender -or $sender.IsDisposed) { return }
+            $hostProp = $sender.PSObject.Properties['AIOToolTipHost']
+            if ($null -eq $hostProp -or $null -eq $hostProp.Value) { return }
+            $tt = $hostProp.Value.ToolTip
+            if ($null -eq $tt) { return }
+            $stProp = $tt.PSObject.Properties['AIOToolTipState']
+            if ($null -eq $stProp -or $null -eq $stProp.Value) { return }
+            $st = $stProp.Value
+            if ([object]::ReferenceEquals($st.CurrentDisabledParent, $sender)) {
+                Hide-AIODisabledToolTip -State $st -ToolTip $tt
+            }
+        } catch {}
+    })
+}
+
+function Set-AIOToolTip {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][System.Windows.Forms.ToolTip]$ToolTip,
+        [Parameter(Mandatory = $true)][System.Windows.Forms.Control]$Control,
+        [AllowEmptyString()][string]$Text = ''
+    )
+    if ($null -eq $ToolTip -or $null -eq $Control -or $Control.IsDisposed) { return }
+    $st = Get-AIOToolTipState -ToolTip $ToolTip
+    $normText = Format-AIOToolTipText -Text $Text
+    $ToolTip.SetToolTip($Control, $normText)
+
+    if ([string]::IsNullOrWhiteSpace($normText)) {
+        if ($st.DisabledTips.ContainsKey($Control)) { $st.DisabledTips.Remove($Control) }
+        return
+    }
+
+    $st.DisabledTips[$Control] = $normText
+    if ($null -ne $Control.Parent) {
+        Register-AIOToolTipParentHook -ToolTip $ToolTip -Parent $Control.Parent
+    }
+
+    if (-not $st.HookedControls.Contains($Control)) {
+        [void]$st.HookedControls.Add($Control)
+        Add-Member -InputObject $Control -MemberType NoteProperty -Name AIOToolTipOwner -Value @{ ToolTip = $ToolTip } -Force
+
+        $Control.Add_ParentChanged({
+            param($sender, $e)
+            try {
+                if ($null -eq $sender -or $sender.IsDisposed -or $null -eq $sender.Parent) { return }
+                $ownProp = $sender.PSObject.Properties['AIOToolTipOwner']
+                if ($null -eq $ownProp -or $null -eq $ownProp.Value) { return }
+                $tt = $ownProp.Value.ToolTip
+                if ($null -ne $tt) {
+                    Register-AIOToolTipParentHook -ToolTip $tt -Parent $sender.Parent
+                }
+            } catch {}
+        })
+
+        $Control.Add_MouseEnter({
+            param($sender, $e)
+            try {
+                if ($null -eq $sender -or $sender.IsDisposed) { return }
+                $ownProp = $sender.PSObject.Properties['AIOToolTipOwner']
+                if ($null -eq $ownProp -or $null -eq $ownProp.Value) { return }
+                $tt = $ownProp.Value.ToolTip
+                if ($null -eq $tt) { return }
+                $stProp = $tt.PSObject.Properties['AIOToolTipState']
+                if ($null -ne $stProp -and $null -ne $stProp.Value -and $null -ne $stProp.Value.CurrentDisabledTarget) {
+                    Hide-AIODisabledToolTip -State $stProp.Value -ToolTip $tt
+                }
+            } catch {}
+        })
+    }
+}
+
+function Initialize-AIOFormToolTips {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][System.Windows.Forms.Form]$Form,
+        [Parameter(Mandatory = $true)][System.Windows.Forms.ToolTip]$ToolTip
+    )
+    if ($null -eq $Form -or $Form.IsDisposed -or $null -eq $ToolTip) { return }
+
+    try { [System.Windows.Forms.Application]::EnableVisualStyles() } catch {}
+    $ToolTip.ShowAlways   = $true
+    $ToolTip.IsBalloon    = $false
+    $ToolTip.UseFading    = $false
+    $ToolTip.UseAnimation = $false
+    $ToolTip.Active       = $true
+    if ($ToolTip.InitialDelay -lt 100 -or $ToolTip.InitialDelay -gt 600) { $ToolTip.InitialDelay = 350 }
+    if ($ToolTip.AutoPopDelay -lt 8000) { $ToolTip.AutoPopDelay = 12000 }
+    if ($ToolTip.ReshowDelay -lt 50) { $ToolTip.ReshowDelay = 100 }
+
+    [void](Get-AIOToolTipState -ToolTip $ToolTip)
+
+    $queue = New-Object 'System.Collections.Generic.Queue[System.Windows.Forms.Control]'
+    $queue.Enqueue($Form)
+    while ($queue.Count -gt 0) {
+        $curr = $queue.Dequeue()
+        if ($null -eq $curr -or $curr.IsDisposed) { continue }
+        $existingTip = ''
+        try { $existingTip = [string]($ToolTip.GetToolTip($curr)) } catch {}
+        if (-not [string]::IsNullOrWhiteSpace($existingTip)) {
+            Set-AIOToolTip -ToolTip $ToolTip -Control $curr -Text $existingTip
+        }
+        foreach ($child in $curr.Controls) {
+            if ($null -ne $child) { $queue.Enqueue($child) }
+        }
+    }
+
+    Add-Member -InputObject $Form -MemberType NoteProperty -Name AIOToolTipInstance -Value $ToolTip -Force
+    $hookedProp = $Form.PSObject.Properties['AIOToolTipFormHooked']
+    if ($null -eq $hookedProp -or $hookedProp.Value -ne $true) {
+        Add-Member -InputObject $Form -MemberType NoteProperty -Name AIOToolTipFormHooked -Value $true -Force
+        $Form.Add_Shown({
+            param($sender, $e)
+            try {
+                if ($null -eq $sender -or $sender.IsDisposed) { return }
+                $sender.Activate()
+                $ttProp = $sender.PSObject.Properties['AIOToolTipInstance']
+                if ($null -ne $ttProp -and $null -ne $ttProp.Value) {
+                    $ttProp.Value.Active = $false
+                    $ttProp.Value.Active = $true
+                }
+            } catch {}
+        })
+        $Form.Add_Deactivate({
+            param($sender, $e)
+            try {
+                if ($null -eq $sender -or $sender.IsDisposed) { return }
+                $ttProp = $sender.PSObject.Properties['AIOToolTipInstance']
+                if ($null -ne $ttProp -and $null -ne $ttProp.Value) {
+                    $stProp = $ttProp.Value.PSObject.Properties['AIOToolTipState']
+                    if ($null -ne $stProp -and $null -ne $stProp.Value) {
+                        Hide-AIODisabledToolTip -State $stProp.Value -ToolTip $ttProp.Value
+                    }
+                }
+            } catch {}
+        })
+        $Form.Add_FormClosed({
+            param($sender, $e)
+            try {
+                if ($null -eq $sender) { return }
+                $ttProp = $sender.PSObject.Properties['AIOToolTipInstance']
+                if ($null -ne $ttProp -and $null -ne $ttProp.Value) {
+                    $stProp = $ttProp.Value.PSObject.Properties['AIOToolTipState']
+                    if ($null -ne $stProp -and $null -ne $stProp.Value) {
+                        Hide-AIODisabledToolTip -State $stProp.Value -ToolTip $ttProp.Value
+                    }
+                }
+            } catch {}
+        })
+    }
+}
+
+function New-AIOToolTip {
+    [CmdletBinding()]
+    param(
+        [System.Windows.Forms.Form]$Form = $null,
+        [int]$AutoPopDelay = 12000,
+        [int]$InitialDelay = 350,
+        [int]$ReshowDelay = 100
+    )
+    try { [System.Windows.Forms.Application]::EnableVisualStyles() } catch {}
+    $tt = New-Object System.Windows.Forms.ToolTip
+    $tt.AutoPopDelay = $AutoPopDelay
+    $tt.InitialDelay = $InitialDelay
+    $tt.ReshowDelay  = $ReshowDelay
+    $tt.ShowAlways   = $true
+    $tt.IsBalloon    = $false
+    $tt.UseFading    = $false
+    $tt.UseAnimation = $false
+    $tt.Active       = $true
+    [void](Get-AIOToolTipState -ToolTip $tt)
+    if ($null -ne $Form -and -not $Form.IsDisposed) {
+        Initialize-AIOFormToolTips -Form $Form -ToolTip $tt
+    }
+    return $tt
+}
+
 
 # =================================================================
 # Motor de navegacion interactiva en consola (flechas, Enter, Retroceso).
@@ -279,6 +541,111 @@ function Format-AIOMenuWrappedLines {
     return [string[]]$out.ToArray()
 }
 
+if ($null -eq $Script:AIOMenuLastSelections -or -not ($Script:AIOMenuLastSelections -is [System.Collections.IDictionary])) {
+    $Script:AIOMenuLastSelections = New-Object System.Collections.Hashtable([System.StringComparer]::OrdinalIgnoreCase)
+}
+
+function Get-AIOMenuLastSelection {
+    [CmdletBinding()]
+    param([string]$MenuId = '')
+    if ([string]::IsNullOrWhiteSpace($MenuId)) { return $null }
+    if ($null -eq $Script:AIOMenuLastSelections) { return $null }
+    $key = $MenuId.Trim()
+    if ($Script:AIOMenuLastSelections.ContainsKey($key)) {
+        return [string]$Script:AIOMenuLastSelections[$key]
+    }
+    return $null
+}
+
+function Set-AIOMenuLastSelection {
+    [CmdletBinding()]
+    param(
+        [string]$MenuId = '',
+        [string]$Value = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($MenuId) -or [string]::IsNullOrWhiteSpace($Value)) { return }
+    if ($null -eq $Script:AIOMenuLastSelections -or -not ($Script:AIOMenuLastSelections -is [System.Collections.IDictionary])) {
+        $Script:AIOMenuLastSelections = New-Object System.Collections.Hashtable([System.StringComparer]::OrdinalIgnoreCase)
+    }
+    $Script:AIOMenuLastSelections[$MenuId.Trim()] = $Value.Trim()
+}
+
+function Clear-AIOMenuLastSelections {
+    [CmdletBinding()]
+    param([string]$MenuId = '')
+    if ($null -eq $Script:AIOMenuLastSelections) { return }
+    if ([string]::IsNullOrWhiteSpace($MenuId)) {
+        $Script:AIOMenuLastSelections.Clear()
+        return
+    }
+    $key = $MenuId.Trim()
+    if ($Script:AIOMenuLastSelections.ContainsKey($key)) {
+        $Script:AIOMenuLastSelections.Remove($key)
+    }
+}
+
+function Save-AIOMenuSelectionIfEligible {
+    [CmdletBinding()]
+    param(
+        [string]$MenuId = '',
+        [object]$Value = $null,
+        [bool]$AllowBack = $false,
+        [string]$BackValue = 'BACK',
+        [string[]]$DoNotRememberValues = @()
+    )
+    if ([string]::IsNullOrWhiteSpace($MenuId) -or $null -eq $Value) { return $false }
+    $valStr = ([string]$Value).Trim()
+    if ([string]::IsNullOrWhiteSpace($valStr)) { return $false }
+    if ($AllowBack -and -not [string]::IsNullOrWhiteSpace($BackValue)) {
+        if ([string]::Equals($valStr, $BackValue.Trim(), [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+    }
+    foreach ($skipVal in @($DoNotRememberValues)) {
+        if (-not [string]::IsNullOrWhiteSpace($skipVal) -and [string]::Equals($valStr, $skipVal.Trim(), [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+    }
+    Set-AIOMenuLastSelection -MenuId $MenuId -Value $valStr
+    return $true
+}
+
+function Resolve-AIOMenuInitialPos {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][object[]]$Entries,
+        [Parameter(Mandatory = $true)][int[]]$EnabledIndices,
+        [int]$DefaultIndex = 0,
+        [string]$MenuId = '',
+        [string]$DefaultValue = ''
+    )
+    $fallbackPos = if ($DefaultIndex -ge 0 -and $DefaultIndex -lt $EnabledIndices.Count) { $DefaultIndex } else { 0 }
+    if ($EnabledIndices.Count -eq 0) { return 0 }
+
+    $targetValue = ''
+    if (-not [string]::IsNullOrWhiteSpace($MenuId)) {
+        $remembered = Get-AIOMenuLastSelection -MenuId $MenuId
+        if (-not [string]::IsNullOrWhiteSpace($remembered)) {
+            $targetValue = $remembered.Trim()
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($targetValue) -and -not [string]::IsNullOrWhiteSpace($DefaultValue)) {
+        $targetValue = $DefaultValue.Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($targetValue)) { return $fallbackPos }
+
+    for ($p = 0; $p -lt $EnabledIndices.Count; $p++) {
+        $entryIdx = [int]$EnabledIndices[$p]
+        if ($entryIdx -ge 0 -and $entryIdx -lt $Entries.Count) {
+            $vStr = if ($null -ne $Entries[$entryIdx].Value) { ([string]$Entries[$entryIdx].Value).Trim() } else { '' }
+            if ([string]::Equals($vStr, $targetValue, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $p
+            }
+        }
+    }
+    return $fallbackPos
+}
+
 function Show-AIOConsoleMenu {
     [CmdletBinding()]
     param(
@@ -290,7 +657,10 @@ function Show-AIOConsoleMenu {
         [string]$FooterText = '',
         [string]$SeparatorText = '-------------------------------------------------------',
         [switch]$NoSeparator,
-        [int]$Columns = 1
+        [int]$Columns = 1,
+        [string]$MenuId = '',
+        [string]$DefaultValue = '',
+        [string[]]$DoNotRememberValues = @()
     )
 
     $winWidth = 80
@@ -370,7 +740,8 @@ function Show-AIOConsoleMenu {
         return $null
     }
 
-    $selectedPos = if ($DefaultIndex -ge 0 -and $DefaultIndex -lt $enabledIndices.Count) { $DefaultIndex } else { 0 }
+    $enabledIdxArr = [int[]]@($enabledIndices.ToArray())
+    $selectedPos = Resolve-AIOMenuInitialPos -Entries $entries.ToArray() -EnabledIndices $enabledIdxArr -DefaultIndex $DefaultIndex -MenuId $MenuId -DefaultValue $DefaultValue
     $selectedEntryIdx = [int]$enabledIndices[$selectedPos]
 
     $allSimpleOptions = ($entries.Count -eq $enabledIndices.Count)
@@ -728,7 +1099,9 @@ function Show-AIOConsoleMenu {
                 }
                 'Enter' {
                     try { [Console]::SetCursorPosition(0, $afterTop) } catch { }
-                    return $entries[$selectedEntryIdx].Value
+                    $chosenValue = $entries[$selectedEntryIdx].Value
+                    [void](Save-AIOMenuSelectionIfEligible -MenuId $MenuId -Value $chosenValue -AllowBack ([bool]$AllowBack) -BackValue $BackValue -DoNotRememberValues $DoNotRememberValues)
+                    return $chosenValue
                 }
                 'Backspace' {
                     if ($AllowBack) {
@@ -759,5 +1132,110 @@ function Show-AIOConsoleMenu {
         }
     } finally {
         try { [Console]::CursorVisible = $prevCursorVisible } catch { }
+    }
+}
+
+# =================================================================
+# Selector unificado de archivos/carpetas WinForms en proceso.
+# =================================================================
+function Invoke-AIOIsolatedFileDialog {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('OpenFile', 'SaveFile', 'Folder')]
+        [string]$Mode,
+
+        [string]$Title = '',
+        [string]$Filter = '',
+        [string]$FileName = '',
+        [string]$DefaultExt = '',
+        [string]$Description = '',
+        [string]$InitialDirectory = '',
+        [switch]$Multiselect,
+        [bool]$CheckFileExists = $true,
+        [bool]$CheckPathExists = $true,
+        [bool]$OverwritePrompt = $true,
+        [bool]$AddExtension = $true,
+        [bool]$RestoreDirectory = $true,
+        $Owner = $null
+    )
+
+    if (-not ('System.Windows.Forms.OpenFileDialog' -as [type])) {
+        Add-Type -AssemblyName System.Windows.Forms
+    }
+
+    $dlg = $null
+    $accepted = $false
+    $selPath = ''
+    $selPaths = @()
+    $useOwner = ($null -ne $Owner)
+    if ($useOwner) {
+        try {
+            if ($Owner.IsDisposed) { $useOwner = $false }
+        } catch {
+            $useOwner = $false
+        }
+    }
+
+    try {
+        if ($Mode -eq 'Folder') {
+            $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+            if (-not [string]::IsNullOrWhiteSpace($Description)) { $dlg.Description = $Description }
+            if (-not [string]::IsNullOrWhiteSpace($InitialDirectory)) { $dlg.SelectedPath = $InitialDirectory }
+            $res = if ($useOwner) { $dlg.ShowDialog($Owner) } else { $dlg.ShowDialog() }
+            if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
+                $accepted = $true
+                $selPath = [string]$dlg.SelectedPath
+                if (-not [string]::IsNullOrWhiteSpace($selPath)) { $selPaths = @($selPath) }
+            }
+        } elseif ($Mode -eq 'SaveFile') {
+            $dlg = New-Object System.Windows.Forms.SaveFileDialog
+            if (-not [string]::IsNullOrWhiteSpace($Title)) { $dlg.Title = $Title }
+            if (-not [string]::IsNullOrWhiteSpace($Filter)) { $dlg.Filter = $Filter }
+            if (-not [string]::IsNullOrWhiteSpace($FileName)) { $dlg.FileName = $FileName }
+            if (-not [string]::IsNullOrWhiteSpace($DefaultExt)) { $dlg.DefaultExt = $DefaultExt }
+            if (-not [string]::IsNullOrWhiteSpace($InitialDirectory)) { $dlg.InitialDirectory = $InitialDirectory }
+            $dlg.CheckPathExists = $CheckPathExists
+            $dlg.OverwritePrompt = $OverwritePrompt
+            $dlg.AddExtension = $AddExtension
+            $dlg.RestoreDirectory = $RestoreDirectory
+            $res = if ($useOwner) { $dlg.ShowDialog($Owner) } else { $dlg.ShowDialog() }
+            if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
+                $accepted = $true
+                $selPath = [string]$dlg.FileName
+                if (-not [string]::IsNullOrWhiteSpace($selPath)) { $selPaths = @($selPath) }
+            }
+        } else {
+            $dlg = New-Object System.Windows.Forms.OpenFileDialog
+            if (-not [string]::IsNullOrWhiteSpace($Title)) { $dlg.Title = $Title }
+            if (-not [string]::IsNullOrWhiteSpace($Filter)) { $dlg.Filter = $Filter }
+            if (-not [string]::IsNullOrWhiteSpace($FileName)) { $dlg.FileName = $FileName }
+            if (-not [string]::IsNullOrWhiteSpace($InitialDirectory)) { $dlg.InitialDirectory = $InitialDirectory }
+            $dlg.Multiselect = [bool]$Multiselect
+            $dlg.CheckFileExists = $CheckFileExists
+            $dlg.CheckPathExists = $CheckPathExists
+            $dlg.RestoreDirectory = $RestoreDirectory
+            $res = if ($useOwner) { $dlg.ShowDialog($Owner) } else { $dlg.ShowDialog() }
+            if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
+                $accepted = $true
+                if ($Multiselect) {
+                    $selPaths = @($dlg.FileNames | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                    $selPath = if ($selPaths.Count -gt 0) { $selPaths[0] } else { [string]$dlg.FileName }
+                } else {
+                    $selPath = [string]$dlg.FileName
+                    if (-not [string]::IsNullOrWhiteSpace($selPath)) { $selPaths = @($selPath) }
+                }
+            }
+        }
+    } finally {
+        if ($null -ne $dlg) {
+            try { $dlg.Dispose() } catch {}
+        }
+    }
+
+    return [PSCustomObject]@{
+        Accepted = $accepted
+        Path     = $selPath
+        Paths    = $selPaths
     }
 }

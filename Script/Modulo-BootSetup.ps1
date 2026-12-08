@@ -70,17 +70,53 @@ function Set-AIOBootEditableAttributes {
     }
 }
 
+function Test-AIOBootSddlEquivalent {
+    [CmdletBinding()]
+    param(
+        [AllowNull()][string]$Current,
+        [AllowNull()][string]$Expected
+    )
+
+    if ([string]::Equals($Current, $Expected, [System.StringComparison]::Ordinal)) { return $true }
+    if ([string]::IsNullOrWhiteSpace($Current) -or [string]::IsNullOrWhiteSpace($Expected)) { return $false }
+
+    $pattern = '^(?<og>(?:O:.*?(?=G:|D:|S:|$))?(?:G:.*?(?=D:|S:|$))?)(?:(?<dsec>D:)(?<dflags>[A-Z_]*)(?<daces>.*?)(?=S:(?:[A-Z_]*(?:\(|$))|$))?(?:(?<ssec>S:)(?<sflags>[A-Z_]*)(?<saces>.*))?$'
+    $m1 = [regex]::Match($Current, $pattern)
+    $m2 = [regex]::Match($Expected, $pattern)
+    if (-not $m1.Success -or -not $m2.Success) { return $false }
+
+    $norm = {
+        param($m)
+        $sb = New-Object System.Text.StringBuilder
+        [void]$sb.Append($m.Groups['og'].Value)
+        if ($m.Groups['dsec'].Success) {
+            $df = $m.Groups['dflags'].Value
+            if ($df -cne 'NO_ACCESS_CONTROL') { $df = $df -replace 'AI|AR', '' }
+            [void]$sb.Append('D:').Append($df).Append($m.Groups['daces'].Value)
+        }
+        if ($m.Groups['ssec'].Success) {
+            $sf = $m.Groups['sflags'].Value
+            if ($sf -cne 'NO_ACCESS_CONTROL') { $sf = $sf -replace 'AI|AR', '' }
+            [void]$sb.Append('S:').Append($sf).Append($m.Groups['saces'].Value)
+        }
+        return $sb.ToString()
+    }
+
+    return ((& $norm $m1) -ceq (& $norm $m2))
+}
+
 function Assert-AIOBootFileState {
-    param([string]$Path, $Expected, $Current, [string]$Context = 'Fallo la verificacion del archivo')
+    param([string]$Path, $Expected, $Current, [string]$Context = '')
+    if ([string]::IsNullOrWhiteSpace($Context)) { $Context = Get-AIOString 'bootsetup.ctx_verify_failed' }
     $differences = @()
     $mask = Get-AIOBootEditableAttributeMask
-    if ($Current.Exists -ne $Expected.Exists) { $differences += 'existencia' }
+    if ($Current.Exists -ne $Expected.Exists) { $differences += Get-AIOString 'bootsetup.diff_existence' }
     if ($Expected.Exists -and $Current.Exists) {
-        if ($Current.Hash -cne $Expected.Hash) { $differences += 'contenido SHA-256' }
+        if ($Current.Hash -cne $Expected.Hash) { $differences += Get-AIOString 'bootsetup.diff_sha256' }
         if (($Current.Attributes -band $mask) -ne ($Expected.Attributes -band $mask)) {
-            $differences += "atributos editables (esperados=0x$('{0:X}' -f ($Expected.Attributes -band $mask)), actuales=0x$('{0:X}' -f ($Current.Attributes -band $mask)))"
+            $differences += Get-AIOString 'bootsetup.diff_attrs_fmt' ('{0:X}' -f ($Expected.Attributes -band $mask)) ('{0:X}' -f ($Current.Attributes -band $mask))
         }
-        if ($Expected.Sddl -and $Current.Sddl -cne $Expected.Sddl) { $differences += 'SDDL (propietario, grupo o DACL)' }
+        if ($Expected.Sddl -and -not (Test-AIOBootSddlEquivalent -Current $Current.Sddl -Expected $Expected.Sddl)) { $differences += Get-AIOString 'bootsetup.diff_sddl' }
     }
     if ($differences.Count -gt 0) {
         # Registrar solo metadatos, nunca los bytes Base64 de los fondos.
@@ -103,7 +139,7 @@ function Restore-AIOBootFileMetadata {
     # Atributos primero, mientras aun puede existir el permiso temporal de escritura.
     # Una falla de atributos nunca debe impedir intentar restaurar la seguridad.
     try { Set-AIOBootEditableAttributes -Path $Path -Attributes $State.Attributes }
-    catch { $failures += "Atributos: $($_.Exception.Message)" }
+    catch { $failures += Get-AIOString 'bootsetup.err_attrs_fmt' $_.Exception.Message }
     if ($State.Sddl) {
         try {
             $sections = [Security.AccessControl.AccessControlSections]::Access -bor
@@ -111,14 +147,14 @@ function Restore-AIOBootFileMetadata {
                 [Security.AccessControl.AccessControlSections]::Group
             $current = Get-Acl -LiteralPath $Path -ErrorAction Stop
             # No reescribir una ACL intacta: evita cambios de herencia innecesarios.
-            if ($current.GetSecurityDescriptorSddlForm($sections) -cne $State.Sddl) {
+            if (-not (Test-AIOBootSddlEquivalent -Current ($current.GetSecurityDescriptorSddlForm($sections)) -Expected $State.Sddl)) {
                 Enable-Privileges | Out-Null
                 $acl = New-Object System.Security.AccessControl.FileSecurity
                 # Restaurar solo las secciones respaldadas; no tocar la auditoria SACL.
                 $acl.SetSecurityDescriptorSddlForm($State.Sddl, $sections)
                 Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
             }
-        } catch { $failures += "Seguridad: $($_.Exception.Message)" }
+        } catch { $failures += Get-AIOString 'bootsetup.err_security_fmt' $_.Exception.Message }
     }
     if ($failures.Count -gt 0) { throw (Get-AIOString 'errors.e526' -FormatArgs @($Path, ($failures -join '; '))) }
 }
@@ -127,8 +163,8 @@ function Initialize-AIOBootFileReparseNative {
     [CmdletBinding()]
     param()
 
-    if ('AdminImagenOffline.AIOBootReparseNative' -as [type]) { return }
-    Add-Type -TypeDefinition @'
+    if (-not ('AdminImagenOffline.AIOBootReparseNative' -as [type])) {
+        Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
 using System.IO;
@@ -137,6 +173,9 @@ using Microsoft.Win32.SafeHandles;
 
 namespace AdminImagenOffline {
     public static class AIOBootReparseNative {
+        public static string ErrOpenReparsePrefix = "No se pudo abrir para consultar el reparse tag: ";
+        public static string ErrQueryReparsePrefix = "No se pudo consultar el reparse tag: ";
+
         [StructLayout(LayoutKind.Sequential)]
         public struct AttributeTagInformation {
             public uint FileAttributes;
@@ -164,12 +203,12 @@ namespace AdminImagenOffline {
             using (SafeFileHandle handle = CreateFileW(fullPath, 0, 7, IntPtr.Zero,
                 3, 0x00200000 | 0x02000000, IntPtr.Zero)) {
                 if (handle.IsInvalid) {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "No se pudo abrir para consultar el reparse tag: " + path);
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), ErrOpenReparsePrefix + path);
                 }
                 AttributeTagInformation information;
                 if (!GetFileInformationByHandleEx(handle, 9, out information,
                     (uint)Marshal.SizeOf(typeof(AttributeTagInformation)))) {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "No se pudo consultar el reparse tag: " + path);
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), ErrQueryReparsePrefix + path);
                 }
                 if ((information.FileAttributes & 0x400) == 0) information.ReparseTag = 0;
                 return information;
@@ -178,6 +217,9 @@ namespace AdminImagenOffline {
     }
 }
 '@ -ErrorAction Stop
+    }
+    [AdminImagenOffline.AIOBootReparseNative]::ErrOpenReparsePrefix = Get-AIOString 'bootsetup.err_open_reparse_prefix'
+    [AdminImagenOffline.AIOBootReparseNative]::ErrQueryReparsePrefix = Get-AIOString 'bootsetup.err_query_reparse_prefix'
 }
 
 function Get-AIOBootFileReparseInfo {
@@ -239,6 +281,7 @@ function Set-AIOBootSetupFileState {
     param([Parameter(Mandatory=$true)][string]$Path, [Parameter(Mandatory=$true)]$State)
     $before = Get-AIOBootSetupFileState -Path $Path
     $bytes = if ($State.Exists) { [Convert]::FromBase64String($State.Base64) } else { $null }
+    $succeeded = $false
     try {
         try {
             if ($before.Exists) {
@@ -253,10 +296,18 @@ function Set-AIOBootSetupFileState {
             if ($State.Exists) { [IO.File]::WriteAllBytes($Path, [byte[]]$bytes) }
             else { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop }
         }
+        $succeeded = $true
     } finally {
         if (Test-Path -LiteralPath $Path -PathType Leaf) {
             $metadata = if ($State.Exists) { $State } else { $before }
-            if ($metadata.Exists) { Restore-AIOBootFileMetadata -Path $Path -State $metadata }
+            if ($metadata.Exists) {
+                if ($succeeded) {
+                    Restore-AIOBootFileMetadata -Path $Path -State $metadata
+                } else {
+                    try { Restore-AIOBootFileMetadata -Path $Path -State $metadata }
+                    catch { Write-Log -LogLevel WARN -Message "BootSetup: Error al restaurar metadatos de '$Path' durante cleanup: $($_.Exception.Message)" }
+                }
+            }
         }
     }
     $after = Get-AIOBootSetupFileState -Path $Path
@@ -353,7 +404,7 @@ function Assert-AIOBootSetupConfiguration {
     $ini = Join-Path $MountPath 'Windows\System32\winpeshl.ini'
     $backupPath = Join-Path $MountPath 'Windows\System32\AdminImagenOffline.SetupLegacy.json'
     $current = Get-AIOBootSetupFileState -Path $ini
-    Assert-AIOBootFileState -Path $ini -Expected $Expected.Ini -Current $current -Context 'winpeshl.ini cambio despues de configurar Setup. No se guardara automaticamente' 
+    Assert-AIOBootFileState -Path $ini -Expected $Expected.Ini -Current $current -Context (Get-AIOString 'bootsetup.ctx_winpeshl_changed') 
     if ($Expected.Mode -in @('Legacy')) {
         Assert-AIOBootSetupAvailable -MountPath $MountPath
         $backup = Get-AIOBootSetupBackup -Path $backupPath
@@ -541,8 +592,8 @@ function Get-AIOBootBackgroundStatus {
 
 # Cargar solo datos de recursos: nunca ejecutar codigo de la DLL del medio.
 function Initialize-AIOSetupResourceNative {
-    if ('AIOSetupBackgroundResourcesR5' -as [type]) { return }
-    Add-Type -TypeDefinition @'
+    if (-not ('AIOSetupBackgroundResourcesR5' -as [type])) {
+        Add-Type -TypeDefinition @'
 using System;
 using System.IO;
 using System.Collections.Generic;
@@ -550,10 +601,25 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 public sealed class AIOSetupBackgroundProbeR5 {
     public Dictionary<ushort,byte[]> Images = new Dictionary<ushort,byte[]>();
-    public string Inventory = "ninguno";
+    public string Inventory = AIOSetupBackgroundResourcesR5.NoneLabel;
     public int MissingError;
 }
 public static class AIOSetupBackgroundResourcesR5 {
+    public static string NoneLabel = "ninguno";
+    public static string ErrUnsupportedTypePrefix = "Tipo de fondo no admitido: ";
+    public static string ErrPngIncomplete = "IMAGE 517: PNG incompleto.";
+    public static string ErrPngInvalid = "IMAGE 517 no contiene un PNG reconocido.";
+    public static string ErrPngIhdr = "IMAGE 517: encabezado PNG IHDR no valido.";
+    public static string ErrPngDims = "IMAGE 517: dimensiones PNG no admitidas.";
+    public static string ErrOpenSpwizimg = "No se pudo abrir spwizimg.dll como datos";
+    public static string ErrNamePrefix = "nombre:";
+    public static string ErrEnumEmptyFmt = "La enumeracion {0} termino sin recursos ni motivo de ausencia.";
+    public static string ErrEnumLangsFmt = "{0} 517 existe, pero no se pudieron enumerar sus idiomas.";
+    public static string ErrResSizeFmt = "Tamano de {0} 517 no admitido.";
+    public static string ErrDibIncomplete = "DIB incompleto.";
+    public static string ErrDibUnsupported = "Formato DIB del fondo no admitido.";
+    public static string ErrDibTruncated = "DIB truncado.";
+    public static string ErrNoReplaceBackgrounds = "No hay fondos para reemplazar.";
     private delegate bool EnumName(IntPtr module, IntPtr type, IntPtr name, IntPtr param);
     private delegate bool EnumLang(IntPtr module, IntPtr type, IntPtr name, ushort language, IntPtr param);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, ExactSpelling=true)]
@@ -581,30 +647,30 @@ public static class AIOSetupBackgroundResourcesR5 {
     private static IntPtr ResourceType(string kind) {
         if (kind == "BITMAP") return new IntPtr(2);
         if (kind == "IMAGE") return Marshal.StringToHGlobalUni("IMAGE");
-        throw new ArgumentException("Tipo de fondo no admitido: " + kind);
+        throw new ArgumentException(ErrUnsupportedTypePrefix + kind);
     }
     private static uint UInt32BE(byte[] bytes, int at) {
         return ((uint)bytes[at] << 24) | ((uint)bytes[at+1] << 16) | ((uint)bytes[at+2] << 8) | bytes[at+3];
     }
     public static void ValidatePayload(string kind, byte[] bytes) {
         if (kind == "BITMAP") { ToBitmap(bytes); return; }
-        if (kind != "IMAGE") throw new ArgumentException("Tipo de fondo no admitido: " + kind);
+        if (kind != "IMAGE") throw new ArgumentException(ErrUnsupportedTypePrefix + kind);
         byte[] signature = new byte[] {137,80,78,71,13,10,26,10};
-        if (bytes == null || bytes.Length < 33) throw new InvalidDataException("IMAGE 517: PNG incompleto.");
+        if (bytes == null || bytes.Length < 33) throw new InvalidDataException(ErrPngIncomplete);
         for (int i=0; i<signature.Length; i++)
-            if (bytes[i] != signature[i]) throw new InvalidDataException("IMAGE 517 no contiene un PNG reconocido.");
+            if (bytes[i] != signature[i]) throw new InvalidDataException(ErrPngInvalid);
         if (UInt32BE(bytes,8) != 13 || bytes[12] != 73 || bytes[13] != 72 || bytes[14] != 68 || bytes[15] != 82)
-            throw new InvalidDataException("IMAGE 517: encabezado PNG IHDR no valido.");
+            throw new InvalidDataException(ErrPngIhdr);
         uint width = UInt32BE(bytes,16), height = UInt32BE(bytes,20);
         if (width == 0 || height == 0 || (ulong)width * height > 64000000)
-            throw new InvalidDataException("IMAGE 517: dimensiones PNG no admitidas.");
+            throw new InvalidDataException(ErrPngDims);
         // System.Drawing decodifica y verifica la imagen completa antes de escribir.
     }
     public static AIOSetupBackgroundProbeR5 Probe(string path, string kind) {
         IntPtr type = ResourceType(kind), module = IntPtr.Zero;
         try {
             module = LoadLibraryExW(Path.GetFullPath(path), IntPtr.Zero, 0x60); // DATAFILE_EXCLUSIVE | IMAGE_RESOURCE
-            if (module == IntPtr.Zero) throw Error("No se pudo abrir spwizimg.dll como datos");
+            if (module == IntPtr.Zero) throw Error(ErrOpenSpwizimg);
             var report = new AIOSetupBackgroundProbeR5();
             var names = new List<string>();
             bool hasBackground = false;
@@ -614,7 +680,7 @@ public static class AIOSetupBackgroundResourcesR5 {
                     names.Add("#" + id);
                     if (id == 517) hasBackground = true;
                 } else {
-                    names.Add("nombre:" + Marshal.PtrToStringUni(n));
+                    names.Add(ErrNamePrefix + Marshal.PtrToStringUni(n));
                 }
                 return true;
             };
@@ -630,7 +696,7 @@ public static class AIOSetupBackgroundResourcesR5 {
                 }
                 throw Error("EnumResourceNamesEx " + kind, namesError);
             }
-            if (names.Count == 0) throw new InvalidDataException("La enumeracion " + kind + " termino sin recursos ni motivo de ausencia.");
+            if (names.Count == 0) throw new InvalidDataException(String.Format(ErrEnumEmptyFmt, kind));
             names.Sort(StringComparer.Ordinal);
             report.Inventory = String.Join(", ", names.ToArray());
             if (!hasBackground) {
@@ -643,12 +709,12 @@ public static class AIOSetupBackgroundResourcesR5 {
             int languageError = Marshal.GetLastWin32Error();
             GC.KeepAlive(callback);
             if (!ok) throw Error("EnumResourceLanguagesEx " + kind + " 517", languageError);
-            if (languages.Count == 0) throw new InvalidDataException(kind + " 517 existe, pero no se pudieron enumerar sus idiomas.");
+            if (languages.Count == 0) throw new InvalidDataException(String.Format(ErrEnumLangsFmt, kind));
             foreach (ushort language in languages) {
                 IntPtr resource = FindResourceExW(module, type, new IntPtr(517), language);
                 if (resource == IntPtr.Zero) throw Error("FindResourceEx " + kind + " 517");
                 uint length = SizeofResource(module, resource);
-                if (length < (kind == "BITMAP" ? 40u : 33u) || length > 256000000) throw new InvalidDataException("Tamano de " + kind + " 517 no admitido.");
+                if (length < (kind == "BITMAP" ? 40u : 33u) || length > 256000000) throw new InvalidDataException(String.Format(ErrResSizeFmt, kind));
                 IntPtr loaded = LoadResource(module, resource);
                 if (loaded == IntPtr.Zero) throw Error("LoadResource " + kind + " 517");
                 IntPtr data = LockResource(loaded);
@@ -665,7 +731,7 @@ public static class AIOSetupBackgroundResourcesR5 {
     }
     public static Dictionary<ushort,byte[]> Read(string path, string kind) { return Probe(path, kind).Images; }
     public static byte[] ToBitmap(byte[] dib) {
-        if (dib == null || dib.Length < 40) throw new InvalidDataException("DIB incompleto.");
+        if (dib == null || dib.Length < 40) throw new InvalidDataException(ErrDibIncomplete);
         uint header = BitConverter.ToUInt32(dib,0), compression = BitConverter.ToUInt32(dib,16);
         int width = BitConverter.ToInt32(dib,4), height = BitConverter.ToInt32(dib,8);
         ushort bits = BitConverter.ToUInt16(dib,14);
@@ -673,20 +739,20 @@ public static class AIOSetupBackgroundResourcesR5 {
             (long)width * Math.Abs((long)height) > 64000000 || BitConverter.ToUInt16(dib,12) != 1 ||
             (bits != 1 && bits != 4 && bits != 8 && bits != 16 && bits != 24 && bits != 32) ||
             (compression != 0 && compression != 1 && compression != 2 && compression != 3) ||
-            (compression == 1 && bits != 8) || (compression == 2 && bits != 4)) throw new InvalidDataException("Formato DIB del fondo no admitido.");
+            (compression == 1 && bits != 8) || (compression == 2 && bits != 4)) throw new InvalidDataException(ErrDibUnsupported);
         uint colors = BitConverter.ToUInt32(dib,32);
         if (colors == 0 && bits <= 8) colors = (uint)(1 << bits);
         long offset = header + colors * 4L + ((header == 40 && compression == 3) ? 12 : 0);
         long stride = (((long)width * bits + 31) / 32) * 4;
         long pixels = (compression == 1 || compression == 2) ? BitConverter.ToUInt32(dib,20) : stride * Math.Abs((long)height);
-        if (offset < header || pixels <= 0 || offset + pixels > dib.Length) throw new InvalidDataException("DIB truncado.");
+        if (offset < header || pixels <= 0 || offset + pixels > dib.Length) throw new InvalidDataException(ErrDibTruncated);
         byte[] bmp = new byte[dib.Length+14]; bmp[0]=66; bmp[1]=77;
         Buffer.BlockCopy(BitConverter.GetBytes(bmp.Length),0,bmp,2,4);
         Buffer.BlockCopy(BitConverter.GetBytes((int)(offset+14)),0,bmp,10,4);
         Buffer.BlockCopy(dib,0,bmp,14,dib.Length); return bmp;
     }
     public static void Replace(string path, Dictionary<ushort,byte[]> images, string kind) {
-        if (images == null || images.Count == 0) throw new InvalidDataException("No hay fondos para reemplazar.");
+        if (images == null || images.Count == 0) throw new InvalidDataException(ErrNoReplaceBackgrounds);
         foreach (var image in images) ValidatePayload(kind, image.Value);
         IntPtr type = ResourceType(kind), update = IntPtr.Zero;
         try {
@@ -705,6 +771,22 @@ public static class AIOSetupBackgroundResourcesR5 {
     }
 }
 '@ -ErrorAction Stop
+    }
+    [AIOSetupBackgroundResourcesR5]::NoneLabel = Get-AIOString 'bootsetup.none_label'
+    [AIOSetupBackgroundResourcesR5]::ErrUnsupportedTypePrefix = Get-AIOString 'bootsetup.err_bg_type_prefix'
+    [AIOSetupBackgroundResourcesR5]::ErrPngIncomplete = Get-AIOString 'bootsetup.err_png_incomplete'
+    [AIOSetupBackgroundResourcesR5]::ErrPngInvalid = Get-AIOString 'bootsetup.err_png_invalid'
+    [AIOSetupBackgroundResourcesR5]::ErrPngIhdr = Get-AIOString 'bootsetup.err_png_ihdr'
+    [AIOSetupBackgroundResourcesR5]::ErrPngDims = Get-AIOString 'bootsetup.err_png_dims'
+    [AIOSetupBackgroundResourcesR5]::ErrOpenSpwizimg = Get-AIOString 'bootsetup.err_open_spwizimg'
+    [AIOSetupBackgroundResourcesR5]::ErrNamePrefix = Get-AIOString 'bootsetup.res_name_prefix'
+    [AIOSetupBackgroundResourcesR5]::ErrEnumEmptyFmt = Get-AIOString 'bootsetup.err_enum_empty_fmt'
+    [AIOSetupBackgroundResourcesR5]::ErrEnumLangsFmt = Get-AIOString 'bootsetup.err_enum_langs_fmt'
+    [AIOSetupBackgroundResourcesR5]::ErrResSizeFmt = Get-AIOString 'bootsetup.err_res_size_fmt'
+    [AIOSetupBackgroundResourcesR5]::ErrDibIncomplete = Get-AIOString 'bootsetup.err_dib_incomplete'
+    [AIOSetupBackgroundResourcesR5]::ErrDibUnsupported = Get-AIOString 'bootsetup.err_dib_unsupported'
+    [AIOSetupBackgroundResourcesR5]::ErrDibTruncated = Get-AIOString 'bootsetup.err_dib_truncated'
+    [AIOSetupBackgroundResourcesR5]::ErrNoReplaceBackgrounds = Get-AIOString 'bootsetup.err_no_replace_bg'
 }
 
 function ConvertTo-AIOBootWizardBackgroundState {
@@ -898,7 +980,7 @@ function Assert-AIOBootBackgroundConfiguration {
     param([Parameter(Mandatory=$true)][string]$MountPath, [Parameter(Mandatory=$true)]$Expected)
     foreach ($entry in @($Expected.Files)) {
         $current = Get-AIOBootSetupFileState -Path (Join-Path $MountPath $entry.RelativePath)
-        Assert-AIOBootFileState -Path (Join-Path $MountPath $entry.RelativePath) -Expected $entry.State -Current $current -Context 'El fondo o sus permisos cambiaron. No se guardara' 
+        Assert-AIOBootFileState -Path (Join-Path $MountPath $entry.RelativePath) -Expected $entry.State -Current $current -Context (Get-AIOString 'bootsetup.ctx_bg_changed') 
     }
     $path = Join-Path $MountPath 'Windows\System32\AdminImagenOffline.SetupBackground.json'
     if ($Expected.Mode -eq 'Custom') {
@@ -1083,6 +1165,7 @@ function Set-AIOBootMediaFileState {
     $before = Get-AIOBootMediaFileState $Path
     $bytes = if ($State.Exists) { [Convert]::FromBase64String($State.Base64) } else { $null }
     $created = $false
+    $succeeded = $false
     try {
         if ($CreateNew) {
             try {
@@ -1102,13 +1185,19 @@ function Set-AIOBootMediaFileState {
             if ($State.Exists) { [IO.File]::WriteAllBytes($Path, [byte[]]$bytes) }
             elseif ($before.Exists) { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop }
         }
+        $succeeded = $true
     } finally {
         if ((-not $CreateNew -or $created) -and (Test-Path -LiteralPath $Path -PathType Leaf)) {
             $metadata = if ($State.Exists) { $State } else { $before }
             if ($metadata.Exists) {
                 $targetAttrs = [int]$metadata.Attributes -band $mask
                 if ($targetAttrs -eq 0) { $targetAttrs = [int][IO.FileAttributes]::Normal }
-                [IO.File]::SetAttributes($Path, [IO.FileAttributes]$targetAttrs)
+                if ($succeeded) {
+                    [IO.File]::SetAttributes($Path, [IO.FileAttributes]$targetAttrs)
+                } else {
+                    try { [IO.File]::SetAttributes($Path, [IO.FileAttributes]$targetAttrs) }
+                    catch { Write-Log -LogLevel WARN -Message "BootSetup: Error al restaurar atributos de '$Path' durante cleanup: $($_.Exception.Message)" }
+                }
             }
         }
     }
@@ -1235,16 +1324,25 @@ function Invoke-AIOBootMediaBackgroundPlan {
         foreach ($entry in $writes) {
             $path = Join-Path $Plan.SourcesPath $entry.RelativePath
             $Plan.Touched += $entry.RelativePath
+            $entrySucceeded = $false
             try {
                 $create = $entry.RelativePath -eq $Plan.BackupName -and -not $Plan.BackupBefore.Exists
                 Set-AIOBootMediaFileState -Path $path -State $entry.State -CreateNew:$create
+                $entrySucceeded = $true
             } catch {
                 if ($_.Exception.Data['AIOMediaFileUntouched']) {
                     $Plan.Touched = @($Plan.Touched | Where-Object { $_ -cne $entry.RelativePath })
                 }
                 throw
             } finally {
-                if ($entry.RelativePath -cin $Plan.Touched) { $Plan.Written[$entry.RelativePath] = Get-AIOBootMediaFileState $path }
+                if ($entry.RelativePath -cin $Plan.Touched) {
+                    if ($entrySucceeded) {
+                        $Plan.Written[$entry.RelativePath] = Get-AIOBootMediaFileState $path
+                    } else {
+                        try { $Plan.Written[$entry.RelativePath] = Get-AIOBootMediaFileState $path }
+                        catch { Write-Log -LogLevel WARN -Message "BootSetup: Error al consultar estado de '$path' durante cleanup: $($_.Exception.Message)" }
+                    }
+                }
             }
         }
         $null = Get-AIOBootBackgroundBackup -Path (Join-Path $Plan.SourcesPath $Plan.BackupName) -Media
@@ -1261,7 +1359,7 @@ function Complete-AIOBootMediaBackgroundPlan {
     $Plan.NeedsRollback = $false
     foreach ($entry in $Plan.Files) {
         $current = Get-AIOBootMediaFileState (Join-Path $Plan.SourcesPath $entry.RelativePath)
-        Assert-AIOBootFileState -Path (Join-Path $Plan.SourcesPath $entry.RelativePath) -Expected $entry.State -Current $current -Context 'El fondo externo cambio durante el Commit. El respaldo se conserva'
+        Assert-AIOBootFileState -Path (Join-Path $Plan.SourcesPath $entry.RelativePath) -Expected $entry.State -Current $current -Context (Get-AIOString 'bootsetup.ctx_media_bg_changed')
     }
     $backupPath = Join-Path $Plan.SourcesPath $Plan.BackupName
     if ((Get-AIOBootMediaFileState $backupPath).Hash -ne $Plan.BackupDesired.Hash) {
@@ -1300,10 +1398,10 @@ function New-AIOBootAbsentFileState {
 function Remove-AIOBootOperationBackup {
     param([Parameter(Mandatory=$true)][string]$Path, [Parameter(Mandatory=$true)]$Expected, [switch]$Media)
     $current = Get-AIOBootOptionFileState -Path $Path -Media:$Media
-    Assert-AIOBootFileState -Path $Path -Expected $Expected -Current $current -Context 'El respaldo cambio antes de limpiarlo'
+    Assert-AIOBootFileState -Path $Path -Expected $Expected -Current $current -Context (Get-AIOString 'bootsetup.ctx_backup_changed')
     $absent = New-AIOBootAbsentFileState
     Set-AIOBootOptionFileState -Path $Path -State $absent -Media:$Media
-    Assert-AIOBootFileState -Path $Path -Expected $absent -Current (Get-AIOBootOptionFileState -Path $Path -Media:$Media) -Context 'No se pudo eliminar el respaldo restaurado'
+    Assert-AIOBootFileState -Path $Path -Expected $absent -Current (Get-AIOBootOptionFileState -Path $Path -Media:$Media) -Context (Get-AIOString 'bootsetup.ctx_backup_delete_failed')
 }
 
 function New-AIOBootWin10Plan {
@@ -1321,7 +1419,7 @@ function New-AIOBootWin10Plan {
             (-not $Media -and [string]::IsNullOrWhiteSpace($record.Original.Sddl))) { throw (Get-AIOString 'errors.e553') }
         if ($original.Exists -eq $renamed.Exists) { throw (Get-AIOString 'errors.e569') }
         $binary = if ($original.Exists) { $original } else { $renamed }
-        Assert-AIOBootFileState -Path $SourcesPath -Expected $record.Original -Current $binary -Context 'setupprep.exe o sus permisos cambiaron fuera del administrador'
+        Assert-AIOBootFileState -Path $SourcesPath -Expected $record.Original -Current $binary -Context (Get-AIOString 'bootsetup.ctx_setupprep_changed')
     } else {
         if ($Mode -eq 'Original') { return $null }
         if (-not $original.Exists) { throw (Get-AIOString 'errors.e453' -FormatArgs @($SourcesPath)) }
@@ -1355,7 +1453,7 @@ function Assert-AIOBootWin10Plan {
     foreach ($name in $Plan.Names) {
         $path = Join-Path $Plan.SourcesPath $name
         $current = Get-AIOBootOptionFileState -Path $path -Media:$Plan.Media
-        Assert-AIOBootFileState -Path $path -Expected $states[$name] -Current $current -Context 'Cambio el estado de Setup estilo Windows 10'
+        Assert-AIOBootFileState -Path $path -Expected $states[$name] -Current $current -Context (Get-AIOString 'bootsetup.ctx_win10_state_changed')
     }
 }
 
@@ -1363,6 +1461,7 @@ function Move-AIOBootSetupPrep {
     param([string]$Source, [string]$Destination, $State, [switch]$Media)
     if (Test-Path -LiteralPath $Destination) { throw (Get-AIOString 'errors.e622' -FormatArgs @($Destination)) }
     $moved = $false
+    $succeeded = $false
     try {
         try { [IO.File]::Move($Source, $Destination); $moved = $true }
         catch [UnauthorizedAccessException] {
@@ -1371,9 +1470,17 @@ function Move-AIOBootSetupPrep {
             Set-AIOBootEditableAttributes -Path $Source -Attributes ($State.Attributes -band (-bnot [int][IO.FileAttributes]::ReadOnly))
             [IO.File]::Move($Source, $Destination); $moved = $true
         }
+        $succeeded = $true
     } finally {
         $path = if ($moved) { $Destination } else { $Source }
-        if (-not $Media -and (Test-Path -LiteralPath $path)) { Restore-AIOBootFileMetadata -Path $path -State $State }
+        if (-not $Media -and (Test-Path -LiteralPath $path)) {
+            if ($succeeded) {
+                Restore-AIOBootFileMetadata -Path $path -State $State
+            } else {
+                try { Restore-AIOBootFileMetadata -Path $path -State $State }
+                catch { Write-Log -LogLevel WARN -Message "BootSetup: Error al restaurar metadatos de '$path' durante cleanup: $($_.Exception.Message)" }
+            }
+        }
     }
     $current = Get-AIOBootOptionFileState -Path $Destination -Media:$Media
     Assert-AIOBootFileState -Path $Destination -Expected $State -Current $current
@@ -1462,13 +1569,13 @@ function Complete-AIOBootWin10Plan {
 
 function Get-AIOBootWin10Status {
     param([string]$SourcesPath, [switch]$Media)
-    if (-not $SourcesPath) { return 'Medio completo no detectado' }
+    if (-not $SourcesPath) { return (Get-AIOString 'bootsetup.win10_no_media') }
     try {
         $plan = New-AIOBootWin10Plan -SourcesPath $SourcesPath -Mode Original -Media:$Media
-        if ($null -eq $plan) { return 'Sin cambio registrado' }
-        if ($plan.Before['setupprep.exe.aio.bak'].Exists) { return 'Clasico Windows 10 activo' }
-        return 'Original recuperado; limpieza de respaldo pendiente'
-    } catch { return "No verificable: $($_.Exception.Message)" }
+        if ($null -eq $plan) { return (Get-AIOString 'bootsetup.win10_no_change') }
+        if ($plan.Before['setupprep.exe.aio.bak'].Exists) { return (Get-AIOString 'bootsetup.win10_classic_active') }
+        return (Get-AIOString 'bootsetup.win10_restored_pending')
+    } catch { return (Get-AIOString 'bootsetup.status_unverifiable_fmt' $_.Exception.Message) }
 }
 
 # =================================================================
@@ -1672,8 +1779,8 @@ function Get-AIOBootBypassStatus {
     try {
         $read = Invoke-AIOBootBypassHive -Bytes ([IO.File]::ReadAllBytes((Join-Path $MountPath 'Windows\System32\config\SYSTEM')))
         $count = @($read.Snapshot.Values | Where-Object { $_.Exists -and $_.Kind -eq 'DWord' -and $_.Data -eq 1 }).Count
-        return "$count de 3 bypass activos (TPM, Secure Boot y RAM)"
-    } catch { return "No verificable: $($_.Exception.Message)" }
+        return (Get-AIOString 'bootsetup.bypass_status_fmt' $count)
+    } catch { return (Get-AIOString 'bootsetup.status_unverifiable_fmt' $_.Exception.Message) }
 }
 
 # =================================================================
@@ -1863,36 +1970,36 @@ function Get-AIOBootSetupSessionSummary {
     param([Parameter(Mandatory=$true)]$Session)
     $lines = @()
     if ($null -ne $Session.SetupExpected) {
-        $mode = if ($Session.SetupExpected.Mode -in @('Legacy')) { 'Legacy' } else { 'original' }
-        $lines += "Setup $mode preparado, pendiente de guardar."
+        if ($Session.SetupExpected.Mode -in @('Legacy')) { $lines += Get-AIOString 'bootsetup.sum_setup_legacy' }
+        else { $lines += Get-AIOString 'bootsetup.sum_setup_original' }
     }
     if ($null -ne $Session.BackgroundExpected) {
-        $mode = if ($Session.BackgroundExpected.Mode -eq 'Custom') { 'personalizado' } else { 'original' }
-        $lines += "Fondo interno $mode preparado, pendiente de guardar."
+        if ($Session.BackgroundExpected.Mode -eq 'Custom') { $lines += Get-AIOString 'bootsetup.sum_bg_custom' }
+        else { $lines += Get-AIOString 'bootsetup.sum_bg_original' }
         $skipped = @($Session.BackgroundExpected.Files | Where-Object { Get-AIOBootBackgroundSkipReason $_ }).Count
-        if ($skipped -gt 0) { $lines += "Personalizacion parcial: $skipped DLL internas sin fondo 517 reconocido; conservadas." }
+        if ($skipped -gt 0) { $lines += Get-AIOString 'bootsetup.sum_bg_partial_internal' $skipped }
     }
     if ($null -ne $Session.MediaBackgroundPlan) {
         $skipped = @($Session.MediaBackgroundPlan.Files | Where-Object { Get-AIOBootBackgroundSkipReason $_ }).Count
         $prepared = @($Session.MediaBackgroundPlan.Files).Count - $skipped
-        $lines += "Medio externo: $prepared archivo(s) preparados, pendientes de guardar."
-        if ($skipped -gt 0) { $lines += "Personalizacion parcial: $skipped DLL externas sin fondo 517 reconocido; conservadas." }
-        if ($Session.MediaBackgroundPlan.NeedsRollback) { $lines += 'El medio externo requiere reversion antes de continuar.' }
+        $lines += Get-AIOString 'bootsetup.sum_media_bg_prepared' $prepared
+        if ($skipped -gt 0) { $lines += Get-AIOString 'bootsetup.sum_bg_partial_external' $skipped }
+        if ($Session.MediaBackgroundPlan.NeedsRollback) { $lines += Get-AIOString 'bootsetup.sum_media_rollback' }
     }
     if ($null -ne $Session.Win10Expected -or $null -ne $Session.MediaWin10Plan) {
         $plan = if ($null -ne $Session.Win10Expected) { $Session.Win10Expected } else { $Session.MediaWin10Plan }
-        $label = if ($plan.Mode -eq 'Classic') { 'renombrado' } else { 'restauracion' }
-        $lines += "Setup estilo Windows 10: $label preparado; pendiente de guardar."
+        if ($plan.Mode -eq 'Classic') { $lines += Get-AIOString 'bootsetup.sum_win10_classic' }
+        else { $lines += Get-AIOString 'bootsetup.sum_win10_original' }
     }
     if ($null -ne $Session.BypassExpected) {
-        $label = if ($Session.BypassExpected.Mode -eq 'Enabled') { 'activados' } else { 'restaurados' }
-        $lines += "Bypass TPM, Secure Boot y RAM: $label en el montaje; pendiente de guardar."
+        if ($Session.BypassExpected.Mode -eq 'Enabled') { $lines += Get-AIOString 'bootsetup.sum_bypass_enabled' }
+        else { $lines += Get-AIOString 'bootsetup.sum_bypass_original' }
     }
-    if ($Session.Win10EditFailed) { $lines += "ERROR estilo Windows 10 (guardado bloqueado): $($Session.Win10Error)" }
-    if ($Session.BypassEditFailed) { $lines += "ERROR de bypass (guardado bloqueado): $($Session.BypassError)" }
-    if ($Session.SetupEditFailed) { $lines += "ERROR de Setup (guardado bloqueado): $($Session.SetupError)" }
-    if ($Session.BackgroundEditFailed) { $lines += "ERROR de fondo (guardado bloqueado): $($Session.BackgroundError)" }
-    if ($lines.Count -eq 0) { $lines += 'Sin cambios de Setup, bypass o fondo preparados en esta sesion.' }
+    if ($Session.Win10EditFailed) { $lines += Get-AIOString 'bootsetup.sum_err_win10' $Session.Win10Error }
+    if ($Session.BypassEditFailed) { $lines += Get-AIOString 'bootsetup.sum_err_bypass' $Session.BypassError }
+    if ($Session.SetupEditFailed) { $lines += Get-AIOString 'bootsetup.sum_err_setup' $Session.SetupError }
+    if ($Session.BackgroundEditFailed) { $lines += Get-AIOString 'bootsetup.sum_err_bg' $Session.BackgroundError }
+    if ($lines.Count -eq 0) { $lines += Get-AIOString 'bootsetup.sum_no_changes' }
     return ($lines -join "`r`n")
 }
 
@@ -2149,14 +2256,14 @@ function Show-BootSetup-GUI {
             $g.FillRectangle($body,154,115,716,522)
             $g.FillRectangle($header,154,115,716,48)
             $g.DrawRectangle($border,154,115,716,522)
-            $g.DrawString('Programa de instalacion de Windows',$font,$white,174,124)
+            $g.DrawString((Get-AIOString 'bootsetup.preview_win_title'),$font,$white,174,124)
             $g.DrawString('x',$font,$white,835,124)
             foreach ($point in @(@(354,225),@(395,225),@(354,266),@(395,266))) { $g.FillRectangle($blue,[int]$point[0],[int]$point[1],35,35) }
             $g.DrawString('Windows',$large,$ink,446,241)
             $g.FillRectangle($blue,365,380,294,64)
-            $g.DrawString('Instalar ahora',$font,$white,432,397)
-            $g.DrawString('Reparar el equipo',$font,$ink,187,578)
-            $g.DrawString('Silueta orientativa',$font,$ink,637,578)
+            $g.DrawString((Get-AIOString 'bootsetup.preview_install_now'),$font,$white,432,397)
+            $g.DrawString((Get-AIOString 'bootsetup.preview_repair_pc'),$font,$ink,187,578)
+            $g.DrawString((Get-AIOString 'bootsetup.preview_silhouette_hint'),$font,$ink,637,578)
         } finally {
             foreach ($resource in $resources) { $resource.Dispose() }
             $g.Restore($saved)
@@ -2182,36 +2289,33 @@ function Show-BootSetup-GUI {
             }
         }
     }
-    $btnLegacy.Add_Click({ Invoke-SetupUIAction -Description 'Preparando Setup Legacy' -Action { Set-AIOBootSetupSessionMode -Session $Session -Mode Legacy } })
-    $btnOriginal.Add_Click({ Invoke-SetupUIAction -Description 'Restaurando inicio' -Action { Set-AIOBootSetupSessionMode -Session $Session -Mode Original } })
-    $btnWin10.Add_Click({ Invoke-SetupUIAction -Description 'Preparando estilo Windows 10' -Action { Set-AIOBootSetupSessionWin10 -Session $Session -Mode Classic } })
-    $btnRestoreWin10.Add_Click({ Invoke-SetupUIAction -Description 'Restaurando setupprep.exe' -Action { Set-AIOBootSetupSessionWin10 -Session $Session -Mode Original } })
-    $btnBypass.Add_Click({ Invoke-SetupUIAction -Description 'Integrando bypass Win11' -Action { Set-AIOBootSetupSessionBypass -Session $Session -Mode Enabled } })
-    $btnRestoreBypass.Add_Click({ Invoke-SetupUIAction -Description 'Restaurando requisitos' -Action { Set-AIOBootSetupSessionBypass -Session $Session -Mode Original } })
-    $btnBackground.Add_Click({ Invoke-SetupUIAction -Description 'Preparando fondo' -Action { Set-AIOBootSetupSessionBackground -Session $Session -Mode Custom -ImagePath $Session.SelectedImagePath } })
-    $btnRestoreBackground.Add_Click({ Invoke-SetupUIAction -Description 'Restaurando fondo' -Action { Set-AIOBootSetupSessionBackground -Session $Session -Mode Original; Set-SetupPreview '' } })
+    $btnLegacy.Add_Click({ Invoke-SetupUIAction -Description (Get-AIOString 'bootsetup.act_legacy') -Action { Set-AIOBootSetupSessionMode -Session $Session -Mode Legacy } })
+    $btnOriginal.Add_Click({ Invoke-SetupUIAction -Description (Get-AIOString 'bootsetup.act_restore_start') -Action { Set-AIOBootSetupSessionMode -Session $Session -Mode Original } })
+    $btnWin10.Add_Click({ Invoke-SetupUIAction -Description (Get-AIOString 'bootsetup.act_win10') -Action { Set-AIOBootSetupSessionWin10 -Session $Session -Mode Classic } })
+    $btnRestoreWin10.Add_Click({ Invoke-SetupUIAction -Description (Get-AIOString 'bootsetup.act_restore_setupprep') -Action { Set-AIOBootSetupSessionWin10 -Session $Session -Mode Original } })
+    $btnBypass.Add_Click({ Invoke-SetupUIAction -Description (Get-AIOString 'bootsetup.act_bypass') -Action { Set-AIOBootSetupSessionBypass -Session $Session -Mode Enabled } })
+    $btnRestoreBypass.Add_Click({ Invoke-SetupUIAction -Description (Get-AIOString 'bootsetup.act_restore_bypass') -Action { Set-AIOBootSetupSessionBypass -Session $Session -Mode Original } })
+    $btnBackground.Add_Click({ Invoke-SetupUIAction -Description (Get-AIOString 'bootsetup.act_prepare_bg') -Action { Set-AIOBootSetupSessionBackground -Session $Session -Mode Custom -ImagePath $Session.SelectedImagePath } })
+    $btnRestoreBackground.Add_Click({ Invoke-SetupUIAction -Description (Get-AIOString 'bootsetup.act_restore_bg') -Action { Set-AIOBootSetupSessionBackground -Session $Session -Mode Original; Set-SetupPreview '' } })
     $btnBrowse.Add_Click({
-        $dialog = New-Object Windows.Forms.OpenFileDialog
-        $dialog.Title = Get-AIOString 'bootsetup.dialog_bg_title'
-        $dialog.Filter = Get-AIOString 'bootsetup.filter_images'
-        $dialog.CheckFileExists = $true; $dialog.Multiselect = $false; $dialog.RestoreDirectory = $true
         try {
-            if ($dialog.ShowDialog($form) -eq [Windows.Forms.DialogResult]::OK) {
-                Set-SetupPreview -Path $dialog.FileName
-                $Session.SelectedImagePath = $dialog.FileName
-                $imagePath.Text = $dialog.FileName
+            $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Title (Get-AIOString 'bootsetup.dialog_bg_title') -Filter (Get-AIOString 'bootsetup.filter_images') -CheckFileExists $true -RestoreDirectory $true -Owner $form
+            if ($dlgRes.Accepted -and $dlgRes.Path) {
+                Set-SetupPreview -Path $dlgRes.Path
+                $Session.SelectedImagePath = $dlgRes.Path
+                $imagePath.Text = $dlgRes.Path
                 $btnBackground.Enabled = $true
             }
         } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,(Get-AIOString 'bootsetup.err_open_img_title'),'OK','Error') }
-        finally { $dialog.Dispose() }
     })
-    $btnRefresh.Add_Click({ Invoke-SetupUIAction -Description 'Leyendo estado' -Action { } })
+    $btnRefresh.Add_Click({ Invoke-SetupUIAction -Description (Get-AIOString 'bootsetup.act_refresh') -Action { } })
     $btnClose.Add_Click({ if (-not $view.Busy) { $form.Close() } })
     $form.Add_FormClosing({ param($sender,$eventArgs); if ($view.Busy) { $eventArgs.Cancel = $true } })
     try {
         Update-SetupView
         try { Set-SetupPreview -Path $Session.SelectedImagePath }
         catch { Set-SetupPreview ''; $previewCaption.Text = Get-AIOString 'bootsetup.prev_img_unavailable' }
+        if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $tips }
         [void]$form.ShowDialog()
     } finally {
         if ($null -ne $preview.Image) { $preview.Image.Dispose(); $preview.Image = $null }

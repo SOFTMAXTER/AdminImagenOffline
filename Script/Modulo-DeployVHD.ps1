@@ -227,10 +227,10 @@ function Assert-AIODeployPartitionLayoutFits {
         [long]$MinOsBytes = 1GB
     )
     if ($DiskSizeBytes -le 0) {
-        throw "El tamano del disco destino no es valido ($DiskSizeBytes bytes)."
+        throw (Get-AIOString 'deployvhd.err_invalid_disk_size' $DiskSizeBytes)
     }
     if ($BootMB -le 0 -or $MsrMB -lt 0 -or $RecoveryMB -lt 0) {
-        throw "Los tamanos de particion configurados no son validos (Boot=${BootMB}MB, MSR=${MsrMB}MB, Recovery=${RecoveryMB}MB)."
+        throw (Get-AIOString 'deployvhd.err_invalid_part_sizes' $BootMB $MsrMB $RecoveryMB)
     }
     $bootBytes = [long]$BootMB * 1MB
     $msrBytes  = if ($IsGpt -and $MsrMB -gt 0) { [long]$MsrMB * 1MB } else { 0L }
@@ -241,9 +241,7 @@ function Assert-AIODeployPartitionLayoutFits {
         $availGB = [math]::Round($DiskSizeBytes / 1GB, 2)
         $reqGB   = [math]::Round($minRequired / 1GB, 2)
         $scheme  = if ($IsGpt) { 'GPT' } else { 'MBR' }
-        throw ("El disco destino ($availGB GB) es insuficiente para el esquema $scheme configurado " +
-            "(Boot=${BootMB}MB, MSR=$(if ($IsGpt) { $MsrMB } else { 0 })MB, Recovery=${RecoveryMB}MB + espacio minimo para Windows; " +
-            "requerido al menos $reqGB GB).")
+        throw (Get-AIOString 'deployvhd.err_disk_too_small' $availGB $scheme $BootMB $(if ($IsGpt) { $MsrMB } else { 0 }) $RecoveryMB $reqGB)
     }
 }
 
@@ -257,7 +255,7 @@ function Show-Deploy-To-VHD-GUI {
 
     if (-not (Get-Command "Initialize-Disk" -ErrorAction SilentlyContinue)) {
         [System.Windows.Forms.MessageBox]::Show(
-            "Este modulo requiere el modulo Storage de PowerShell.", "Error", 'OK', 'Error')
+            (Get-AIOString 'deployvhd.err_storage_module'), (Get-AIOString 'common.error_title'), 'OK', 'Error')
         return
     }
 
@@ -320,7 +318,14 @@ public sealed class AIODeployNativeReader : IDisposable {
         $lastPercent = -1.0
         $tail = New-Object System.Collections.Generic.List[string]
         try {
-            $reader.Start()
+            try {
+                $reader.Start()
+            } catch [System.InvalidOperationException] {
+                if ($_.Exception.Message -eq 'No se pudo iniciar el proceso.') {
+                    throw (Get-AIOString 'deployvhd.err_proc_start' $FileName)
+                }
+                throw
+            }
             $started = $true
             do {
                 $exited = $reader.HasExited
@@ -598,6 +603,8 @@ public sealed class AIODeployNativeReader : IDisposable {
     $lblStatus.ForeColor = [System.Drawing.Color]::Yellow
     $form.Controls.Add($lblStatus)
 
+    $ownedFonts = New-Object 'System.Collections.Generic.List[System.Drawing.Font]'
+
     $btnDeploy           = New-Object System.Windows.Forms.Button
     $btnDeploy.Text      = Get-AIOString 'deployvhd.btn_deploy'
     $btnDeploy.Location  = "20, 586"
@@ -605,7 +612,9 @@ public sealed class AIODeployNativeReader : IDisposable {
     $btnDeploy.BackColor = [System.Drawing.Color]::SeaGreen
     $btnDeploy.ForeColor = [System.Drawing.Color]::White
     $btnDeploy.FlatStyle = "Flat"
-    $btnDeploy.Font      = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
+    $btnDeployFont       = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
+    $ownedFonts.Add($btnDeployFont)
+    $btnDeploy.Font      = $btnDeployFont
     $form.Controls.Add($btnDeploy)
 
     $btnCancel           = New-Object System.Windows.Forms.Button
@@ -615,7 +624,9 @@ public sealed class AIODeployNativeReader : IDisposable {
     $btnCancel.BackColor = [System.Drawing.Color]::Firebrick
     $btnCancel.ForeColor = [System.Drawing.Color]::White
     $btnCancel.FlatStyle = "Flat"
-    $btnCancel.Font      = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
+    $btnCancelFont       = New-Object System.Drawing.Font("Segoe UI", 10, [System.Drawing.FontStyle]::Bold)
+    $ownedFonts.Add($btnCancelFont)
+    $btnCancel.Font      = $btnCancelFont
     $btnCancel.Enabled   = $false
     $form.Controls.Add($btnCancel)
 
@@ -660,7 +671,7 @@ public sealed class AIODeployNativeReader : IDisposable {
     # Stopwatch conserva el tiempo real aunque Storage bloquee temporalmente
     # la GUI. El Timer solo refresca porcentaje y tiempo en el hilo WinForms.
     $deployWatch = New-Object System.Diagnostics.Stopwatch
-    $deployProgress = @{ Completed = 0; Total = 6; Caption = 'Progreso general' }
+    $deployProgress = @{ Completed = 0; Total = 6; Caption = (Get-AIOString 'deployvhd.cap_overall') }
     $RefreshDeployProgress = {
         $percent = [int][math]::Floor(100.0 * $deployProgress.Completed / $deployProgress.Total)
         $progressDeployFill.Width = [int][math]::Floor(
@@ -788,46 +799,39 @@ public sealed class AIODeployNativeReader : IDisposable {
 
     # SWM: seleccionar la primera parte y mantener el conjunto en una sola carpeta.
     $btnBrowseWim.Add_Click({
-        $ofd        = New-Object System.Windows.Forms.OpenFileDialog
-        $ofd.Filter = Get-AIOString 'deployvhd.filter_wim_esd_swm'
-        $ofd.Title  = Get-AIOString 'deployvhd.ofd_title'
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'deployvhd.filter_wim_esd_swm') -Title (Get-AIOString 'deployvhd.ofd_title') -Owner $form
+        if (-not $dlgRes.Accepted -or [string]::IsNullOrWhiteSpace($dlgRes.Path)) { return }
+        $txtWim.Text = ''
+        $cmbIndex.Items.Clear()
+        $lblStatus.Text = Get-AIOString 'deployvhd.status_reading_img'
+        $form.Refresh()
         try {
-            if ($ofd.ShowDialog() -ne 'OK') { return }
+            $swmSet = $null
+            if ([IO.Path]::GetExtension($dlgRes.Path) -ieq '.swm') {
+                $swmSet = Get-AIODeploySwmSet -FirstPart $dlgRes.Path
+            }
+            $info = @(Get-WindowsImage -ImagePath $dlgRes.Path -ErrorAction Stop)
+            if ($info.Count -eq 0) { throw (Get-AIOString 'errors.e426') }
+            foreach ($img in $info) {
+                [void]$cmbIndex.Items.Add("[$($img.ImageIndex)] $($img.ImageName)")
+            }
+            $cmbIndex.SelectedIndex = 0
+            $txtWim.Text = $dlgRes.Path
+            $lblStatus.Text = if ($swmSet) { Get-AIOString 'deployvhd.status_swm_loaded' $swmSet.Files.Count } else { Get-AIOString 'deployvhd.status_img_loaded' }
+        } catch {
             $txtWim.Text = ''
             $cmbIndex.Items.Clear()
-            $lblStatus.Text = Get-AIOString 'deployvhd.status_reading_img'
-            $form.Refresh()
-            try {
-                $swmSet = $null
-                if ([IO.Path]::GetExtension($ofd.FileName) -ieq '.swm') {
-                    $swmSet = Get-AIODeploySwmSet -FirstPart $ofd.FileName
-                }
-                $info = @(Get-WindowsImage -ImagePath $ofd.FileName -ErrorAction Stop)
-                if ($info.Count -eq 0) { throw (Get-AIOString 'errors.e426') }
-                foreach ($img in $info) {
-                    [void]$cmbIndex.Items.Add("[$($img.ImageIndex)] $($img.ImageName)")
-                }
-                $cmbIndex.SelectedIndex = 0
-                $txtWim.Text = $ofd.FileName
-                $lblStatus.Text = if ($swmSet) { Get-AIOString 'deployvhd.status_swm_loaded' $swmSet.Files.Count } else { Get-AIOString 'deployvhd.status_img_loaded' }
-            } catch {
-                $txtWim.Text = ''
-                $cmbIndex.Items.Clear()
-                $lblStatus.Text = Get-AIOString 'deployvhd.status_img_read_err'
-                Write-Log -LogLevel ERROR -Message "DEPLOY: Origen no valido: $($_.Exception.Message)"
-                [void][System.Windows.Forms.MessageBox]::Show(
-                    "No se pudo cargar la imagen:`n`n$($_.Exception.Message)", "Imagen de origen", 'OK', 'Error')
-            }
-        } finally { $ofd.Dispose() }
+            $lblStatus.Text = Get-AIOString 'deployvhd.status_img_read_err'
+            Write-Log -LogLevel ERROR -Message "DEPLOY: Origen no valido: $($_.Exception.Message)"
+            [void][System.Windows.Forms.MessageBox]::Show(
+                (Get-AIOString 'deployvhd.err_load_img_body' $_.Exception.Message), (Get-AIOString 'deployvhd.err_load_img_title'), 'OK', 'Error')
+        }
     })
 
     # Guardar ruta del VHDX destino
     $btnBrowseVhd.Add_Click({
-        $sfd        = New-Object System.Windows.Forms.SaveFileDialog
-        $sfd.Filter = "VHDX (*.vhdx)|*.vhdx|VHD (*.vhd)|*.vhd"
-        try {
-            if ($sfd.ShowDialog() -eq 'OK') { $txtVhd.Text = $sfd.FileName }
-        } finally { $sfd.Dispose() }
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'SaveFile' -Filter "VHDX (*.vhdx)|*.vhdx|VHD (*.vhd)|*.vhd" -Owner $form
+        if ($dlgRes.Accepted -and $dlgRes.Path) { $txtVhd.Text = $dlgRes.Path }
     })
 
     # ------------------------------------------------------------------
@@ -838,7 +842,7 @@ public sealed class AIODeployNativeReader : IDisposable {
         $deployState.CancelRequested = $true
         $btnCancel.Text = Get-AIOString 'deployvhd.btn_cancelling'
         $btnCancel.Enabled = $false
-        $deployProgress.Caption = 'Cancelando'
+        $deployProgress.Caption = Get-AIOString 'deployvhd.cap_cancelling'
         $lblStatus.Text = Get-AIOString 'deployvhd.status_cancel_req'
         $lblStatus.ForeColor = [System.Drawing.Color]::Gold
         & $RefreshDeployProgress
@@ -857,7 +861,7 @@ public sealed class AIODeployNativeReader : IDisposable {
         # validacion estricta del ComboBox ANTES de tocar discos
         if ($cmbIndex.Items.Count -eq 0 -or $cmbIndex.SelectedIndex -lt 0) {
             [System.Windows.Forms.MessageBox]::Show(
-                "Selecciona un indice de imagen valido.", "Error", 'OK', 'Error')
+                (Get-AIOString 'deployvhd.err_select_idx'), (Get-AIOString 'common.error_title'), 'OK', 'Error')
             return
         }
 
@@ -871,8 +875,8 @@ public sealed class AIODeployNativeReader : IDisposable {
             $idx = [int]$Matches[1]
         } else {
             [System.Windows.Forms.MessageBox]::Show(
-                "No se pudo determinar el indice exacto de la imagen seleccionada.`nEl formato esperado es '[Indice] Nombre'.", 
-                "Error de Indice", 'OK', 'Error')
+                (Get-AIOString 'deployvhd.err_parse_idx_body'),
+                (Get-AIOString 'deployvhd.err_parse_idx_title'), 'OK', 'Error')
             return
         }
 
@@ -892,7 +896,7 @@ public sealed class AIODeployNativeReader : IDisposable {
             } catch {
                 Write-Log -LogLevel ERROR -Message "DEPLOY: Conjunto SWM no valido: $($_.Exception.Message)"
                 [void][System.Windows.Forms.MessageBox]::Show(
-                    "No se puede desplegar el conjunto SWM:`n`n$($_.Exception.Message)", "Origen SWM", 'OK', 'Error')
+                    (Get-AIOString 'deployvhd.err_swm_deploy_body' $_.Exception.Message), (Get-AIOString 'deployvhd.err_swm_deploy_title'), 'OK', 'Error')
                 return
             }
         }
@@ -911,8 +915,8 @@ public sealed class AIODeployNativeReader : IDisposable {
             } catch {
                 Write-Log -LogLevel ERROR -Message "DEPLOY: No se pudo validar Compact OS: $($_.Exception.Message)"
                 [System.Windows.Forms.MessageBox]::Show(
-                    "No se puede desplegar con Compact OS:`n`n$($_.Exception.Message)",
-                    "Compact OS", 'OK', 'Error')
+                    (Get-AIOString 'deployvhd.err_compact_deploy_body' $_.Exception.Message),
+                    (Get-AIOString 'deployvhd.err_compact_deploy_title'), 'OK', 'Error')
                 return
             }
         }
@@ -941,7 +945,7 @@ public sealed class AIODeployNativeReader : IDisposable {
                 $previousVhd = Get-AIOOutputSnapshot $finalVhd
                 if ($previousVhd) {
                     if ([System.Windows.Forms.MessageBox]::Show((Get-AIOString 'deployvhd.confirm_replace_vhd' $finalVhd),
-                        'Confirmar reemplazo','YesNo','Warning') -ne 'Yes') { return }
+                        (Get-AIOString 'deployvhd.title_confirm_replace'),'YesNo','Warning') -ne 'Yes') { return }
                 }
                 $vhdStagingPath = Join-Path ([IO.Path]::GetDirectoryName($finalVhd)) ('.despliegue-' + [Guid]::NewGuid().ToString('N'))
             } catch { [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,(Get-AIOString 'deployvhd.title_vhd_dest')); return }
@@ -971,7 +975,7 @@ public sealed class AIODeployNativeReader : IDisposable {
 
         $deployProgress.Completed = 0
         $deployProgress.Total = if ($isVhdMode) { 6 } else { 5 }
-        $deployProgress.Caption = 'Progreso general'
+        $deployProgress.Caption = Get-AIOString 'deployvhd.cap_overall'
         $deployWatch.Reset()
         $lblDeployProgress.ForeColor = [System.Drawing.Color]::Silver
         & $RefreshDeployProgress
@@ -1087,7 +1091,7 @@ public sealed class AIODeployNativeReader : IDisposable {
 
                 if ($sizeRecMB -gt 0) {
                     $winSize = $freeSpace - ($sizeRecMB * 1MB) - 10MB
-                    if ($winSize -le 0) { throw "No queda espacio suficiente para la particion de Windows despues de reservar EFI, MSR y Recovery." }
+                    if ($winSize -le 0) { throw (Get-AIOString 'deployvhd.err_no_space_gpt') }
                     $pWin = New-Partition -DiskId $targetId -Size $winSize -ErrorAction Stop
                 } else {
                     $pWin = New-Partition -DiskId $targetId -UseMaximumSize -ErrorAction Stop
@@ -1132,7 +1136,7 @@ public sealed class AIODeployNativeReader : IDisposable {
 
                 if ($sizeRecMB -gt 0) {
                     $winSize = $freeSpace - ($sizeRecMB * 1MB) - 10MB
-                    if ($winSize -le 0) { throw "No queda espacio suficiente para la particion de Windows despues de reservar System Reserved y Recovery." }
+                    if ($winSize -le 0) { throw (Get-AIOString 'deployvhd.err_no_space_mbr') }
                     $pWin = New-Partition -DiskId $targetId -Size $winSize -ErrorAction Stop
                 } else {
                     $pWin = New-Partition -DiskId $targetId -UseMaximumSize -ErrorAction Stop
@@ -1147,7 +1151,7 @@ public sealed class AIODeployNativeReader : IDisposable {
 
                 # 3. Recovery (Proteccion Legacy Oculta)
                 if ($sizeRecMB -gt 0) {
-                    $pRec = New-Partition -DiskId $targetId -UseMaximumSize -MbrType 0x27 -ErrorAction Stop
+                    $pRec = New-Partition -DiskId $targetId -UseMaximumSize -MbrType IFS -ErrorAction Stop
                     Format-Volume -Partition $pRec -FileSystem NTFS -Confirm:$false -ErrorAction Stop | Out-Null
                     & $CheckDeployCancellation
                     $freeLetRec       = Get-UnusedDriveLetter -AlreadyReserved $reservedLetters
@@ -1161,8 +1165,8 @@ public sealed class AIODeployNativeReader : IDisposable {
 
             # ── Fase 3: Aplicacion de la imagen principal ─────────────────
             $lblStatus.Text = if ($useCompactOS) {
-                "Desplegando Windows con Compact OS (Esto puede tardar mas)..."
-            } else { "Desplegando imagen (Esto tardara varios minutos)..." }
+                Get-AIOString 'deployvhd.status_applying_compact'
+            } else { Get-AIOString 'deployvhd.status_applying' }
             $lblImageProgress.Text = Get-AIOString 'deployvhd.img_progress_0'
             $form.Refresh()
 
@@ -1172,24 +1176,27 @@ public sealed class AIODeployNativeReader : IDisposable {
             if ($swmPattern) {
                 $dismArgs += " /SWMFile:`"$swmPattern`" /CheckIntegrity /Verify"
             }
-            $compactScratch = $null
+            $deployScratch = $null
             try {
-                if ($useCompactOS) {
-                    $targetVolume = Get-Volume -DriveLetter $freeLetSys[0] -ErrorAction Stop
-                    if ($targetVolume.FileSystem -ne 'NTFS') {
-                        throw (Get-AIOString 'errors.e110')
-                    }
+                $targetVolume = Get-Volume -DriveLetter $freeLetSys[0] -ErrorAction Stop
+                if ($useCompactOS -and $targetVolume.FileSystem -ne 'NTFS') {
+                    throw (Get-AIOString 'errors.e110')
+                }
+                if ($targetVolume.FileSystem -eq 'NTFS') {
                     # Scratch en el volumen NTFS de Windows; nunca en la particion EFI FAT32.
-                    $compactScratch = Join-Path "$driveLetterSystem\" ("AIODeployScratch_" + [guid]::NewGuid().ToString('N'))
-                    New-Item -Path $compactScratch -ItemType Directory -ErrorAction Stop | Out-Null
-                    $dismArgs += " /Compact /ScratchDir:`"$compactScratch`""
+                    $deployScratch = Join-Path "$driveLetterSystem\" ("AIODeployScratch_" + [guid]::NewGuid().ToString('N'))
+                    New-Item -Path $deployScratch -ItemType Directory -ErrorAction Stop | Out-Null
+                    if ($useCompactOS) {
+                        $dismArgs += " /Compact"
+                    }
+                    $dismArgs += " /ScratchDir:`"$deployScratch`""
                 }
                 $dismExitCode = Invoke-AIODeployNativeProcess -FileName "dism.exe" -Arguments $dismArgs -OnPercent $ReportImagePercent
             } finally {
                 # El ejecutor espera a que DISM termine antes de llegar a esta limpieza.
-                if ($compactScratch -and (Test-Path -LiteralPath $compactScratch)) {
-                    try { Remove-Item -LiteralPath $compactScratch -Recurse -Force -ErrorAction Stop }
-                    catch { Write-Log -LogLevel WARN -Message "DEPLOY: Temporal de Compact OS pendiente en '$compactScratch': $($_.Exception.Message)" }
+                if ($deployScratch -and (Test-Path -LiteralPath $deployScratch)) {
+                    try { Remove-Item -LiteralPath $deployScratch -Recurse -Force -ErrorAction Stop }
+                    catch { Write-Log -LogLevel WARN -Message "DEPLOY: Temporal de Scratch pendiente en '$deployScratch': $($_.Exception.Message)" }
                 }
             }
 
@@ -1254,6 +1261,35 @@ public sealed class AIODeployNativeReader : IDisposable {
                         }
                     } catch {
                         Write-Log -LogLevel WARN -Message "DEPLOY: No se pudieron establecer los atributos GPT de la particion Recovery. Error: $($_.Exception.Message)"
+                        } finally {
+                            if ($dpScript -and (Test-Path -LiteralPath $dpScript)) {
+                                Remove-Item -LiteralPath $dpScript -Force -ErrorAction SilentlyContinue
+                            }
+                        }
+                } else {
+                    Write-Log -LogLevel INFO -Message "DEPLOY: Estableciendo tipo MBR 0x27 (Recovery oculta) a la particion Recovery."
+                    $dpScript = $null
+                    try {
+                        $verifiedDisk = Get-Disk -UniqueId $targetId -ErrorAction Stop
+                        $recPart = $verifiedDisk | Get-Partition -ErrorAction Stop |
+                            Where-Object { $_.PartitionNumber -eq $pRec.PartitionNumber } |
+                            Select-Object -First 1
+                        if ($recPart) {
+                            $dpScript = Join-Path ([IO.Path]::GetTempPath()) ("aio_rec_mbr_" + [Guid]::NewGuid().ToString('N') + ".txt")
+                            $dpContent = @(
+                                "select disk $($verifiedDisk.Number)",
+                                "select partition $($recPart.PartitionNumber)",
+                                "set id=27 override",
+                                "exit"
+                            ) -join "`r`n"
+                            [IO.File]::WriteAllText($dpScript, $dpContent, [Text.Encoding]::ASCII)
+                            $dpExit = Invoke-AIODeployNativeProcess -FileName "diskpart.exe" -Arguments "/s `"$dpScript`""
+                            if ($dpExit -ne 0) { throw (Get-AIOString 'errors.e625' -FormatArgs @($dpExit)) }
+                        } else {
+                            Write-Log -LogLevel WARN -Message "DEPLOY: No se encontro la particion Recovery (numero $($pRec.PartitionNumber)) para establecer tipo MBR 0x27."
+                        }
+                    } catch {
+                        Write-Log -LogLevel WARN -Message "DEPLOY: No se pudo establecer el tipo MBR 0x27 de la particion Recovery. Error: $($_.Exception.Message)"
                     } finally {
                         if ($dpScript -and (Test-Path -LiteralPath $dpScript)) {
                             Remove-Item -LiteralPath $dpScript -Force -ErrorAction SilentlyContinue
@@ -1297,12 +1333,12 @@ public sealed class AIODeployNativeReader : IDisposable {
             $lblDeployProgress.ForeColor = [System.Drawing.Color]::LightGreen
             $elapsedText = Format-AIODeployElapsedTime $deployWatch.Elapsed
             Write-Log -LogLevel INFO -Message "DEPLOY: Despliegue finalizado con exito. Compact OS solicitado: $useCompactOS. Tiempo total: $elapsedText."
-            $successMessage = "El disco booteable ha sido creado exitosamente."
-            if ($useCompactOS) { $successMessage += "`n`nWindows se desplego con Compact OS." }
-            $successMessage += "`n`nTiempo total: $elapsedText"
+            $successMessage = Get-AIOString 'deployvhd.msg_success_base'
+            if ($useCompactOS) { $successMessage += Get-AIOString 'deployvhd.msg_success_compact' }
+            $successMessage += Get-AIOString 'deployvhd.msg_elapsed_fmt' $elapsedText
             [System.Windows.Forms.MessageBox]::Show(
                 $successMessage,
-                "Despliegue Finalizado", 'OK', 'Information')
+                (Get-AIOString 'deployvhd.title_success'), 'OK', 'Information')
 
         } catch {
             $failureMessage = $_.Exception.Message
@@ -1345,28 +1381,28 @@ public sealed class AIODeployNativeReader : IDisposable {
                 try {
                     Remove-AIODeployPartialVhd -Path $vhdPath
                 } catch {
-                    [void]$cleanupWarnings.Add("Revisa el VHD conservado en '$vhdPath': $($_.Exception.Message)")
+                    [void]$cleanupWarnings.Add((Get-AIOString 'deployvhd.cleanup_vhd_failed' $vhdPath $_.Exception.Message))
                 }
             }
 
             $deployProgress.Caption = if ($cancelled) { Get-AIOString 'deployvhd.cap_cancelled' } else { Get-AIOString 'deployvhd.cap_stopped' }
             $lblStatus.Text = if ($cancelled) { Get-AIOString 'deployvhd.status_cancelled' } else { Get-AIOString 'deployvhd.status_failed' }
-            if ($cleanupWarnings.Count) { $lblStatus.Text += ' Hay tareas de limpieza pendientes.' }
+            if ($cleanupWarnings.Count) { $lblStatus.Text += Get-AIOString 'deployvhd.status_cleanup_pending_suffix' }
             & $StopDeployTime
             $elapsedText = Format-AIODeployElapsedTime $deployWatch.Elapsed
             Write-Log -LogLevel $resultLevel -Message "DEPLOY: $($deployProgress.Caption). Tiempo total: $elapsedText."
             $resultMessage = if ($cancelled) {
-                "Despliegue cancelado. No se continuara con las etapas restantes."
-            } else { "Ocurrio un error durante el despliegue:`n`n$failureMessage" }
+                Get-AIOString 'deployvhd.msg_cancelled'
+            } else { Get-AIOString 'deployvhd.msg_failed_fmt' $failureMessage }
             if (-not $isVhdMode) {
-                $resultMessage += "`n`nLos cambios ya realizados en el disco fisico no se revierten; el destino puede quedar incompleto."
+                $resultMessage += Get-AIOString 'deployvhd.msg_physical_incomplete'
             } elseif ($cancelled -and $vhdCreationStarted -and -not $cleanupWarnings.Count) {
-                $resultMessage += "`n`nEl VHD de esta ejecucion se ha retirado."
+                $resultMessage += Get-AIOString 'deployvhd.msg_vhd_removed'
             }
             foreach ($warning in $cleanupWarnings) { Write-Log -LogLevel WARN -Message "DEPLOY: $warning" }
-            if ($cleanupWarnings.Count) { $resultMessage += "`n`nLimpieza pendiente:`n" + ($cleanupWarnings -join "`n") }
-            $resultMessage += "`n`nTiempo total: $elapsedText"
-            $resultTitle = if ($cancelled) { 'Despliegue cancelado' } else { 'Error de Despliegue' }
+            if ($cleanupWarnings.Count) { $resultMessage += (Get-AIOString 'deployvhd.msg_cleanup_hdr') + ($cleanupWarnings -join "`n") }
+            $resultMessage += Get-AIOString 'deployvhd.msg_elapsed_fmt' $elapsedText
+            $resultTitle = if ($cancelled) { Get-AIOString 'deployvhd.title_cancelled' } else { Get-AIOString 'deployvhd.title_failed' }
             $resultIcon = if ($cancelled) { 'Information' } else { 'Error' }
             if ($cleanupWarnings.Count) { $resultIcon = 'Warning' }
             [System.Windows.Forms.MessageBox]::Show(
@@ -1393,8 +1429,8 @@ public sealed class AIODeployNativeReader : IDisposable {
     $form.Add_FormClosing({
         if ($script:isDeploying) {
             [System.Windows.Forms.MessageBox]::Show(
-                "El despliegue esta en curso. Usa Cancelar y espera a que termine la operacion activa y su limpieza antes de cerrar.",
-                "Operacion en curso", 'OK', 'Warning')
+                (Get-AIOString 'deployvhd.close_busy_body'),
+                (Get-AIOString 'deployvhd.close_busy_title'), 'OK', 'Warning')
             $_.Cancel = $true
         }
     })
@@ -1430,9 +1466,9 @@ public sealed class AIODeployNativeReader : IDisposable {
     $form.Add_FormClosing({
         if ($script:isDeploying -or $_.Cancel) { return }
         $confirm = [System.Windows.Forms.MessageBox]::Show(
-            "Estas seguro de que deseas salir?", 
-            "Confirmar Salida", 
-            [System.Windows.Forms.MessageBoxButtons]::YesNo, 
+            (Get-AIOString 'deployvhd.close_confirm_body'),
+            (Get-AIOString 'deployvhd.close_confirm_title'),
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
             [System.Windows.Forms.MessageBoxIcon]::Question
         )
 
@@ -1446,6 +1482,7 @@ public sealed class AIODeployNativeReader : IDisposable {
     # 6. Mostrar y limpiar
     # ------------------------------------------------------------------
     try {
+        if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $toolTip }
         $form.ShowDialog() | Out-Null
     } finally {
         $deployWatch.Stop()
@@ -1453,5 +1490,8 @@ public sealed class AIODeployNativeReader : IDisposable {
         $deployTimer.Dispose()
         $toolTip.Dispose()
         $form.Dispose()
+        foreach ($font in $ownedFonts) {
+            if ($null -ne $font) { try { $font.Dispose() } catch {} }
+        }
     }
 }

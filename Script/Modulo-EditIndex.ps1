@@ -322,12 +322,19 @@ function Select-AIOEditIndexMultiInteractive {
         $countLabel = Get-AIOString 'editindex.multi_selected_count' $checked.Count $count
         $hdrLeft = "  $SectionHeader"
         $hdrRight = "  ($countLabel)"
-        $combined = $hdrLeft + $hdrRight
-        if ($combined.Length -gt $lineLimit) {
-            $combined = $combined.Substring(0, $lineLimit)
+        $availLeft = $lineLimit - $hdrRight.Length
+        if ($availLeft -le 0) {
+            $hdrLeft = ''
+            if ($hdrRight.Length -gt $lineLimit) {
+                $hdrRight = $hdrRight.Substring(0, [Math]::Max(0, $lineLimit))
+            }
+        } elseif ($hdrLeft.Length -gt $availLeft) {
+            $hdrLeft = $hdrLeft.Substring(0, $availLeft)
         }
-        $pad = ' ' * [Math]::Max(0, ($lineLimit - $combined.Length))
-        Write-Host $hdrLeft -ForegroundColor $HeaderColor -BackgroundColor $origBg -NoNewline
+        $pad = ' ' * [Math]::Max(0, ($lineLimit - ($hdrLeft.Length + $hdrRight.Length)))
+        if ($hdrLeft.Length -gt 0) {
+            Write-Host $hdrLeft -ForegroundColor $HeaderColor -BackgroundColor $origBg -NoNewline
+        }
         $cntColor = if ($checked.Count -gt 0) { [ConsoleColor]::Green } else { [ConsoleColor]::DarkGray }
         Write-Host ($hdrRight + $pad) -ForegroundColor $cntColor -BackgroundColor $origBg -NoNewline
     }
@@ -666,35 +673,41 @@ function Export-Index {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $failedCode = $null
     $exportedCount = 0
+    $exportScratch = $null
 
-    for ($i = 0; $i -lt $selectedEntries.Count; $i++) {
-        $entry = $selectedEntries[$i]
-        $stepNum = $i + 1
-        if ($selectedEntries.Count -eq 1) {
-            Write-AIOWrappedHost (Get-AIOString 'editindex.export_start' $entry.Index $DEST_WIM_PATH) -ForegroundColor Yellow
-        } else {
-            Write-AIOWrappedHost (Get-AIOString 'editindex.export_step_progress' $stepNum $selectedEntries.Count $entry.Index $entry.Name) -ForegroundColor Yellow
+    try {
+        $exportScratch = New-AIODismScratchDir -Prefix 'export'
+        for ($i = 0; $i -lt $selectedEntries.Count; $i++) {
+            $entry = $selectedEntries[$i]
+            $stepNum = $i + 1
+            if ($selectedEntries.Count -eq 1) {
+                Write-AIOWrappedHost (Get-AIOString 'editindex.export_start' $entry.Index $DEST_WIM_PATH) -ForegroundColor Yellow
+            } else {
+                Write-AIOWrappedHost (Get-AIOString 'editindex.export_step_progress' $stepNum $selectedEntries.Count $entry.Index $entry.Name) -ForegroundColor Yellow
+            }
+            Write-Log -LogLevel ACTION -Message "IndexManager: [$stepNum/$($selectedEntries.Count)] Ejecutando DISM /Export-Image para Indice $($entry.Index) ('$($entry.Name)') de '$sourceWimPath' hacia '$DEST_WIM_PATH'."
+
+            $exportResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @(
+                '/Export-Image',
+                "/SourceImageFile:$sourceWimPath",
+                "/SourceIndex:$($entry.Index)",
+                "/DestinationImageFile:$DEST_WIM_PATH",
+                '/Compress:max',
+                '/CheckIntegrity',
+                "/ScratchDir:$exportScratch"
+            )
+
+            if ($exportResult.ExitCode -ne 0) {
+                $failedCode = $exportResult.ExitCode
+                Write-Log -LogLevel ERROR -Message "IndexManager: Fallo exportacion del Indice $($entry.Index) en DISM. Codigo: $failedCode"
+                break
+            }
+            $exportedCount++
         }
-        Write-Log -LogLevel ACTION -Message "IndexManager: [$stepNum/$($selectedEntries.Count)] Ejecutando DISM /Export-Image para Indice $($entry.Index) ('$($entry.Name)') de '$sourceWimPath' hacia '$DEST_WIM_PATH'."
-
-        $exportResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @(
-            '/Export-Image',
-            "/SourceImageFile:$sourceWimPath",
-            "/SourceIndex:$($entry.Index)",
-            "/DestinationImageFile:$DEST_WIM_PATH",
-            '/Compress:max',
-            '/CheckIntegrity',
-            "/ScratchDir:$Script:Scratch_DIR"
-        )
-
-        if ($exportResult.ExitCode -ne 0) {
-            $failedCode = $exportResult.ExitCode
-            Write-Log -LogLevel ERROR -Message "IndexManager: Fallo exportacion del Indice $($entry.Index) en DISM. Codigo: $failedCode"
-            break
-        }
-        $exportedCount++
+    } finally {
+        Remove-AIODismScratchDir -Path $exportScratch
+        $sw.Stop()
     }
-    $sw.Stop()
 
     Write-Host ""
     if ($null -eq $failedCode) {

@@ -150,22 +150,12 @@ function Show-Bloatware-GUI {
     $bloatwareTips.ReshowDelay  = 100
     $bloatwareTips.AutoPopDelay = 15000
     $bloatwareTips.ShowAlways   = $true
-    $bloatwareTips.SetToolTip($txtSearch,
-        "Filtra por nombre de aplicación o identificador del paquete.`n" +
-        "Al cambiar el filtro se desmarcan las aplicaciones.")
-    $bloatwareTips.SetToolTip($chkShowSystem,
-        "Muestra aplicaciones esenciales de Windows. Eliminarlas puede afectar al sistema.`n" +
-        "Al cambiar esta opción se desmarcan las aplicaciones.")
-    $bloatwareTips.SetToolTip($lv,
-        "Marca las casillas de las aplicaciones que deseas eliminar.`n" +
-        "Naranja: bloatware. Verde: sistema vital. Blanco: otras aplicaciones.")
+    $bloatwareTips.SetToolTip($txtSearch, (Get-AIOString 'bloatware.tip_search'))
+    $bloatwareTips.SetToolTip($chkShowSystem, (Get-AIOString 'bloatware.tip_show_system'))
+    $bloatwareTips.SetToolTip($lv, (Get-AIOString 'bloatware.tip_lv'))
     $bloatwareTips.SetToolTip($chkStartMenu, (Get-AIOString 'bloatware.tip_start_menu'))
-    $bloatwareTips.SetToolTip($btnSelectRec,
-        "Marca el bloatware de la lista visible y desmarca las demás aplicaciones.`n" +
-        "Revisa la selección antes de eliminar.")
-    $bloatwareTips.SetToolTip($btnRemove,
-        "Elimina las aplicaciones marcadas de la imagen montada y aplica las medidas antirreinstalación.`n" +
-        "La plantilla del menú Inicio se aplica únicamente si su casilla está marcada.")
+    $bloatwareTips.SetToolTip($btnSelectRec, (Get-AIOString 'bloatware.tip_select_rec'))
+    $bloatwareTips.SetToolTip($btnRemove, (Get-AIOString 'bloatware.tip_remove'))
 
     # ------------------------------------------------------------------
     # 3. Estado compartido entre eventos
@@ -195,20 +185,23 @@ function Show-Bloatware-GUI {
                 continue
             }
 
-            $type  = "Normal"
-            $color = [System.Drawing.Color]::White
+            $catCode = 'NORMAL'
+            $type    = Get-AIOString 'bloatware.cat_normal'
+            $color   = [System.Drawing.Color]::White
 
             if ($script:safePattern -and
                 ($packageName -match $script:safePattern -or
                  $displayName -match $script:safePattern)) {
                 if (-not $showSys) { continue }
-                $type  = "Sistema (Vital)"
-                $color = [System.Drawing.Color]::LightGreen
+                $catCode = 'SYSTEM'
+                $type    = Get-AIOString 'bloatware.cat_system_vital'
+                $color   = [System.Drawing.Color]::LightGreen
             } elseif ($script:bloatPattern -and
                       ($packageName -match $script:bloatPattern -or
                        $displayName -match $script:bloatPattern)) {
-                $type  = "Bloatware"
-                $color = [System.Drawing.Color]::Orange
+                $catCode = 'BLOATWARE'
+                $type    = Get-AIOString 'bloatware.cat_bloatware'
+                $color   = [System.Drawing.Color]::Orange
             }
 
             $item = New-Object System.Windows.Forms.ListViewItem($displayName)
@@ -219,6 +212,7 @@ function Show-Bloatware-GUI {
             $item.Tag = [PSCustomObject]@{
                 PackageName       = $packageName
                 PackageFamilyName = $pkgFamily
+                CategoryCode      = $catCode
             }
             $lv.Items.Add($item) | Out-Null
         }
@@ -268,7 +262,7 @@ function Show-Bloatware-GUI {
 
     $btnSelectRec.Add_Click({
         foreach ($item in $lv.Items) {
-            $item.Checked = ($item.SubItems[1].Text -eq "Bloatware")
+            $item.Checked = ($item.Tag.CategoryCode -eq 'BLOATWARE')
         }
     })
 
@@ -281,6 +275,7 @@ function Show-Bloatware-GUI {
                     Item              = $item
                     DisplayName       = [string]$item.Text
                     Category          = [string]$item.SubItems[1].Text
+                    CategoryCode      = [string]$item.Tag.CategoryCode
                     PackageName       = [string]$item.Tag.PackageName
                     PackageFamilyName = [string]$item.Tag.PackageFamilyName
                     Removed           = $false
@@ -296,17 +291,14 @@ function Show-Bloatware-GUI {
 
         # Capturar la eleccion para que coincida con lo confirmado durante toda la operacion.
         $applyStartMenu = $chkStartMenu.Checked
-        $hasSystemApps = $selectedApps | Where-Object { $_.Category -eq "Sistema (Vital)" } | Select-Object -First 1
+        $hasSystemApps = $selectedApps | Where-Object { $_.CategoryCode -eq 'SYSTEM' } | Select-Object -First 1
 
         # Advertencia reforzada cuando la seleccion incluye apps "Sistema (Vital)":
         # implica desbloqueo profundo del registro, no solo una desinstalacion normal.
         $confirmMsg = if ($hasSystemApps) {
-            "Eliminar $($selectedApps.Count) apps permanentemente?`n`n" +
-            "ATENCION: la seleccion incluye apps de 'Sistema (Vital)'. Se aplicara un " +
-            "desbloqueo profundo del registro (bypass IsInbox) ademas de las vacunas Anti-Fantasmas.`n`n" +
-            "Esto puede afectar componentes del sistema. Continua solo si sabes lo que haces."
+            Get-AIOString 'bloatware.confirm_delete_system' $selectedApps.Count
         } else {
-            "Eliminar $($selectedApps.Count) apps permanentemente?`n`nSe aplicaran las vacunas Anti-Fantasmas."
+            Get-AIOString 'bloatware.confirm_delete_normal' $selectedApps.Count
         }
 
         if ($applyStartMenu) {
@@ -346,7 +338,7 @@ function Show-Bloatware-GUI {
                     if (Test-Path -LiteralPath $inboxPSPath) {
                         Unlock-Single-Key -SubKeyPath $inboxBase
                         foreach ($appInfo in $selectedApps) {
-                            if ($appInfo.Category -ne "Sistema (Vital)") { continue }
+                            if ($appInfo.CategoryCode -ne 'SYSTEM') { continue }
                             $pkg = $appInfo.PackageName
                             foreach ($key in (Get-ChildItem -LiteralPath $inboxPSPath -ErrorAction SilentlyContinue)) {
                                 # Igualdad exacta (case-insensitive) contra el PackageName tal cual lo
@@ -395,8 +387,10 @@ function Show-Bloatware-GUI {
             $lblStatus.Text = Get-AIOString 'bloatware.status_purging' $appInfo.DisplayName; $form.Refresh()
             Write-Log -LogLevel INFO -Message "AppxManager: Intentando purgar paquete -> $pkg"
 
+            $appxRmScratch = $null
             try {
-                Remove-AppxProvisionedPackage -Path $Script:MOUNT_DIR -PackageName $pkg -ErrorAction Stop | Out-Null
+                $appxRmScratch = New-AIODismScratchDir -Prefix 'appxrm'
+                Remove-AppxProvisionedPackage -Path $Script:MOUNT_DIR -PackageName $pkg -ScratchDirectory $appxRmScratch -ErrorAction Stop | Out-Null
 
                 # Limpieza fisica de residuos en Program Files\WindowsApps.
                 # Ambito limitado SOLO a las carpetas de este paquete: nunca se tocan permisos
@@ -453,7 +447,8 @@ function Show-Bloatware-GUI {
 
                 $appInfo.Removed = $true
                 $item.ForeColor  = [System.Drawing.Color]::Gray
-                if ($item.Text -notmatch "\(ELIMINADO\)$") { $item.Text += " (ELIMINADO)" }
+                $removedTag = Get-AIOString 'bloatware.tag_removed'
+                if (-not $item.Text.EndsWith($removedTag, [System.StringComparison]::Ordinal)) { $item.Text += $removedTag }
                 $item.Checked    = $false
                 $success++
                 Write-Log -LogLevel INFO -Message "AppxManager: Paquete y archivos fisicos destruidos con exito."
@@ -463,6 +458,7 @@ function Show-Bloatware-GUI {
                 $item.ForeColor = [System.Drawing.Color]::Red
                 Write-Log -LogLevel ERROR -Message "AppxManager: Falla al eliminar paquete [$pkg] - $($_.Exception.Message)"
             } finally {
+                Remove-AIODismScratchDir -Path $appxRmScratch
                 $progressBar.Value = [Math]::Min($progressBar.Value + 1, $progressBar.Maximum)
                 $form.Refresh()
                 [System.Windows.Forms.Application]::DoEvents()
@@ -483,7 +479,7 @@ function Show-Bloatware-GUI {
                 # Respaldar y neutralizar la plantilla base de Microsoft si existe
                 $defaultLayoutPath = Join-Path $shellPath "DefaultLayouts.xml"
                 if (Test-Path -LiteralPath $defaultLayoutPath) {
-                    Rename-Item -LiteralPath $defaultLayoutPath -NewName "DefaultLayouts.xml.bak" -Force -ErrorAction SilentlyContinue
+                    Move-Item -LiteralPath $defaultLayoutPath -Destination (Join-Path $shellPath "DefaultLayouts.xml.bak") -Force -ErrorAction SilentlyContinue
                 }
 
                 # Plantilla W10 (XML): panel derecho colapsado, sin tiles
@@ -593,7 +589,13 @@ function Show-Bloatware-GUI {
                         'SubscribedContent-353694Enabled'= 0
                         'SubscribedContent-353696Enabled'= 0
                         'SystemPaneSuggestionsEnabled'   = 0
-                        'ShowSyncProviderNotifications'  = 0
+                    }
+                    Set-AIOOfflineRegistryValues -SubPath 'OfflineUser\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -DefaultType DWord -Values @{
+                        'ShowSyncProviderNotifications' = 0
+                    }
+                    Set-AIOOfflineRegistryValues -SubPath 'OfflineUser\Software\Policies\Microsoft\Windows\CloudContent' -DefaultType DWord -Values @{
+                        'DisableThirdPartySuggestions'                 = 1
+                        'DisableTailoredExperiencesWithDiagnosticData' = 1
                     }
                     Write-Log -LogLevel INFO -Message "AppxManager: Vacunas de usuario aplicadas en OfflineUser."
                 } else {
@@ -609,11 +611,9 @@ function Show-Bloatware-GUI {
                 # cubre tambien ediciones Home, donde el editor de GPO no esta disponible pero
                 # el registro subyacente si se respeta.
                 Set-AIOOfflineRegistryValues -SubPath 'OfflineSoftware\Policies\Microsoft\Windows\CloudContent' -DefaultType DWord -Values @{
-                    'DisableWindowsConsumerFeatures'               = 1
-                    'DisableThirdPartySuggestions'                 = 1
-                    'DisableTailoredExperiencesWithDiagnosticData' = 1
-                    'DisableConsumerAccountStateContent'           = 1
-                    'DisableCloudOptimizedContent'                 = 1
+                    'DisableWindowsConsumerFeatures'     = 1
+                    'DisableConsumerAccountStateContent' = 1
+                    'DisableCloudOptimizedContent'       = 1
                 }
 
                 # GPOs de barra lateral del Explorador (W10).
@@ -699,6 +699,7 @@ function Show-Bloatware-GUI {
         }
     })
 
+    if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $bloatwareTips }
     $form.ShowDialog() | Out-Null
     if ($null -ne $lv) { $lv.Dispose() }
     $bloatwareTips.Dispose()

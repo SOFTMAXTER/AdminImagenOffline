@@ -794,7 +794,7 @@ Windows Registry Editor Version 5.00
         Category       = (Get-AIOString 'catalog.tweaks.cat.privacy')
         Description    = (Get-AIOString 'catalog.tweaks.desc.t30')
         Method         = "Registry"
-        RegistryPath   = "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\EdgeUI"
+        RegistryPath   = "Registry::HKEY_CURRENT_USER\Software\Policies\Microsoft\Windows\EdgeUI"
         RegistryKey    = "DisableMFUTracking"
         EnabledValue   = 1
         DefaultValue   = 0
@@ -901,7 +901,7 @@ Windows Registry Editor Version 5.00
 [HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\InputPersonalization]
 "AllowInputPersonalization"=dword:00000000
 "RestrictImplicitTextCollection"=dword:00000001
-"RestrictImplicitInkingCollection"=dword:00000001
+"RestrictImplicitInkCollection"=dword:00000001
 "@
         PayloadRestore = @"
 Windows Registry Editor Version 5.00
@@ -909,7 +909,7 @@ Windows Registry Editor Version 5.00
 [HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\InputPersonalization]
 "AllowInputPersonalization"=-
 "RestrictImplicitTextCollection"=-
-"RestrictImplicitInkingCollection"=-
+"RestrictImplicitInkCollection"=-
 "@
     },
     [PSCustomObject]@{

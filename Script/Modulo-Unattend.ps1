@@ -497,20 +497,12 @@ function Show-Unattend-GUI {
             $res = [System.Windows.Forms.MessageBox]::Show($msg, (Get-AIOString 'unattend.inject_ok_title'), 'YesNo', 'Information')
 
             if ($res -eq 'Yes') {
-                $sfd = New-Object System.Windows.Forms.SaveFileDialog
-                try {
-                    $sfd.Filter   = Get-AIOString 'unattend.xml_filter'
-                    $sfd.FileName = "autounattend.xml"
-                    $sfd.Title    = Get-AIOString 'unattend.sfd_title'
-
-                    if ($sfd.ShowDialog() -eq 'OK') {
-                        [System.IO.File]::WriteAllText($sfd.FileName, $Content, $utf8NoBom)
-                        [System.Windows.Forms.MessageBox]::Show(
-                            (Get-AIOString 'unattend.copy_saved' $sfd.FileName),
-                            (Get-AIOString 'features.success_title'), 'OK', 'Information')
-                    }
-                } finally {
-                    $sfd.Dispose()
+                $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'SaveFile' -Filter (Get-AIOString 'unattend.xml_filter') -FileName 'autounattend.xml' -Title (Get-AIOString 'unattend.sfd_title') -Owner $form
+                if ($dlgRes.Accepted -and $dlgRes.Path) {
+                    [System.IO.File]::WriteAllText($dlgRes.Path, $Content, $utf8NoBom)
+                    [System.Windows.Forms.MessageBox]::Show(
+                        (Get-AIOString 'unattend.copy_saved' $dlgRes.Path),
+                        (Get-AIOString 'features.success_title'), 'OK', 'Information')
                 }
             }
             $script:UnattendCompletedClose = $true
@@ -530,7 +522,19 @@ function Show-Unattend-GUI {
         $safeUser   = [System.Security.SecurityElement]::Escape($rawUser)
         $safePsUser = [System.Security.SecurityElement]::Escape(($rawUser -replace "'", "''"))
         $safePass   = [System.Security.SecurityElement]::Escape($txtPass.Text)
-        $safePCName = [System.Security.SecurityElement]::Escape($txtPCName.Text.Trim())
+        $rawPCName = $txtPCName.Text.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($rawPCName) -and $rawPCName -ne '*') {
+            if ($rawPCName -notmatch '^[A-Za-z0-9-]{1,15}$' -or $rawPCName -match '^\d+$') {
+                [System.Windows.Forms.MessageBox]::Show(
+                    $form,
+                    (Get-AIOString 'unattend.err_invalid_computer_name'),
+                    (Get-AIOString 'servicios.notice_title'),
+                    'OK',
+                    'Warning') | Out-Null
+                return
+            }
+        }
+        $safePCName = [System.Security.SecurityElement]::Escape($rawPCName)
 
         $isInteractive = $chkInteractiveUser.Checked -or [string]::IsNullOrWhiteSpace($safeUser)
 
@@ -841,41 +845,36 @@ $specializeDeployBlock
     })
 
     $btnBrowse.Add_Click({
-        $ofd = New-Object System.Windows.Forms.OpenFileDialog
-        try {
-            $ofd.Filter = "XML (*.xml)|*.xml"
-            if ($ofd.ShowDialog() -eq 'OK') {
-                $txtImpPath.Text = $ofd.FileName
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'unattend.xml_filter') -Owner $form
+        if ($dlgRes.Accepted -and $dlgRes.Path) {
+            $txtImpPath.Text = $dlgRes.Path
+            try {
+                $xmlText = [System.IO.File]::ReadAllText($dlgRes.Path, [System.Text.Encoding]::UTF8)
+                $xmlSettings = New-Object System.Xml.XmlReaderSettings
+                $xmlSettings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+                $xmlSettings.XmlResolver   = $null
+                $sr = New-Object System.IO.StringReader($xmlText)
+                $xr = $null
                 try {
-                    $xmlText = [System.IO.File]::ReadAllText($ofd.FileName, [System.Text.Encoding]::UTF8)
-                    $xmlSettings = New-Object System.Xml.XmlReaderSettings
-                    $xmlSettings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
-                    $xmlSettings.XmlResolver   = $null
-                    $sr = New-Object System.IO.StringReader($xmlText)
-                    $xr = $null
-                    try {
-                        $xr = [System.Xml.XmlReader]::Create($sr, $xmlSettings)
-                        $check = New-Object System.Xml.XmlDocument
-                        $check.XmlResolver = $null
-                        $check.Load($xr)
-                    } finally {
-                        if ($null -ne $xr) { $xr.Dispose() }
-                        if ($null -ne $sr) { $sr.Dispose() }
-                    }
-
-                    if ($check.DocumentElement -and $check.DocumentElement.LocalName -eq 'unattend') {
-                        $lblValid.Text        = Get-AIOString 'unattend.xml_valid'
-                        $lblValid.ForeColor   = [System.Drawing.Color]::LightGreen
-                        $btnInjectImp.Enabled = $true
-                    } else { throw (Get-AIOString 'errors.e530') }
-                } catch {
-                    $lblValid.Text        = Get-AIOString 'unattend.xml_invalid'
-                    $lblValid.ForeColor   = [System.Drawing.Color]::Salmon
-                    $btnInjectImp.Enabled = $false
+                    $xr = [System.Xml.XmlReader]::Create($sr, $xmlSettings)
+                    $check = New-Object System.Xml.XmlDocument
+                    $check.XmlResolver = $null
+                    $check.Load($xr)
+                } finally {
+                    if ($null -ne $xr) { $xr.Dispose() }
+                    if ($null -ne $sr) { $sr.Dispose() }
                 }
+
+                if ($check.DocumentElement -and $check.DocumentElement.LocalName -eq 'unattend') {
+                    $lblValid.Text        = Get-AIOString 'unattend.xml_valid'
+                    $lblValid.ForeColor   = [System.Drawing.Color]::LightGreen
+                    $btnInjectImp.Enabled = $true
+                } else { throw (Get-AIOString 'errors.e530') }
+            } catch {
+                $lblValid.Text        = Get-AIOString 'unattend.xml_invalid'
+                $lblValid.ForeColor   = [System.Drawing.Color]::Salmon
+                $btnInjectImp.Enabled = $false
             }
-        } finally {
-            $ofd.Dispose()
         }
     })
 
@@ -900,10 +899,38 @@ $specializeDeployBlock
         }
     })
 
+    $toolTip = if (Get-Command -Name 'New-AIOToolTip' -ErrorAction SilentlyContinue) { New-AIOToolTip } else { New-Object System.Windows.Forms.ToolTip }
+    $toolTip.SetToolTip($chkInteractiveUser, (Get-AIOString 'tips.unattend.chkInteractiveUser'))
+    $toolTip.SetToolTip($chkPassExpire, (Get-AIOString 'tips.unattend.chkPassExpire'))
+    $toolTip.SetToolTip($chkInteractiveLang, (Get-AIOString 'tips.unattend.chkInteractiveLang'))
+    $toolTip.SetToolTip($cmbSetupLang, (Get-AIOString 'tips.unattend.cmbSetupLang'))
+    $toolTip.SetToolTip($cmbSysLang, (Get-AIOString 'tips.unattend.cmbSysLang'))
+    $toolTip.SetToolTip($cmbKeyboard, (Get-AIOString 'tips.unattend.cmbKeyboard'))
+    $toolTip.SetToolTip($chkBypass, (Get-AIOString 'tips.unattend.chkBypass'))
+    $toolTip.SetToolTip($chkNet, (Get-AIOString 'tips.unattend.chkNet'))
+    $toolTip.SetToolTip($chkNRO, (Get-AIOString 'tips.unattend.chkNRO'))
+    $toolTip.SetToolTip($chkHideWifi, (Get-AIOString 'tips.unattend.chkHideWifi'))
+    $toolTip.SetToolTip($chkVisuals, (Get-AIOString 'tips.unattend.chkVisuals'))
+    $toolTip.SetToolTip($chkExt, (Get-AIOString 'tips.unattend.chkExt'))
+    $toolTip.SetToolTip($chkBloat, (Get-AIOString 'tips.unattend.chkBloat'))
+    $toolTip.SetToolTip($chkHidePS, (Get-AIOString 'tips.unattend.chkHidePS'))
+    $toolTip.SetToolTip($chkBitlocker, (Get-AIOString 'tips.unattend.chkBitlocker'))
+    $toolTip.SetToolTip($chkTelemetry, (Get-AIOString 'tips.unattend.chkTelemetry'))
+    $toolTip.SetToolTip($chkCortana, (Get-AIOString 'tips.unattend.chkCortana'))
+    $toolTip.SetToolTip($chkPowerPlan, (Get-AIOString 'tips.unattend.chkPowerPlan'))
+    $toolTip.SetToolTip($chkFastBoot, (Get-AIOString 'tips.unattend.chkFastBoot'))
+    $toolTip.SetToolTip($chkTaskbar, (Get-AIOString 'tips.unattend.chkTaskbar'))
+    $toolTip.SetToolTip($btnGen, (Get-AIOString 'tips.unattend.btnGen'))
+    $toolTip.SetToolTip($btnBrowse, (Get-AIOString 'tips.unattend.btnBrowse'))
+    $toolTip.SetToolTip($btnWiOS, (Get-AIOString 'tips.unattend.btnWiOS'))
+    $toolTip.SetToolTip($btnInjectImp, (Get-AIOString 'tips.unattend.btnInjectImp'))
+    if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $toolTip }
+
     # ------------------------------------------------------------------
     # Mostrar y limpiar
     # ------------------------------------------------------------------
     $form.ShowDialog() | Out-Null
+    if ($null -ne $toolTip) { $toolTip.Dispose() }
     $script:UnattendCompletedClose = $false
     $form.Dispose()
 }

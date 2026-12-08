@@ -82,12 +82,13 @@ function Write-AIOIndexLog {
 function Initialize-AIOIndexNativeReader {
     # Mismo patron que AIODeployNativeReader: callbacks C# a colas concurrentes.
     # Ningun scriptblock PowerShell ni control WinForms se ejecuta en callbacks .NET.
-    if ('AIOIndexNativeReaderV1' -as [type]) { return }
-    Add-Type -TypeDefinition @'
+    if (-not ('AIOIndexNativeReaderV1' -as [type])) {
+        Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 public sealed class AIOIndexNativeReaderV1 : IDisposable {
+    public static string ErrProcessStart = "No se pudo iniciar el proceso.";
     private readonly Process process;
     public readonly ConcurrentQueue<string> Output = new ConcurrentQueue<string>();
     public readonly ConcurrentQueue<string> Error = new ConcurrentQueue<string>();
@@ -101,7 +102,7 @@ public sealed class AIOIndexNativeReaderV1 : IDisposable {
         process.ErrorDataReceived += (sender, args) => { if (args.Data != null) Error.Enqueue(args.Data); };
     }
     public void Start() {
-        if (!process.Start()) throw new InvalidOperationException("No se pudo iniciar el proceso.");
+        if (!process.Start()) throw new InvalidOperationException(ErrProcessStart);
         process.BeginOutputReadLine(); process.BeginErrorReadLine();
     }
     public bool HasExited { get { return process.HasExited; } }
@@ -121,6 +122,8 @@ public sealed class AIOIndexNativeReaderV1 : IDisposable {
     public void Dispose() { process.Dispose(); }
 }
 '@
+    }
+    [AIOIndexNativeReaderV1]::ErrProcessStart = Get-AIOString 'integrar.err_process_start'
 }
 
 function Get-AIOIndexPercent {
@@ -136,11 +139,11 @@ function Update-AIOIndexNativeProgress {
     param([hashtable]$State, [string]$Line)
     if (-not $State) { return }
     $phase = ''; $key = ''
-    if ($Line -match '^\s*Archiving file data:') { $phase = 'Exportando datos'; $key = 'Archive' }
-    elseif ($Line -match '^\s*Verifying integrity of "([^"]+)":') { $phase = 'Comprobando integridad'; $key = 'Integrity:' + $Matches[1] }
-    elseif ($Line -match '^\s*Calculating integrity table for WIM:') { $phase = 'Generando tabla de integridad'; $key = 'IntegrityTable' }
-    elseif ($Line -match '^\s*Verifying file data:') { $phase = 'Verificando datos'; $key = 'VerifyData' }
-    elseif ($Line -match '^\s*\[.*\d+(?:[.,]\d+)?\s*%.*\]\s*$') { $phase = 'Progreso del motor'; $key = 'DismProgress' }
+    if ($Line -match '^\s*Archiving file data:') { $phase = Get-AIOString 'integrar.phase_archiving'; $key = 'Archive' }
+    elseif ($Line -match '^\s*Verifying integrity of "([^"]+)":') { $phase = Get-AIOString 'integrar.phase_verifying_integrity'; $key = 'Integrity:' + $Matches[1] }
+    elseif ($Line -match '^\s*Calculating integrity table for WIM:') { $phase = Get-AIOString 'integrar.phase_integrity_table'; $key = 'IntegrityTable' }
+    elseif ($Line -match '^\s*Verifying file data:') { $phase = Get-AIOString 'integrar.phase_verifying_data'; $key = 'VerifyData' }
+    elseif ($Line -match '^\s*\[.*\d+(?:[.,]\d+)?\s*%.*\]\s*$') { $phase = Get-AIOString 'integrar.phase_engine_progress'; $key = 'DismProgress' }
     else { return }
     $percents = @(Get-AIOIndexPercent $Line)
     if ($percents.Count -eq 0) { return }
@@ -169,7 +172,7 @@ function Invoke-AIOIndexNative {
     if ($State) {
         $State.NativePercent = -1.0; $State.NativePhaseKey = ''; $State.NativeActive = $true
         $State.NativeSucceeded = $false
-        $State.NativePhase = switch ($Arguments[0]) { 'export' { 'Preparando exportacion' } 'verify' { 'Preparando verificacion' } default { 'Leyendo metadatos' } }
+        $State.NativePhase = switch ($Arguments[0]) { 'export' { Get-AIOString 'integrar.phase_prep_export' } 'verify' { Get-AIOString 'integrar.phase_prep_verify' } default { Get-AIOString 'integrar.phase_read_meta' } }
     }
     try {
         if ($LogPath) { $logWriter = New-Object IO.StreamWriter($LogPath, $true, [Text.Encoding]::UTF8) }
@@ -242,7 +245,19 @@ function Read-AIOIndexCatalog {
                 SourceLength = $file.Length; SourceTicks = $file.LastWriteTimeUtc.Ticks
             }
         }
-    } finally { if ([IO.File]::Exists($xmlPath)) { [IO.File]::Delete($xmlPath) } }
+    } finally {
+        if ([IO.File]::Exists($xmlPath)) {
+            try {
+                [IO.File]::Delete($xmlPath)
+            } catch {
+                if ($LogPath) {
+                    try { Write-AIOIndexLog $LogPath ("No se pudo eliminar XML temporal '$xmlPath': $($_.Exception.Message)") } catch {}
+                } elseif (Get-Command -Name 'Write-Log' -ErrorAction SilentlyContinue) {
+                    try { Write-Log -LogLevel WARN -Message "IntegrarIndices: No se pudo eliminar XML temporal '$xmlPath': $($_.Exception.Message)" } catch {}
+                }
+            }
+        }
+    }
 }
 
 function Format-AIOIndexOutputName {
@@ -267,9 +282,9 @@ function Format-AIOIndexOutputName {
 function New-AIOIndexPlanEntry {
     param([object]$Image, [object[]]$Existing = @())
     $baseName = $Image.Name.Trim()
-    if (-not $baseName) { $baseName = 'Imagen ' + $Image.Index }
+    if (-not $baseName) { $baseName = Get-AIOString 'integrar.image_fallback_fmt' $Image.Index }
     $name = Format-AIOIndexOutputName $baseName $Image.Architecture
-    if (-not $name) { $baseName = 'Imagen ' + $Image.Index; $name = Format-AIOIndexOutputName $baseName $Image.Architecture }
+    if (-not $name) { $baseName = Get-AIOString 'integrar.image_fallback_fmt' $Image.Index; $name = Format-AIOIndexOutputName $baseName $Image.Architecture }
     $suffix = 2
     while (@($Existing | Where-Object { $_.Name -ieq $name }).Count) {
         $name = Format-AIOIndexOutputName $baseName $Image.Architecture $suffix; $suffix++
@@ -476,7 +491,7 @@ function Export-AIOIndexPlan {
         [void](Assert-AIOIndexPlan $Plan $dest)
         $catalogs = @{}
         foreach ($source in $sources) {
-            $State.Status = 'Validando fuente: ' + [IO.Path]::GetFileName($source)
+            $State.Status = Get-AIOString 'integrar.status_validating_src' ([IO.Path]::GetFileName($source))
             $catalogs[$source] = @(Read-AIOIndexCatalog $source $Engine $State $log)
         }
         foreach ($entry in $Plan) {
@@ -487,7 +502,7 @@ function Export-AIOIndexPlan {
         foreach ($entry in $Plan) {
             Assert-AIOIndexNotCancelled $State
             $position++
-            $State.Status = "Exportando $position de $($Plan.Count): $($entry.Name)"
+            $State.Status = Get-AIOString 'integrar.status_exporting_item' $position $Plan.Count $entry.Name
             $State.Progress = [int](80 * ($position - 1) / $Plan.Count)
             $argsList = @('export', "--compress=$Compression", '--check')
             if ($entry.Boot) { $argsList += '--boot' }
@@ -497,12 +512,12 @@ function Export-AIOIndexPlan {
             $metadataArgs = @(Get-AIOIndexMetadataArguments $entry $original)
             if ($metadataArgs.Count) {
                 Assert-AIOIndexNotCancelled $State
-                $State.Status = "Aplicando metadatos al indice $position de salida..."
+                $State.Status = Get-AIOString 'integrar.status_applying_meta' $position
                 Invoke-AIOIndexNative $Engine (@('info') + $metadataArgs + @('--', $pending, [string]$position)) $State $log
             }
         }
         $State.Progress = 85
-        $State.Status = 'Verificando todos los datos del WIM resultante...'
+        $State.Status = Get-AIOString 'integrar.status_verifying_wim'
         Invoke-AIOIndexNative $Engine @('verify', $pending) $State $log
         $result = @(Read-AIOIndexCatalog $pending $Engine $State $log)
         if ($result.Count -ne $Plan.Count) { throw (Get-AIOString 'errors.e297') }
@@ -522,11 +537,17 @@ function Export-AIOIndexPlan {
         # File.Move no reemplaza un archivo aparecido durante el trabajo. Mismo volumen.
         [IO.File]::Move($pending, $dest)
         $State.Progress = 100
-        $State.Status = 'WIM creado y verificado.'
+        $State.Status = Get-AIOString 'integrar.status_wim_verified'
         [pscustomobject]@{ Destination = $dest; Count = $Plan.Count; LogPath = $log }
     } finally {
         foreach ($handle in $locks) { $handle.Dispose() }
-        if ([IO.File]::Exists($pending)) { [IO.File]::Delete($pending) }
+        if ([IO.File]::Exists($pending)) {
+            try {
+                [IO.File]::Delete($pending)
+            } catch {
+                try { Write-AIOIndexLog $log ("No se pudo eliminar temporal pendiente '$pending': $($_.Exception.Message)") } catch {}
+            }
+        }
     }
 }
 
@@ -539,7 +560,7 @@ function Invoke-AIOIndexWork {
             $failures = New-Object Collections.ArrayList
             foreach ($path in $Payload.Paths) {
                 Assert-AIOIndexNotCancelled $State
-                $State.Status = 'Leyendo: ' + [IO.Path]::GetFileName($path)
+                $State.Status = Get-AIOString 'integrar.status_reading_file' ([IO.Path]::GetFileName($path))
                 try { foreach ($item in @(Read-AIOIndexCatalog $path $Engine $State)) { [void]$images.Add($item) } }
                 catch [OperationCanceledException] { throw }
                 catch { [void]$failures.Add($path + ': ' + $_.Exception.Message) }
@@ -725,7 +746,7 @@ function Show-AIOIndexIntegrator {
     # Igual que DeployVHD: paneles propios para que el progreso respete el tema oscuro.
     $progress = New-Object Windows.Forms.Panel
     $progress.Dock = 'Fill'; $progress.BackColor = [Drawing.Color]::FromArgb(50, 50, 50)
-    $progress.AccessibleName = 'Progreso de integracion'
+    $progress.AccessibleName = Get-AIOString 'integrar.acc_progress_name'
     $progressFill = New-Object Windows.Forms.Panel
     $progressFill.BackColor = [Drawing.Color]::LightGreen
     $progressFill.Width = 0; $progress.Controls.Add($progressFill)
@@ -741,7 +762,7 @@ function Show-AIOIndexIntegrator {
         } else {
             $progressFill.Left = 0
             $progressFill.Width = [int]($width * [Math]::Min(100, [Math]::Max(0, $ui.ProgressValue)) / 100)
-            $progress.AccessibleDescription = [string]$ui.ProgressValue + ' por ciento de las etapas'
+            $progress.AccessibleDescription = Get-AIOString 'integrar.acc_progress_desc' $ui.ProgressValue
         }
     }
     $progress.Add_Resize({ & $renderProgress })
@@ -751,7 +772,7 @@ function Show-AIOIndexIntegrator {
     $nativeStatus.ForeColor = [Drawing.Color]::Silver
     $nativeProgress = New-Object Windows.Forms.Panel
     $nativeProgress.Dock = 'Fill'; $nativeProgress.BackColor = [Drawing.Color]::FromArgb(50, 50, 50)
-    $nativeProgress.AccessibleName = 'Porcentaje de la fase actual del motor'
+    $nativeProgress.AccessibleName = Get-AIOString 'integrar.acc_native_name'
     $nativeFill = New-Object Windows.Forms.Panel
     $nativeFill.BackColor = [Drawing.Color]::DodgerBlue
     $nativeFill.Width = 0; $nativeProgress.Controls.Add($nativeFill)
@@ -771,7 +792,7 @@ function Show-AIOIndexIntegrator {
             $maximum = if ($ui.State -and $ui.State.NativeSucceeded) {100.0} else {99.9}
             $display = [Math]::Max(0, [Math]::Min($maximum, $value))
             $nativeFill.Width = [int][Math]::Floor($width * $display / 100)
-            $nativeProgress.AccessibleDescription = $display.ToString('0.0') + ' por ciento'
+            $nativeProgress.AccessibleDescription = Get-AIOString 'integrar.acc_native_desc' ($display.ToString('0.0'))
         }
     }
     $nativeProgress.Add_Resize({ & $renderNativeProgress })
@@ -833,7 +854,7 @@ function Show-AIOIndexIntegrator {
     }
     $startWork = {
         param([string]$Action, [object]$Payload)
-        $ui.State = [hashtable]::Synchronized(@{ Cancel = $false; Progress = 0; Status = 'Iniciando...'; LogPath = ''; NativePercent = -1.0; NativePhase = ''; NativePhaseKey = ''; NativeActive = $false; NativeSucceeded = $false })
+        $ui.State = [hashtable]::Synchronized(@{ Cancel = $false; Progress = 0; Status = (Get-AIOString 'integrar.status_starting'); LogPath = ''; NativePercent = -1.0; NativePhase = ''; NativePhaseKey = ''; NativeActive = $false; NativeSucceeded = $false })
         $ui.Action = $Action; $ui.Started = [Diagnostics.Stopwatch]::StartNew()
         $workerLang = if ($Script:AIOI18nActiveLanguage) { [string]$Script:AIOI18nActiveLanguage } elseif ($Script:UI_LANGUAGE) { [string]$Script:UI_LANGUAGE } else { 'auto' }
         $workerScript = {
@@ -886,7 +907,7 @@ function Show-AIOIndexIntegrator {
             $maximum = if ($ui.State.NativeSucceeded) {100.0} else {99.9}
             $percent = [Math]::Min($maximum, [double]$ui.State.NativePercent)
             $nativeStatus.Text = $ui.State.NativePhase + ': ' + $percent.ToString('0.0') + '%'
-            if ($ui.State.NativePercent -eq 100 -and $ui.State.NativeActive) { $nativeStatus.Text += ' (finalizando fase)' }
+            if ($ui.State.NativePercent -eq 100 -and $ui.State.NativeActive) { $nativeStatus.Text += (Get-AIOString 'integrar.phase_finishing_suffix') }
         } else {
             $nativeStatus.Text = Get-AIOString 'integrar.native_phase_wait' $ui.State.NativePhase
         }
@@ -903,7 +924,7 @@ function Show-AIOIndexIntegrator {
                 $nativeStatus.ForeColor = $status.ForeColor
                 $nativeStatus.Text = if ($answer.Cancelled) { Get-AIOString 'integrar.native_cancelled' } else { Get-AIOString 'integrar.native_stopped_err' }
                 $detail = $answer.Message
-                if ($answer.LogPath) { $detail += "`r`n`r`nRegistro: " + $answer.LogPath }
+                if ($answer.LogPath) { $detail += "`r`n`r`n" + (Get-AIOString 'integrar.log_path_prefix') + $answer.LogPath }
                 & $showError $detail
             } elseif ($answer.Action -eq 'Load') {
                 # Renovar todas las filas de cada fuente leida; puede haber perdido indices.
@@ -917,7 +938,7 @@ function Show-AIOIndexIntegrator {
                 $nativeStatus.Text = Get-AIOString 'integrar.native_read_done'
                 $status.ForeColor = if ($answer.Failures.Count) { [Drawing.Color]::Gold } else { [Drawing.Color]::LightGreen }
                 $status.Text = Get-AIOString 'integrar.status_catalog_count' $ui.Catalog.Count
-                if ($answer.Failures.Count) { & $showError ('No se pudieron leer estas fuentes:' + "`r`n`r`n" + ($answer.Failures -join "`r`n`r`n")) }
+                if ($answer.Failures.Count) { & $showError ((Get-AIOString 'integrar.err_read_sources_hdr') + "`r`n`r`n" + ($answer.Failures -join "`r`n`r`n")) }
             } else {
                 $ui.ProgressValue = 100
                 $ui.State.NativePercent = 100; $ui.State.NativeSucceeded = $true
@@ -938,12 +959,10 @@ function Show-AIOIndexIntegrator {
         }
     })
     $addSource.Add_Click({
-        $dialog = New-Object Windows.Forms.OpenFileDialog
-        $dialog.Title = Get-AIOString 'integrar.dialog_sources_title'; $dialog.Multiselect = $true
-        $dialog.Filter = Get-AIOString 'integrar.filter_wim_esd'; $dialog.CheckFileExists = $true
         try {
-            if ($dialog.ShowDialog($form) -eq 'OK') { & $startWork 'Load' @{ Paths = @($dialog.FileNames) } }
-        } catch { & $showError $_.Exception.Message } finally { $dialog.Dispose() }
+            $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Title (Get-AIOString 'integrar.dialog_sources_title') -Filter (Get-AIOString 'integrar.filter_wim_esd') -Multiselect -CheckFileExists $true -Owner $form
+            if ($dlgRes.Accepted -and $dlgRes.Paths.Count -gt 0) { & $startWork 'Load' @{ Paths = @($dlgRes.Paths) } }
+        } catch { & $showError $_.Exception.Message }
     })
     $clearSources.Add_Click({ $ui.Catalog.Clear(); & $refreshSources })
     $addEntries = {
@@ -1019,11 +1038,8 @@ function Show-AIOIndexIntegrator {
     })
     $clearPlan.Add_Click({ $ui.Plan.Clear(); & $refreshPlan })
     $browse.Add_Click({
-        $dialog = New-Object Windows.Forms.SaveFileDialog
-        $dialog.Filter = Get-AIOString 'integrar.wim_filter_short'; $dialog.DefaultExt = 'wim'; $dialog.AddExtension = $true
-        $dialog.FileName = 'install_integrado.wim'; $dialog.Title = Get-AIOString 'integrar.dialog_save_title'
-        try { if ($dialog.ShowDialog($form) -eq 'OK') { $destination.Text = $dialog.FileName } }
-        finally { $dialog.Dispose() }
+        $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'SaveFile' -Filter (Get-AIOString 'integrar.wim_filter_short') -DefaultExt 'wim' -AddExtension $true -FileName 'install_integrado.wim' -Title (Get-AIOString 'integrar.dialog_save_title') -Owner $form
+        if ($dlgRes.Accepted -and $dlgRes.Path) { $destination.Text = $dlgRes.Path }
     })
     $build.Add_Click({
         try {
@@ -1042,11 +1058,11 @@ function Show-AIOIndexIntegrator {
             & $startWork 'Build' @{ Plan = $plan; Destination = $dest; Compression = @('LZX','XPRESS','none')[$compression.SelectedIndex] }
         } catch { & $showError $_.Exception.Message }
     })
-    $cancel.Add_Click({ if ($ui.Worker) { $ui.State.Cancel = $true; $ui.State.Status = if ($ui.Action -eq 'Load') { 'Cancelando lectura de fuentes...' } else { 'Cancelando y retirando el temporal...' }; $cancel.Enabled = $false } })
+    $cancel.Add_Click({ if ($ui.Worker) { $ui.State.Cancel = $true; $ui.State.Status = if ($ui.Action -eq 'Load') { Get-AIOString 'integrar.status_cancelling_load' } else { Get-AIOString 'integrar.status_cancelling_build' }; $cancel.Enabled = $false } })
     $close.Add_Click({ $form.Close() })
     $form.Add_FormClosing({ param($sender, $e)
-        if ($ui.Worker) { $e.Cancel = $true; & $showError 'Hay una operacion en curso. Usa Cancelar proceso y espera a que termine antes de cerrar.' }
+        if ($ui.Worker) { $e.Cancel = $true; & $showError (Get-AIOString 'integrar.err_busy_close') }
     })
-    try { & $refreshPlan; $timer.Start(); [void]$form.ShowDialog() }
+    try { & $refreshPlan; $timer.Start(); if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $tips }; [void]$form.ShowDialog() }
     finally { $timer.Stop(); $timer.Dispose(); $tips.Dispose(); $form.Dispose(); if ($null -ne $formFont) { $formFont.Dispose() } }
 }

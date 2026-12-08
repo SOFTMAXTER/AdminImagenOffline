@@ -122,7 +122,7 @@
 $script:AIOUpdateNativeSystemDirectory = if (-not [Environment]::Is64BitProcess -and [Environment]::Is64BitOperatingSystem) { Join-Path $env:SystemRoot 'Sysnative' } else { Join-Path $env:SystemRoot 'System32' }
 $script:AIOUpdateSystemDismPath = Join-Path $script:AIOUpdateNativeSystemDirectory 'dism.exe'
 $script:AIOUpdateDismPath = $script:AIOUpdateSystemDismPath
-$script:AIOUpdateDismSource = 'Sistema'
+$script:AIOUpdateDismSource = if (Get-Command -Name Get-AIOString -ErrorAction SilentlyContinue) { Get-AIOString 'actualizaciones.dism_source_system' } else { 'Sistema' }
 $script:AIOUpdateAdkInfo = $null
 $script:AIOUpdateExpandPath = Join-Path $script:AIOUpdateNativeSystemDirectory 'expand.exe'
 $script:AIOUpdateSessionRoot = $null
@@ -189,21 +189,21 @@ $script:AIOUpdateCategoryOrder = @(
 )
 $script:AIOUpdateMetadataCategories = @('SSU', 'LCU', 'SafeOS', 'SecureBoot', 'ESU', 'Enablement', 'OS', 'DotNet', 'WinPE')
 $script:AIOUpdateProductNeutralCategories = @('SSU', 'LCU', 'SafeOS', 'SecureBoot', 'SetupDU', 'ESU', 'Enablement', 'DotNet', 'WinPE', 'Defender')
-$script:AIOUpdateInstallCategoryOrder = @('SSU', 'SecureBoot', 'OS', 'Enablement', 'ESU', 'LCU', 'DotNet')
-$script:AIOUpdateBootCategoryOrder = @('WinPE', 'Enablement', 'LCU')
+$script:AIOUpdateInstallCategoryOrder = @('SSU', 'SecureBoot', 'OS', 'ESU', 'LCU', 'Enablement', 'DotNet')
+$script:AIOUpdateBootCategoryOrder = @('WinPE', 'LCU', 'Enablement')
 $script:AIOUpdatePackageOrderRanks = [ordered]@{
     SSU = 10
     SecureBoot = 20
     OS = 30
     WinPE = 30
-    Enablement = 40
     ESU = 50
+    LCUCheckpoint = 55
     LCU = 60
+    Enablement = 65
     DotNet = 70
     SafeOS = 80
     Defender = 90
     SetupDU = 100
-    LCUCheckpoint = 55
     Default = 500
 }
 $script:AIOUpdateDisplayIdentityNames = @{
@@ -232,13 +232,13 @@ $script:AIOUpdateSemanticFamilyPatterns = [ordered]@{
     Defender = '(?i)(?:Defender|Security-Intelligence|MpEngine)'
 }
 $script:AIOUpdateNameFallbackClassifiers = @(
-    [pscustomobject]@{ Pattern = '(?i)NDP\d|DotNet|NetFx';                   Category = 'DotNet';     Reason = 'Nombre de paquete .NET; metadatos internos no concluyentes' },
-    [pscustomobject]@{ Pattern = '(?i)SafeOS|SafeOSDU|WinRE.*Update';          Category = 'SafeOS';     Reason = 'Nombre de paquete SafeOS/WinRE; metadatos internos no concluyentes' },
-    [pscustomobject]@{ Pattern = '(?i)^SSU[-_.]|Servicing[ _-]?Stack';         Category = 'SSU';        Reason = 'Nombre de paquete de pila de mantenimiento' },
-    [pscustomobject]@{ Pattern = '(?i)Enablement|Feature.?Update';              Category = 'Enablement'; Reason = 'Nombre de paquete de habilitacion' },
-    [pscustomobject]@{ Pattern = '(?i)defender-dism|mpam-fe|mpam-d';           Category = 'Defender';   Reason = 'Nombre de paquete de Microsoft Defender' },
-    [pscustomobject]@{ Pattern = '(?i)SetupDU|Setup.*Dynamic|Dynamic.*Setup';  Category = 'SetupDU';    Reason = 'Nombre de Setup Dynamic Update' },
-    [pscustomobject]@{ Pattern = '(?i)SecureBoot|FirmwareUpdate|DBXUpdate';    Category = 'SecureBoot'; Reason = 'Nombre de actualizacion Secure Boot' }
+    [pscustomobject]@{ Pattern = '(?i)NDP\d|DotNet|NetFx';                   Category = 'DotNet';     ReasonKey = 'actualizaciones.cls_fallback_dotnet' },
+    [pscustomobject]@{ Pattern = '(?i)SafeOS|SafeOSDU|WinRE.*Update';          Category = 'SafeOS';     ReasonKey = 'actualizaciones.cls_fallback_safeos' },
+    [pscustomobject]@{ Pattern = '(?i)^SSU[-_.]|Servicing[ _-]?Stack';         Category = 'SSU';        ReasonKey = 'actualizaciones.cls_fallback_ssu' },
+    [pscustomobject]@{ Pattern = '(?i)Enablement|Feature.?Update';              Category = 'Enablement'; ReasonKey = 'actualizaciones.cls_fallback_enablement' },
+    [pscustomobject]@{ Pattern = '(?i)defender-dism|mpam-fe|mpam-d';           Category = 'Defender';   ReasonKey = 'actualizaciones.cls_fallback_defender' },
+    [pscustomobject]@{ Pattern = '(?i)SetupDU|Setup.*Dynamic|Dynamic.*Setup';  Category = 'SetupDU';    ReasonKey = 'actualizaciones.cls_fallback_setupdu' },
+    [pscustomobject]@{ Pattern = '(?i)SecureBoot|FirmwareUpdate|DBXUpdate';    Category = 'SecureBoot'; ReasonKey = 'actualizaciones.cls_fallback_secureboot' }
 )
 $script:AIOUpdateAuxiliaryNamePatterns = @(
     '(?i)AggregatedMetadata.*\.cab$',
@@ -383,11 +383,22 @@ function Test-AIOUpdateWindows10EsuEraLcu {
     # Preferir evidencia declarativa del propio paquete. El umbral historico
     # se conserva solo como respaldo para paquetes que no exponen la dependencia
     # ESU de forma legible en los metadatos extraidos.
-    $esuProbe = @(
-        $Package.CbsOwnIdentities
-        $Package.CbsDependencies
-        $Package.CbsParents
-    ) -join "`n"
+    $probeParts = New-Object System.Collections.Generic.List[string]
+    $metaSource = if ($Package.PSObject.Properties['Metadata'] -and $null -ne $Package.Metadata) { $Package.Metadata } else { $Package }
+    foreach ($propName in @('CbsOwnIdentities', 'CbsDependencies', 'CbsParents')) {
+        $prop = $metaSource.PSObject.Properties[$propName]
+        if (-not $prop -and $metaSource -ne $Package) {
+            $prop = $Package.PSObject.Properties[$propName]
+        }
+        if ($prop -and $null -ne $prop.Value) {
+            foreach ($item in @($prop.Value)) {
+                if (-not [string]::IsNullOrWhiteSpace([string]$item)) {
+                    [void]$probeParts.Add([string]$item)
+                }
+            }
+        }
+    }
+    $esuProbe = $probeParts.ToArray() -join "`n"
     if ($esuProbe -match '(?i)(?:ExtendedSecurityUpdates|ExtendedSecurity|ESU[-_. ]?(?:Licens|Preparation)|Package_for_ESU)') {
         return $true
     }
@@ -659,7 +670,7 @@ function Initialize-AIOUpdateServicingEnvironment {
     $systemVersion = Get-AIOUpdateExecutableVersion -Path $script:AIOUpdateSystemDismPath
     $selectedPath = $script:AIOUpdateSystemDismPath
     $selectedVersion = $systemVersion
-    $selectedSource = 'Sistema'
+    $selectedSource = Get-AIOString 'actualizaciones.dism_source_system'
 
     if ($adkInfo.DismPath) {
         $preferAdk = -not (Test-Path -LiteralPath $selectedPath -PathType Leaf)
@@ -821,7 +832,7 @@ function Initialize-AIOUpdateTerminalState {
 
     $script:AIOUpdateLastTerminalState = [pscustomobject]@{
         Status               = 'NotStarted'
-        Phase                = 'Inicializacion'
+        Phase                = (Get-AIOString 'actualizaciones.phase_init')
         Message              = $null
         MediaRoot            = $null
         BackupRoot           = $null
@@ -830,7 +841,8 @@ function Initialize-AIOUpdateTerminalState {
         DiagnosticPath       = $null
         LogPath              = $null
         MediaMutationStarted = $false
-        RestorationStatus    = 'No requerida'
+        RestorationStatus    = (Get-AIOString 'actualizaciones.restore_status_none')
+        RestorationState     = 'None'
         CompletedTargets     = [object[]]@()
         ErrorLine            = $null
         ErrorCode            = $null
@@ -853,10 +865,10 @@ function Show-AIOUpdateTerminalSummary {
     if (-not [string]::IsNullOrWhiteSpace($Message)) { $state.Message = $Message }
 
     $title = switch ($Status) {
-        'Success'   { 'INTEGRACION COMPLETADA Y VERIFICADA' }
-        'Failed'    { 'INTEGRACION FINALIZADA CON ERROR' }
-        'Cancelled' { 'OPERACION CANCELADA' }
-        'Restored'  { 'RESTAURACION COMPLETADA Y VERIFICADA' }
+        'Success'   { Get-AIOString 'actualizaciones.term_title_success' }
+        'Failed'    { Get-AIOString 'actualizaciones.term_title_failed' }
+        'Cancelled' { Get-AIOString 'actualizaciones.term_title_cancelled' }
+        'Restored'  { Get-AIOString 'actualizaciones.term_title_restored' }
     }
     $color = switch ($Status) {
         'Success'   { 'Green' }
@@ -872,8 +884,10 @@ function Show-AIOUpdateTerminalSummary {
     if ($state.Phase) { Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.state_phase' $state.Phase) -ForegroundColor White }
     if ($state.MediaRoot) { Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.state_media' $state.MediaRoot) -ForegroundColor White }
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.state_mutated' ([bool]$state.MediaMutationStarted)) -ForegroundColor White
-    if ($Status -eq 'Failed' -or $state.RestorationStatus -ne 'No requerida') {
-        $restoreColor = if ($state.RestorationStatus -like 'Restaurado*') { 'Green' } elseif ($state.RestorationStatus -like 'Fallo*') { 'Red' } else { 'Yellow' }
+    $notRequiredText = Get-AIOString 'actualizaciones.restore_status_none'
+    $restorationState = if ($state.PSObject.Properties['RestorationState']) { [string]$state.RestorationState } else { '' }
+    if ($Status -eq 'Failed' -or ($state.RestorationStatus -ne $notRequiredText -and $state.RestorationStatus -ne 'No requerida')) {
+        $restoreColor = if ($restorationState -eq 'Restored' -or $state.RestorationStatus -like 'Restaurado*' -or $state.RestorationStatus -like 'Restored*') { 'Green' } elseif ($restorationState -eq 'Failed' -or $state.RestorationStatus -like 'Fallo*' -or $state.RestorationStatus -like 'Failed*') { 'Red' } else { 'Yellow' }
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.state_restore' $state.RestorationStatus) -ForegroundColor $restoreColor
     }
     if ($state.BackupRoot) { Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.state_backup' $state.BackupRoot) -ForegroundColor Gray }
@@ -960,19 +974,19 @@ function Get-AIOUpdateExitCodeText {
 
     $unsigned = Convert-AIOUpdateExitCodeToUInt32 -ExitCode $ExitCode
     switch ($unsigned) {
-        0          { return 'Operacion completada.' }
-        3010       { return 'Operacion completada; reinicio requerido.' }
-        2148468766 { return 'El paquete no es aplicable a esta imagen.' }
-        2148468771 { return 'El paquete requiere una pila de mantenimiento mas reciente.' }
-        2148468785 { return 'Falta un manifiesto o paquete prerrequisito.' }
-        2148468992 { return 'CBS no pudo procesar el paquete.' }
-        2147956499 { return 'El almacen de componentes quedo en un estado no mantenible (0x80073713). Revisa el orden y los prerrequisitos de los paquetes.' }
-        552        { return 'El MSU no pudo aplicar su archivo Unattend.xml (0x80070228). Puede ocurrir al procesar una LCU checkpoint desde una carpeta mezclada con otros MSU.' }
-        87         { return 'Parametro incorrecto. Revisa la salida y el registro de DISM para identificar la opcion o combinacion rechazada.' }
-        2147942487 { return 'Parametro incorrecto (HRESULT 0x80070057). Revisa la salida y el registro de DISM para identificar la opcion o combinacion rechazada.' }
-        2147942512 { return 'No hay espacio suficiente en el disco.' }
-        3242328343 { return 'El directorio de montaje ya esta en uso.' }
-        default    { return 'Error DISM no clasificado por el modulo.' }
+        0          { return (Get-AIOString 'actualizaciones.exit_0') }
+        3010       { return (Get-AIOString 'actualizaciones.exit_3010') }
+        2148468766 { return (Get-AIOString 'actualizaciones.exit_not_applicable') }
+        2148468771 { return (Get-AIOString 'actualizaciones.exit_need_ssu') }
+        2148468785 { return (Get-AIOString 'actualizaciones.exit_missing_prereq') }
+        2148468992 { return (Get-AIOString 'actualizaciones.exit_cbs_process') }
+        2147956499 { return (Get-AIOString 'actualizaciones.exit_cbs_corrupt') }
+        552        { return (Get-AIOString 'actualizaciones.exit_msu_unattend') }
+        87         { return (Get-AIOString 'actualizaciones.exit_invalid_param') }
+        2147942487 { return (Get-AIOString 'actualizaciones.exit_invalid_param_hr') }
+        2147942512 { return (Get-AIOString 'actualizaciones.exit_disk_full') }
+        3242328343 { return (Get-AIOString 'actualizaciones.exit_mount_in_use') }
+        default    { return (Get-AIOString 'actualizaciones.exit_unknown') }
     }
 }
 
@@ -1209,14 +1223,22 @@ function Get-AIOUpdateLocalesFromLangIniPath {
 
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
     $locales = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $currentSection = ''
     foreach ($line in @(Get-Content -LiteralPath $Path -ErrorAction Stop)) {
         $clean = ([string]$line).Trim()
         if ([string]::IsNullOrWhiteSpace($clean) -or $clean.StartsWith(';') -or $clean.StartsWith('#')) { continue }
-        foreach ($pattern in @(
-            '^\s*([a-z]{2,3}-[a-z0-9]{2,8}(?:-[a-z0-9]{2,8})?)\s*=',
-            '=\s*([a-z]{2,3}-[a-z0-9]{2,8}(?:-[a-z0-9]{2,8})?)\s*$'
-        )) {
-            if ($clean -match $pattern) { [void]$locales.Add($Matches[1]) }
+        if ($clean -match '^\[([^\]]+)\]') {
+            $currentSection = $Matches[1].Trim()
+            continue
+        }
+        if ($currentSection -ine 'Available UI Languages' -and $currentSection -ine 'Default UI Language') {
+            continue
+        }
+        if ($clean -match '^\s*([a-z]{2,3}-[a-z0-9]{2,8}(?:-[a-z0-9]{2,8})?)\s*(?:=|$)') {
+            [void]$locales.Add($Matches[1])
+        }
+        elseif ($currentSection -ieq 'Default UI Language' -and $clean -match '=\s*([a-z]{2,3}-[a-z0-9]{2,8}(?:-[a-z0-9]{2,8})?)\s*$') {
+            [void]$locales.Add($Matches[1])
         }
     }
     return [string[]]@($locales | ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique)
@@ -1271,6 +1293,7 @@ function Assert-AIOUpdateWorkspaceCapacity {
         [switch]$IncludeBootWim
     )
 
+    $spaceInsufficient = $false
     try {
         $installWim = Join-Path $MediaRoot 'sources\install.wim'
         $bootWim = Join-Path $MediaRoot 'sources\boot.wim'
@@ -1313,14 +1336,14 @@ function Assert-AIOUpdateWorkspaceCapacity {
         )
 
         if ($available -lt $required) {
-            throw ((
-                "Espacio insuficiente para la integracion offline. Requerido aproximado: {0:N2} GB; disponible: {1:N2} GB en {2}. " +
-                ("Estimacion usada: (WIM x {0}) + (actualizaciones x {1}) + {2:N2} GB de contingencia." -f $script:AIOUpdateCapacityPolicy.WimMultiplier, $script:AIOUpdateCapacityPolicy.PackageMultiplier, ([double]$script:AIOUpdateCapacityPolicy.ContingencyBytes / 1GB))
-            ) -f ($required / 1GB), ($available / 1GB), $driveRoot)
+            $requiredGbText = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:N2}', ($required / 1GB))
+            $availableGbText = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:N2}', ($available / 1GB))
+            $spaceInsufficient = $true
+            throw (Get-AIOString 'actualizaciones.err_workspace_space' $requiredGbText $driveRoot $availableGbText)
         }
     }
     catch {
-        if ($_.Exception.Message -match '^Espacio insuficiente para la integracion offline') { throw }
+        if ($spaceInsufficient) { throw }
         Write-AIOUpdateLog -Level WARN -Message "No se pudo completar el preflight de espacio de trabajo: $($_.Exception.Message)"
     }
 }
@@ -1385,7 +1408,8 @@ function New-AIOUpdatePreflightBackup {
     $records = New-Object System.Collections.Generic.List[object]
     $criticalNames = @('sources\install.wim', 'sources\boot.wim')
     $position = 0
-    Write-Progress -Activity 'Respaldo previo obligatorio' -Status ("0/{0} archivos verificados (0%)" -f $files.Count) -PercentComplete 0
+    $progPreflightAct = Get-AIOString 'actualizaciones.prog_preflight_act'
+    Write-Progress -Activity $progPreflightAct -Status (Get-AIOString 'actualizaciones.prog_preflight_status' 0 $files.Count 0) -PercentComplete 0
 
     try {
         foreach ($file in $files) {
@@ -1405,7 +1429,7 @@ function New-AIOUpdatePreflightBackup {
             }
 
             $percent = if ($files.Count -gt 0) { [math]::Min(100, [math]::Floor(($position * 100.0) / $files.Count)) } else { 100 }
-            Write-Progress -Activity 'Respaldo previo obligatorio' -Status ("{0}/{1} archivos verificados ({2}%)" -f $position, $files.Count, $percent) -PercentComplete $percent
+            Write-Progress -Activity $progPreflightAct -Status (Get-AIOString 'actualizaciones.prog_preflight_status' $position $files.Count $percent) -PercentComplete $percent
 
             [void]$records.Add([pscustomobject]@{
                 RelativePath     = $relative
@@ -1416,7 +1440,7 @@ function New-AIOUpdatePreflightBackup {
         }
     }
     finally {
-        Write-Progress -Activity 'Respaldo previo obligatorio' -Completed
+        Write-Progress -Activity $progPreflightAct -Completed
     }
 
     $filesIndexSha256 = Get-AIOUpdateFilesIndexSha256 -Records ([object[]]$records.ToArray())
@@ -1837,6 +1861,7 @@ function Invoke-AIOUpdateAtomicReplacement {
     $rollbackPath = $null
     $originalMoved = $false
     $replacementStarted = $false
+    $committed = $false
     try {
         if ($hadDestination) {
             $rollbackName = '.aio-rollback-' + [guid]::NewGuid().ToString('N') + '-' + [System.IO.Path]::GetFileName($Destination)
@@ -1853,8 +1878,24 @@ function Invoke-AIOUpdateAtomicReplacement {
             Copy-Item -LiteralPath $Source -Destination $Destination -Force -ErrorAction Stop
         }
         if ($Verifier) { & $Verifier $Destination }
+        $committed = $true
         if ($rollbackPath -and (Test-Path -LiteralPath $rollbackPath -PathType Leaf)) {
-            Remove-Item -LiteralPath $rollbackPath -Force -ErrorAction Stop
+            $rollbackRemoved = $false
+            $rollbackCleanupError = $null
+            for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                try {
+                    Remove-Item -LiteralPath $rollbackPath -Force -ErrorAction Stop
+                    $rollbackRemoved = $true
+                    break
+                }
+                catch {
+                    $rollbackCleanupError = $_
+                    if ($attempt -lt 2) { Start-Sleep -Milliseconds 150 }
+                }
+            }
+            if (-not $rollbackRemoved -and $rollbackCleanupError) {
+                Write-AIOUpdateLog -Level WARN -Message ("{0}: no se pudo eliminar el respaldo temporal '{1}': {2}" -f $Context, $rollbackPath, $rollbackCleanupError.Exception.Message)
+            }
         }
         return [pscustomobject]@{
             Success = $true; Destination = $Destination
@@ -1864,21 +1905,23 @@ function Invoke-AIOUpdateAtomicReplacement {
     catch {
         $replacementError = $_
         $restoreErrors = New-Object System.Collections.Generic.List[string]
-        if ($replacementStarted -and (Test-Path -LiteralPath $Destination -PathType Leaf)) {
-            try { Remove-Item -LiteralPath $Destination -Force -ErrorAction Stop }
-            catch { [void]$restoreErrors.Add($_.Exception.Message) }
-        }
-        if ($originalMoved) {
-            try {
-                if (-not (Test-Path -LiteralPath $rollbackPath -PathType Leaf)) { throw (Get-AIOString 'errors.e438' -FormatArgs @($rollbackPath)) }
-                Move-Item -LiteralPath $rollbackPath -Destination $Destination -Force -ErrorAction Stop
-                $originalMoved = $false
+        if (-not $committed) {
+            if ($replacementStarted -and (Test-Path -LiteralPath $Destination -PathType Leaf)) {
+                try { Remove-Item -LiteralPath $Destination -Force -ErrorAction Stop }
+                catch { [void]$restoreErrors.Add($_.Exception.Message) }
             }
-            catch { [void]$restoreErrors.Add($_.Exception.Message) }
-        }
-        if ($hadDestination -and -not $originalMoved -and $null -ne $original.AttributesValue -and (Test-Path -LiteralPath $Destination -PathType Leaf)) {
-            try { Set-AIOUpdateCopyFileAttributes -Path $Destination -Attributes ([System.IO.FileAttributes]$original.AttributesValue) }
-            catch { [void]$restoreErrors.Add($_.Exception.Message) }
+            if ($originalMoved) {
+                try {
+                    if (-not (Test-Path -LiteralPath $rollbackPath -PathType Leaf)) { throw (Get-AIOString 'errors.e438' -FormatArgs @($rollbackPath)) }
+                    Move-Item -LiteralPath $rollbackPath -Destination $Destination -Force -ErrorAction Stop
+                    $originalMoved = $false
+                }
+                catch { [void]$restoreErrors.Add($_.Exception.Message) }
+            }
+            if ($hadDestination -and -not $originalMoved -and $null -ne $original.AttributesValue -and (Test-Path -LiteralPath $Destination -PathType Leaf)) {
+                try { Set-AIOUpdateCopyFileAttributes -Path $Destination -Attributes ([System.IO.FileAttributes]$original.AttributesValue) }
+                catch { [void]$restoreErrors.Add($_.Exception.Message) }
+            }
         }
         $message = "${Context}: $($replacementError.Exception.Message)"
         if ($restoreErrors.Count -gt 0) { $message += " Restauracion incompleta; respaldo '$rollbackPath': $($restoreErrors -join ' | ')" }
@@ -1950,7 +1993,13 @@ function Read-AIOUpdatePreflightManifest {
         throw (Get-AIOString 'errors.e153')
     }
     $createdAt = [datetimeoffset]::MinValue
-    if (-not [datetimeoffset]::TryParse([string]$manifest.CreatedAt, [ref]$createdAt)) {
+    if ($manifest.CreatedAt -is [datetime]) {
+        $createdAt = [datetimeoffset]$manifest.CreatedAt
+    }
+    elseif ($manifest.CreatedAt -is [datetimeoffset]) {
+        $createdAt = $manifest.CreatedAt
+    }
+    elseif (-not [datetimeoffset]::TryParse([string]$manifest.CreatedAt, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$createdAt)) {
         throw (Get-AIOString 'errors.e150')
     }
     if (-not $manifest.Files -or @($manifest.Files).Count -eq 0) {
@@ -2150,7 +2199,8 @@ function Restore-AIOUpdatePreflightBackup {
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.restore_files' $records.Count) -ForegroundColor White
 
     $position = 0
-    Write-Progress -Activity 'Restaurando respaldo Preflight' -Status "0/$($records.Count) archivos restaurados (0%)" -PercentComplete 0
+    $progRestoreAct = Get-AIOString 'actualizaciones.prog_restore_act'
+    Write-Progress -Activity $progRestoreAct -Status (Get-AIOString 'actualizaciones.prog_restore_status' 0 $records.Count 0) -PercentComplete 0
 
     try {
         foreach ($record in $records) {
@@ -2179,7 +2229,7 @@ function Restore-AIOUpdatePreflightBackup {
                 }
             }.GetNewClosure()
 
-            [void](Invoke-AIOUpdateAtomicReplacement -Source $source -Destination $destination -Context "Restaurando $relative" -Verifier $verifier)
+            [void](Invoke-AIOUpdateAtomicReplacement -Source $source -Destination $destination -Context (Get-AIOString 'actualizaciones.ctx_restoring_file' $relative) -Verifier $verifier)
             Clear-AIOUpdateFileHashCache -Path $destination
             try {
                 (Get-Item -LiteralPath $destination -ErrorAction Stop).LastWriteTimeUtc = [datetime]$record.LastWriteTimeUtc
@@ -2193,10 +2243,10 @@ function Restore-AIOUpdatePreflightBackup {
             })
             
             $percent = if ($records.Count -gt 0) { [math]::Min(100, [math]::Floor(($position * 100.0) / $records.Count)) } else { 100 }
-            Write-Progress -Activity 'Restaurando respaldo Preflight' -Status ("{0}/{1} archivos restaurados ({2}%)" -f $position, $records.Count, $percent) -PercentComplete $percent
+            Write-Progress -Activity $progRestoreAct -Status (Get-AIOString 'actualizaciones.prog_restore_status' $position $records.Count $percent) -PercentComplete $percent
         }
     } finally {
-        Write-Progress -Activity 'Restaurando respaldo Preflight' -Completed
+        Write-Progress -Activity $progRestoreAct -Completed
     }
 
     $removedExtras = New-Object System.Collections.Generic.List[string]
@@ -2373,10 +2423,12 @@ function Invoke-AIOUpdateDism {
 
     $safeContext = ($Context -replace '[^A-Za-z0-9_.-]', '_')
     if ($safeContext.Length -gt 70) { $safeContext = $safeContext.Substring(0, 70) }
+    $isTempDismLog = $false
     $dismLog = if ($script:AIOUpdateSessionRoot) {
         Join-Path $script:AIOUpdateSessionRoot ("DISM_{0}_{1}.log" -f (Get-Date -Format 'HHmmssfff'), $safeContext)
     }
     else {
+        $isTempDismLog = $true
         Join-Path $env:TEMP ("AIO_DISM_{0}.log" -f [guid]::NewGuid().ToString('N'))
     }
 
@@ -2392,6 +2444,7 @@ function Invoke-AIOUpdateDism {
     }
     $explicitLogPaths = @($effectiveArguments | Where-Object { $_ -match '^/LogPath:' })
     if ($explicitLogPaths.Count -gt 0) {
+        $isTempDismLog = $false
         $dismLog = ([string]$explicitLogPaths[-1]).Substring(9)
     }
     else {
@@ -2410,7 +2463,26 @@ function Invoke-AIOUpdateDism {
     $process = $null
     $processStarted = $false
     $recoveredAfterCaptureError = $false
+    $dismSucceeded = $false
+    $tempLogState = @{ Preserved = $false; Path = $dismLog }
+    $preserveTempDismLog = {
+        if ($isTempDismLog -and -not $tempLogState.Preserved -and (Test-Path -LiteralPath $dismLog -PathType Leaf)) {
+            if ($script:logDir -and (Test-Path -LiteralPath $script:logDir -PathType Container)) {
+                $preservedPath = Join-Path $script:logDir ([System.IO.Path]::GetFileName($dismLog))
+                try {
+                    Copy-Item -LiteralPath $dismLog -Destination $preservedPath -Force -ErrorAction Stop
+                    if (Test-Path -LiteralPath $preservedPath -PathType Leaf) {
+                        $tempLogState.Path = $preservedPath
+                        $tempLogState.Preserved = $true
+                    }
+                }
+                catch {}
+            }
+        }
+        return $tempLogState.Path
+    }
 
+    try {
     try { 
         $startInfo = New-Object System.Diagnostics.ProcessStartInfo
         $startInfo.FileName = $script:AIOUpdateDismPath
@@ -2580,8 +2652,9 @@ function Invoke-AIOUpdateDism {
         }
 
         if (-not $recoveredAfterCaptureError) {
+            $reportedLogPath = & $preserveTempDismLog
             $prefix = if ($processStarted) { 'Error durante la ejecucion/captura de DISM' } else { 'No se pudo iniciar DISM' }
-            $message = Get-AIOString 'actualizaciones.dism_err_fmt' $prefix $Context $captureException.Exception.Message $dismLog
+            $message = Get-AIOString 'actualizaciones.dism_err_fmt' $prefix $Context $captureException.Exception.Message $reportedLogPath
             Write-AIOUpdateLog -Level ERROR -Message $message
             Add-AIOUpdateDismTranscriptLine -Line ("ERROR | {0}" -f $message)
             if (-not $NoThrow) { throw $message }
@@ -2592,7 +2665,7 @@ function Invoke-AIOUpdateDism {
                 ExitCode      = -1
                 UnsignedCode  = [uint32]4294967295
                 Output        = [string[]]($captured.ToArray())
-                LogPath       = $dismLog
+                LogPath       = $reportedLogPath
                 Context       = $Context
             }
         }
@@ -2609,6 +2682,7 @@ function Invoke-AIOUpdateDism {
     Add-AIOUpdateDismTranscriptLine -Line ("FIN | {0} | Codigo={1} | Hex=0x{2}" -f $Context, $exitCode, ('{0:X8}' -f $unsigned))
 
     if ($success) {
+        $dismSucceeded = $true
         $state = if ($notApplicable) { 'NotApplicable' } else { 'Success' }
         $level = if ($notApplicable) { 'WARN' } else { 'INFO' }
         Write-AIOUpdateLog -Level $level -Message "$Context finalizo con codigo $exitCode (0x$('{0:X8}' -f $unsigned))."
@@ -2623,16 +2697,17 @@ function Invoke-AIOUpdateDism {
         }
     }
 
+    $reportedLogPath = & $preserveTempDismLog
     $hexCode = '0x{0:X8}' -f $unsigned
     $description = Get-AIOUpdateExitCodeText -ExitCode $exitCode
-    $message = "$Context fallo. Codigo DISM: $exitCode ($hexCode). $description"
+    $message = (Get-AIOString 'actualizaciones.err_dism_failed' $Context $exitCode $hexCode) + " $description"
     # Las consultas Quiet pueden fallar antes de crear la sesion/diagnostico ZIP.
     # Conservar su detalle nativo tambien en Registro.log y en la excepcion.
     $nativeDetail = @($captured.ToArray() | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 12)
     if ($nativeDetail.Count -gt 0) {
-        $message += "`nSalida DISM:`n" + ($nativeDetail -join "`n")
+        $message += "`n" + (Get-AIOString 'actualizaciones.err_dism_output_lbl') + "`n" + ($nativeDetail -join "`n")
     }
-    $message += "`nRegistro DISM: $dismLog"
+    $message += "`n" + (Get-AIOString 'actualizaciones.err_dism_log_lbl') + " $reportedLogPath"
     Write-AIOUpdateLog -Level ERROR -Message $message
 
     if (-not $NoThrow) { throw $message }
@@ -2644,8 +2719,17 @@ function Invoke-AIOUpdateDism {
         ExitCode      = $exitCode
         UnsignedCode  = $unsigned
         Output        = [string[]]($captured.ToArray())
-        LogPath       = $dismLog
+        LogPath       = $reportedLogPath
         Context       = $Context
+    }
+    }
+    finally {
+        if ($isTempDismLog -and (Test-Path -LiteralPath $dismLog -PathType Leaf)) {
+            if (-not $dismSucceeded -and -not $tempLogState.Preserved) {
+                [void](& $preserveTempDismLog)
+            }
+            Remove-Item -LiteralPath $dismLog -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -3288,6 +3372,7 @@ function Expand-AIOUpdateWimContainerEntries {
                 "/ImageFile:$WimPath",
                 '/Index:1',
                 "/ApplyDir:$applyRoot",
+                "/ScratchDir:$ScratchRoot",
                 '/NoAcl:all'
             ) -Context "Extraccion de respaldo del contenedor WIM $([System.IO.Path]::GetFileName($WimPath))" -SuccessCodes @(0) -NoThrow -Quiet
 
@@ -3297,7 +3382,8 @@ function Expand-AIOUpdateWimContainerEntries {
                     '/Apply-Image',
                     "/ImageFile:$WimPath",
                     '/Index:1',
-                    "/ApplyDir:$applyRoot"
+                    "/ApplyDir:$applyRoot",
+                    "/ScratchDir:$ScratchRoot"
                 ) -Context "Extraccion de respaldo WIM sin /NoAcl $([System.IO.Path]::GetFileName($WimPath))" -SuccessCodes @(0) -NoThrow -Quiet
             }
 
@@ -4046,7 +4132,7 @@ function Get-AIOUpdatePackageCategory {
     )
 
     if (Test-AIOUpdateAuxiliaryPackageName -Name $File.Name) {
-        return [pscustomobject]@{ Category = 'Auxiliary'; Reason = 'Archivo auxiliar de paquetes divididos/CompDB'; Metadata = $null }
+        return [pscustomobject]@{ Category = 'Auxiliary'; Reason = (Get-AIOString 'actualizaciones.cls_aux_split'); Metadata = $null }
     }
 
     # Las subcarpetas conservan el papel de anulacion manual. En una carpeta
@@ -4057,7 +4143,7 @@ function Get-AIOUpdatePackageCategory {
         if ($explicit -in $script:AIOUpdateMetadataCategories) {
             $metadata = Expand-AIOUpdatePackageMetadata -File $File -ScratchRoot $ScratchRoot
         }
-        return [pscustomobject]@{ Category = $explicit; Reason = "Subcarpeta $explicit (anulacion manual)"; Metadata = $metadata }
+        return [pscustomobject]@{ Category = $explicit; Reason = (Get-AIOString 'actualizaciones.cls_subfolder' $explicit); Metadata = $metadata }
     }
 
     $metadata = Expand-AIOUpdatePackageMetadata -File $File -ScratchRoot $ScratchRoot
@@ -4086,7 +4172,7 @@ function Get-AIOUpdatePackageCategory {
     # incluidos en el mismo contenedor.
     if ($metadata.HasEnablementMum -or
         $identityProbe -match '(?i)(?:Microsoft-Windows-[^\r\n]*Enablement(?:-Package)?|Enablement[-_. ]?Package|Package_for_(?:Feature_?)?Enablement|Feature[-_. ]?Update[-_. ]?Enablement)') {
-        return [pscustomobject]@{ Category = 'Enablement'; Reason = 'MUM/identidad interna de paquete de habilitacion'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'Enablement'; Reason = (Get-AIOString 'actualizaciones.cls_enablement_mum'); Metadata = $metadata }
     }
 
     # La identidad principal declarada por update.mum es autoritativa. Una LCU
@@ -4110,18 +4196,18 @@ function Get-AIOUpdatePackageCategory {
     $hasSafeOsManifest = ($nameProbe -match '(?i)(?:_microsoft-windows-(?:sysreset|winpe_tools|winre-tools)_|rejuvenation).*\.manifest')
     if ($updateMumProbe -match $script:AIOUpdateIdentityPatterns.SafeOS -or
         ($hasSafeOsManifest -and -not $hasLcuIdentity)) {
-        return [pscustomobject]@{ Category = 'SafeOS'; Reason = 'update.mum o manifiestos exclusivos de SafeOS/WinRE'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'SafeOS'; Reason = (Get-AIOString 'actualizaciones.cls_safeos_mum'); Metadata = $metadata }
     }
 
     # RollupFix/RevisedFix gana sobre cualquier manifiesto de componente que
     # tambien viaje dentro de la acumulativa (NetFx, SecureBoot, etc.).
     if ($hasLcuIdentity) {
-        return [pscustomobject]@{ Category = 'LCU'; Reason = 'Identidad principal Package_for_RollupFix/RevisedFix en update.mum'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'LCU'; Reason = (Get-AIOString 'actualizaciones.cls_lcu_mum'); Metadata = $metadata }
     }
 
     # Una identidad Package_for_DotNetRollup si es autoritativa para .NET.
     if ($hasDotNetRollupIdentity) {
-        return [pscustomobject]@{ Category = 'DotNet'; Reason = 'Identidad principal Package_for_DotNetRollup en update.mum'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'DotNet'; Reason = (Get-AIOString 'actualizaciones.cls_dotnet_mum'); Metadata = $metadata }
     }
 
     # Un SSU puede incluir componentes ExtendedSecurityUpdates. Su identidad
@@ -4133,7 +4219,7 @@ function Get-AIOUpdatePackageCategory {
     ) -join "`n"
     if ($primaryCbsProbe -match $script:AIOUpdateIdentityPatterns.SSU -or
         $ssuRootProbe -match $script:AIOUpdateIdentityPatterns.SSU) {
-        return [pscustomobject]@{ Category = 'SSU'; Reason = 'Identidad principal Package_for_ServicingStack en update.mum'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'SSU'; Reason = (Get-AIOString 'actualizaciones.cls_ssu_mum'); Metadata = $metadata }
     }
 
     # Respaldo fuerte para paquetes combinados de actualizacion modernos: Microsoft publica los
@@ -4145,59 +4231,59 @@ function Get-AIOUpdatePackageCategory {
         $File.Name -match ("(?i)^Windows\d+\.0-KB\d+-$($script:AIOUpdateCanonicalPackageArchitecturePattern)\.msu$")
     )
     if ($isCanonicalWindowsLcuMsu) {
-        return [pscustomobject]@{ Category = 'LCU'; Reason = 'MSU acumulativo de Windows con nombre canonico; sin identidad principal de otra familia'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'LCU'; Reason = (Get-AIOString 'actualizaciones.cls_lcu_canonical'); Metadata = $metadata }
     }
 
     # Evidencias de componente NetFx solo se consideran cuando no existe una
     # identidad autoritativa LCU ni el patron canonico de un MSU acumulativo.
     if (($nameProbe -match '(?i)_netfx4.*\.manifest') -or
         ($identityProbe -match '(?i)Microsoft-Windows-NetFx|NDP\d')) {
-        return [pscustomobject]@{ Category = 'DotNet'; Reason = 'Evidencias internas de paquete .NET sin identidad LCU'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'DotNet'; Reason = (Get-AIOString 'actualizaciones.cls_dotnet_internal'); Metadata = $metadata }
     }
 
     if ($contentProbe -match '(?i)(?:ExtendedSecurityUpdates|ESU[-_. ]?(?:Licens|Preparation)|Licens[^\r\n]*ESU|Package_for_ESU)') {
-        return [pscustomobject]@{ Category = 'ESU'; Reason = 'Identidad interna de preparacion/licenciamiento ESU'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'ESU'; Reason = (Get-AIOString 'actualizaciones.cls_esu_internal'); Metadata = $metadata }
     }
 
     if (($nameProbe -match '(?i)_microsoft-windows-s.*boot-firmwareupdate_.*\.manifest') -and -not $hasLcuIdentity) {
-        return [pscustomobject]@{ Category = 'SecureBoot'; Reason = 'Manifiesto interno de actualizacion de firmware Secure Boot'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'SecureBoot'; Reason = (Get-AIOString 'actualizaciones.cls_secureboot_manifest'); Metadata = $metadata }
     }
 
     if ($updateMumProbe -match '(?i)LCUCompDB|PSFX|CumulativeUpdate') {
-        return [pscustomobject]@{ Category = 'LCU'; Reason = 'Metadatos internos de actualizacion acumulativa'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'LCU'; Reason = (Get-AIOString 'actualizaciones.cls_lcu_internal'); Metadata = $metadata }
     }
 
     if ($updateMumProbe -match $script:AIOUpdateIdentityPatterns.SSU -or
         $nameProbe -match '(?i)_microsoft-windows-servicingstack_.*\.manifest') {
-        return [pscustomobject]@{ Category = 'SSU'; Reason = 'Identidad interna de pila de mantenimiento'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'SSU'; Reason = (Get-AIOString 'actualizaciones.cls_ssu_internal'); Metadata = $metadata }
     }
 
     if ($contentProbe -match '(?i)defender-dism|mpam-fe|mpam-d|Microsoft-Windows-Defender') {
-        return [pscustomobject]@{ Category = 'Defender'; Reason = 'Contenido de Microsoft Defender'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'Defender'; Reason = (Get-AIOString 'actualizaciones.cls_defender_content'); Metadata = $metadata }
     }
 
     # WinPE se evalua despues de las familias mas especificas. Solo se acepta
     # cuando update.mum declara WinPE y no presenta una lista de ediciones OS.
     if ($updateMumProbe -match '(?i)WinPE' -and $updateMumProbe -notmatch '(?i)Edition\s*=|Edition"') {
-        return [pscustomobject]@{ Category = 'WinPE'; Reason = 'update.mum especifico de WinPE'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'WinPE'; Reason = (Get-AIOString 'actualizaciones.cls_winpe_mum'); Metadata = $metadata }
     }
 
     if (-not $metadata.HasMum -and $contentProbe -match '(?i)CompDB|AggregatedMetadata|DesktopDeployment') {
-        return [pscustomobject]@{ Category = 'Auxiliary'; Reason = 'Metadatos auxiliares de paquetes divididos/CompDB'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'Auxiliary'; Reason = (Get-AIOString 'actualizaciones.cls_aux_metadata'); Metadata = $metadata }
     }
 
     # Un solo bloque de respaldo por nombre cubre contenedores cuyos metadatos
     # estan encapsulados en WIM/PSF. Nunca tiene prioridad sobre CBS/update.mum.
     foreach ($classifier in $script:AIOUpdateNameFallbackClassifiers) {
         if ($File.Name -match [string]$classifier.Pattern) {
-            return [pscustomobject]@{ Category = [string]$classifier.Category; Reason = [string]$classifier.Reason; Metadata = $metadata }
+            return [pscustomobject]@{ Category = [string]$classifier.Category; Reason = (Get-AIOString ([string]$classifier.ReasonKey)); Metadata = $metadata }
         }
     }
 
     # Si un MSU llega hasta aqui, no tuvo identidad CBS suficiente ni coincide
     # con el patron canonico de acumulativa evaluado antes.
     if ($File.Extension -ieq '.msu') {
-        return [pscustomobject]@{ Category = 'Unknown'; Reason = 'MSU sin metadatos ni nombre suficientes para clasificacion segura'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'Unknown'; Reason = (Get-AIOString 'actualizaciones.cls_unknown_msu'); Metadata = $metadata }
     }
 
     # Un CAB sin update.mum solo se considera SetupDU cuando contiene varias
@@ -4212,16 +4298,16 @@ function Get-AIOUpdatePackageCategory {
             $script:AIOUpdateSetupSignalPatterns | Where-Object { $setupProbe -match $_ }
         ).Count
         if ($setupSignalCount -ge [int]$script:AIOUpdateMetadataPolicy.MinimumSetupSignals) {
-            return [pscustomobject]@{ Category = 'SetupDU'; Reason = "CAB sin update.mum con $setupSignalCount evidencias de Windows Setup"; Metadata = $metadata }
+            return [pscustomobject]@{ Category = 'SetupDU'; Reason = (Get-AIOString 'actualizaciones.cls_setupdu_signals' $setupSignalCount); Metadata = $metadata }
         }
-        return [pscustomobject]@{ Category = 'Unknown'; Reason = 'CAB sin update.mum y sin evidencias suficientes de SetupDU'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'Unknown'; Reason = (Get-AIOString 'actualizaciones.cls_unknown_cab'); Metadata = $metadata }
     }
 
     if ($metadata.HasMum) {
-        return [pscustomobject]@{ Category = 'OS'; Reason = 'Paquete CBS general de sistema operativo'; Metadata = $metadata }
+        return [pscustomobject]@{ Category = 'OS'; Reason = (Get-AIOString 'actualizaciones.cls_os_generic'); Metadata = $metadata }
     }
 
-    return [pscustomobject]@{ Category = 'Unknown'; Reason = 'No se encontraron metadatos suficientes para clasificar el paquete'; Metadata = $metadata }
+    return [pscustomobject]@{ Category = 'Unknown'; Reason = (Get-AIOString 'actualizaciones.cls_unknown_generic'); Metadata = $metadata }
 }
 
 
@@ -4277,12 +4363,7 @@ function Assert-AIOUpdateRepositorySupport {
     $completeMsu = @(Get-ChildItem -LiteralPath $root -Recurse -Filter '*.msu' -File -ErrorAction SilentlyContinue)
 
     if (($psf.Count -gt 0 -or $updateWims.Count -gt 0) -and $metadata.Count -gt 0 -and $completeMsu.Count -eq 0) {
-        $message = @"
-Se detecto un repositorio de actualizaciones dividido (WIM/PSF/CompDB) sin un MSU reconstruido.
-Este modulo no intenta aplicar esos fragmentos directamente porque produciria
-una imagen incompleta.
-"@
-        throw $message.Trim()
+        throw (Get-AIOString 'actualizaciones.err_repo_split' $root)
     }
 }
 
@@ -4552,10 +4633,10 @@ function Test-AIOUpdatePackageCompatibility {
     )
 
     if ($Package.Auxiliary) {
-        return [pscustomobject]@{ Compatible = $false; Reason = 'Archivo auxiliar' }
+        return [pscustomobject]@{ Compatible = $false; Reason = (Get-AIOString 'actualizaciones.compat_aux') }
     }
     if ($Package.PSObject.Properties['Installable'] -and -not [bool]$Package.Installable) {
-        return [pscustomobject]@{ Compatible = $false; Reason = "Paquete no instalable: $($Package.Reason)" }
+        return [pscustomobject]@{ Compatible = $false; Reason = (Get-AIOString 'actualizaciones.compat_not_installable' $Package.Reason) }
     }
 
     $targetArch = Convert-AIOUpdateArchitectureName -Architecture $Architecture
@@ -4567,19 +4648,19 @@ function Test-AIOUpdatePackageCompatibility {
     if ($hints.Count -gt 0 -and $targetArch -notin $hints) {
         return [pscustomobject]@{
             Compatible = $false
-            Reason = "Arquitectura del paquete: $($hints -join ', '); destino: $targetArch"
+            Reason = (Get-AIOString 'actualizaciones.compat_arch' ($hints -join ', ') $targetArch)
         }
     }
 
     $product = [string]$Package.ProductHint
     if ($product -eq 'Windows10' -and $Build -ge [int]$script:AIOUpdatePolicy.Windows11FirstBuild) {
-        return [pscustomobject]@{ Compatible = $false; Reason = "Paquete Windows 10 para una imagen build $Build" }
+        return [pscustomobject]@{ Compatible = $false; Reason = (Get-AIOString 'actualizaciones.compat_win10_on_11' $Build) }
     }
     if ($product -eq 'Windows11' -and $Build -lt [int]$script:AIOUpdatePolicy.Windows11FirstBuild) {
-        return [pscustomobject]@{ Compatible = $false; Reason = "Paquete Windows 11 para una imagen build $Build" }
+        return [pscustomobject]@{ Compatible = $false; Reason = (Get-AIOString 'actualizaciones.compat_win11_on_10' $Build) }
     }
     if ($product -eq 'Server' -and $ImageName -and $ImageName -notmatch '(?i)Server|Azure Stack HCI') {
-        return [pscustomobject]@{ Compatible = $false; Reason = 'Paquete orientado a Windows Server' }
+        return [pscustomobject]@{ Compatible = $false; Reason = (Get-AIOString 'actualizaciones.compat_server_only') }
     }
 
     $explicitEditionHints = @(
@@ -4595,7 +4676,7 @@ function Test-AIOUpdatePackageCompatibility {
         if ($targetEditions.Count -gt 0 -and @($explicitEditionHints | Where-Object { $_ -in $targetEditions }).Count -eq 0) {
             return [pscustomobject]@{
                 Compatible = $false
-                Reason = "Edicion no aplicable: paquete $($explicitEditionHints -join ', '); imagen $ImageName"
+                Reason = (Get-AIOString 'actualizaciones.compat_edition' ($explicitEditionHints -join ', ') $ImageName)
             }
         }
     }
@@ -4608,7 +4689,7 @@ function Test-AIOUpdatePackageCompatibility {
     # Las relaciones dinamicas de Enablement se conservan para verificar la
     # version final, pero nunca para descartar preventivamente un paquete valido.
 
-    return [pscustomobject]@{ Compatible = $true; Reason = 'Compatible' }
+    return [pscustomobject]@{ Compatible = $true; Reason = (Get-AIOString 'actualizaciones.compat_ok') }
 }
 
 function Get-AIOUpdateCompatiblePackages {
@@ -4631,7 +4712,7 @@ function Get-AIOUpdateCompatiblePackages {
             [void]$compatible.Add($package)
         }
         elseif (-not $Quiet) {
-            Write-AIOUpdateWrappedHost "   [INCOMPATIBLE] $($package.Name): $($test.Reason)" -ForegroundColor DarkYellow
+            Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.compat_incompat_row' $package.Name $test.Reason) -ForegroundColor DarkYellow
             Write-AIOUpdateLog -Level WARN -Message "Paquete omitido por incompatibilidad: $($package.Name). $($test.Reason)"
         }
     }
@@ -4943,6 +5024,41 @@ function Set-AIOUpdateCopyFileAttributes {
     }
 }
 
+function Test-AIOUpdateSddlEquivalent {
+    [CmdletBinding()]
+    param(
+        [AllowNull()][string]$Current,
+        [AllowNull()][string]$Expected
+    )
+
+    if ([string]::Equals($Current, $Expected, [System.StringComparison]::Ordinal)) { return $true }
+    if ([string]::IsNullOrWhiteSpace($Current) -or [string]::IsNullOrWhiteSpace($Expected)) { return $false }
+
+    $pattern = '^(?<og>(?:O:.*?(?=G:|D:|S:|$))?(?:G:.*?(?=D:|S:|$))?)(?:(?<dsec>D:)(?<dflags>[A-Z_]*)(?<daces>.*?)(?=S:(?:[A-Z_]*(?:\(|$))|$))?(?:(?<ssec>S:)(?<sflags>[A-Z_]*)(?<saces>.*))?$'
+    $m1 = [regex]::Match($Current, $pattern)
+    $m2 = [regex]::Match($Expected, $pattern)
+    if (-not $m1.Success -or -not $m2.Success) { return $false }
+
+    $norm = {
+        param($m)
+        $sb = New-Object System.Text.StringBuilder
+        [void]$sb.Append($m.Groups['og'].Value)
+        if ($m.Groups['dsec'].Success) {
+            $df = $m.Groups['dflags'].Value
+            if ($df -cne 'NO_ACCESS_CONTROL') { $df = $df -replace 'AI|AR', '' }
+            [void]$sb.Append('D:').Append($df).Append($m.Groups['daces'].Value)
+        }
+        if ($m.Groups['ssec'].Success) {
+            $sf = $m.Groups['sflags'].Value
+            if ($sf -cne 'NO_ACCESS_CONTROL') { $sf = $sf -replace 'AI|AR', '' }
+            [void]$sb.Append('S:').Append($sf).Append($m.Groups['saces'].Value)
+        }
+        return $sb.ToString()
+    }
+
+    return ((& $norm $m1) -ceq (& $norm $m2))
+}
+
 function Restore-AIOUpdateCopyFileSecurity {
     [CmdletBinding()]
     param(
@@ -4964,7 +5080,8 @@ function Restore-AIOUpdateCopyFileSecurity {
     # propietario TrustedInstaller como alternativa a la identidad original.
     try {
         $current = Get-Acl -LiteralPath $Path -ErrorAction Stop
-        if ($current.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access) -cne $Original.AccessSddl) {
+        $currentAccessSddl = $current.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
+        if (-not (Test-AIOUpdateSddlEquivalent -Current $currentAccessSddl -Expected $Original.AccessSddl)) {
             $restoreAcl = New-Object System.Security.AccessControl.FileSecurity
             $restoreAcl.SetSecurityDescriptorSddlForm($Original.Sddl, [System.Security.AccessControl.AccessControlSections]::Access)
             Set-Acl -LiteralPath $Path -AclObject $restoreAcl -ErrorAction Stop
@@ -4973,7 +5090,7 @@ function Restore-AIOUpdateCopyFileSecurity {
     catch { [void]$failures.Add("DACL: $($_.Exception.Message)") }
     try {
         $restored = Get-AIOUpdateFileAccessSnapshot -Path $Path
-        if ($restored.OwnerSid -ne $Original.OwnerSid -or $restored.Sddl -cne $Original.Sddl) {
+        if ($restored.OwnerSid -ne $Original.OwnerSid -or -not (Test-AIOUpdateSddlEquivalent -Current $restored.Sddl -Expected $Original.Sddl)) {
             throw (Get-AIOString 'errors.e308')
         }
     }
@@ -5125,7 +5242,7 @@ function Remove-AIOUpdateWinPERejuv {
             '/Remove-Package',
             "/PackageName:$packageName",
             "/ScratchDir:$ScratchPath"
-        ) -Context "Boot: retirando WinPE-Rejuv" -AllowNotApplicable
+        ) -Context (Get-AIOString 'actualizaciones.ctx_boot_remove_rejuv') -AllowNotApplicable
 
         $postRemovalInventory = @(Get-AIOUpdateMountedPackageInventory -MountPath $MountPath -Strict)
         $exactEntries = @(
@@ -5145,7 +5262,7 @@ function Remove-AIOUpdateWinPERejuv {
                 }
         )
         $removalVerified = ($blockingStates.Count -eq 0)
-        $stateText = if ($states.Count -eq 0) { 'Ausente' } else { $states -join ', ' }
+        $stateText = if ($states.Count -eq 0) { Get-AIOString 'actualizaciones.state_absent' } else { $states -join ', ' }
 
         $rejuvArchitecturePattern = (@($script:AIOUpdateArchitectureCatalog | ForEach-Object { [regex]::Escape([string]$_.AdkFolder) }) | Sort-Object -Unique) -join '|'
         $isNeutralRejuv = ($packageName -match ("(?i)~(?:$rejuvArchitecturePattern)~~"))
@@ -5346,7 +5463,7 @@ function Rebuild-AIOUpdateWim {
         if ($Bootable -and [int]$image.ImageIndex -eq $bootableIndex) {
             $arguments += '/Bootable'
         }
-        [void](Invoke-AIOUpdateDism -Arguments $arguments -Context "Reconstruyendo $leaf indice $($image.ImageIndex)")
+        [void](Invoke-AIOUpdateDism -Arguments $arguments -Context (Get-AIOString 'actualizaciones.ctx_rebuilding_wim' $leaf $image.ImageIndex))
     }
 
     $rebuilt = @(Get-AIOUpdateImageMetadata -ImagePath $temp | Sort-Object ImageIndex)
@@ -5474,9 +5591,10 @@ function Get-AIOUpdatePackageInventory {
 
     $inventory = New-Object System.Collections.Generic.List[object]
     $position = 0
+    $progClassifyAct = Get-AIOString 'actualizaciones.prog_classify_act'
     try {
         foreach ($file in $files) {
-            Write-Progress -Activity 'Clasificando actualizaciones' -Status "$position de $($files.Count) procesados; actual: $($file.Name)" -PercentComplete ([int][math]::Floor(($position * 100.0) / [math]::Max(1, $files.Count)))
+            Write-Progress -Activity $progClassifyAct -Status (Get-AIOString 'actualizaciones.prog_classify_cur' $position $files.Count $file.Name) -PercentComplete ([int][math]::Floor(($position * 100.0) / [math]::Max(1, $files.Count)))
             $metadataTimer = [System.Diagnostics.Stopwatch]::StartNew()
             Write-AIOUpdateLog -Level INFO -Message "Iniciando lectura de metadatos: $($file.Name)."
             $classification = Get-AIOUpdatePackageCategory -File $file -RepositoryRoot $resolvedRoot -ScratchRoot $ScratchRoot
@@ -5546,10 +5664,10 @@ function Get-AIOUpdatePackageInventory {
                 IdentityHints = [string[]]$identityHints
             })
             $position++
-            Write-Progress -Activity 'Clasificando actualizaciones' -Status "$position de $($files.Count) procesados: $($file.Name)" -PercentComplete ([int][math]::Floor(($position * 100.0) / [math]::Max(1, $files.Count)))
+            Write-Progress -Activity $progClassifyAct -Status (Get-AIOString 'actualizaciones.prog_classify_done' $position $files.Count $file.Name) -PercentComplete ([int][math]::Floor(($position * 100.0) / [math]::Max(1, $files.Count)))
         }
     } finally {
-        Write-Progress -Activity 'Clasificando actualizaciones' -Completed
+        Write-Progress -Activity $progClassifyAct -Completed
     }
 
     $resultInventory = [object[]]($inventory.ToArray())
@@ -5680,21 +5798,20 @@ function Select-AIOUpdateInstallIndexes {
     }
 
     while ($true) {
-        $answer = (Read-Host (Get-AIOString 'actualizaciones.indexes_prompt')).Trim()
+        $answer = ([string](Read-Host (Get-AIOString 'actualizaciones.indexes_prompt'))).Trim()
         if ($answer -eq 'T') {
             return @($Images | ForEach-Object { [int]$_.ImageIndex })
         }
 
-        $requested = @(
-            $answer -split '[,; ]+' |
-                Where-Object { $_ -match '^\d+$' } |
-                ForEach-Object { [int]$_ } |
-                Sort-Object -Unique
-        )
-        $valid = @($Images | ForEach-Object { [int]$_.ImageIndex })
-        $invalid = @($requested | Where-Object { $_ -notin $valid })
-        if ($requested.Count -gt 0 -and $invalid.Count -eq 0) {
-            return $requested
+        $tokens = @($answer -split '[,; ]+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $badTokens = @($tokens | Where-Object { $_ -notmatch '^\d+$' })
+        if ($tokens.Count -gt 0 -and $badTokens.Count -eq 0) {
+            $requested = @($tokens | ForEach-Object { [int]$_ } | Sort-Object -Unique)
+            $valid = @($Images | ForEach-Object { [int]$_.ImageIndex })
+            $invalid = @($requested | Where-Object { $_ -notin $valid })
+            if ($requested.Count -gt 0 -and $invalid.Count -eq 0) {
+                return $requested
+            }
         }
 
         Write-Host (Get-AIOString 'actualizaciones.indexes_invalid') -ForegroundColor Red
@@ -5796,7 +5913,7 @@ function Test-AIOUpdatePackageCompatibleWithImages {
         if ($lastTest.Compatible) { return $lastTest }
     }
     if ($null -ne $lastTest) { return $lastTest }
-    return [pscustomobject]@{ Compatible = $false; Reason = 'Sin imagenes seleccionadas' }
+    return [pscustomobject]@{ Compatible = $false; Reason = (Get-AIOString 'actualizaciones.compat_no_images') }
 }
 
 # Preparacion ESU offline mediante un perfil de componente versionado.
@@ -5866,8 +5983,8 @@ function Get-AIOUpdateEsuCompatibilityAssessment {
     $ssuVersions = @($CompatiblePackages | Where-Object { $_.Category -eq 'SSU' } | ForEach-Object { [string]$_.Version } | Sort-Object -Unique)
     $state = if ($lcus.Count -eq 0) { 'NotRequired' } else { 'RequiresValidation' }
     $reason = switch ($state) {
-        'NotRequired' { 'Sin LCU de la etapa ESU en la selección compatible.' }
-        default { 'El perfil admite esta arquitectura.' }
+        'NotRequired' { Get-AIOString 'actualizaciones.esu_assess_not_req' }
+        default { Get-AIOString 'actualizaciones.esu_assess_arch_ok' }
     }
     [pscustomobject]@{
         Index = [int]$Image.ImageIndex; ImageName = [string]$Image.ImageName
@@ -6042,6 +6159,7 @@ function Invoke-AIOUpdateEsuHiveSession {
     $roots = @{}
     $base = $null
     $privileges = $null
+    $bodyFailed = $false
     try {
         $privileges = New-Object AIOUpdate.EsuPrivilegeScope
         $view = if ([Environment]::Is64BitOperatingSystem) { [Microsoft.Win32.RegistryView]::Registry64 } else { [Microsoft.Win32.RegistryView]::Registry32 }
@@ -6065,13 +6183,44 @@ function Invoke-AIOUpdateEsuHiveSession {
         }
         & $Action $roots.SOFTWARE $roots.COMPONENTS
     }
+    catch {
+        $bodyFailed = $true
+        throw
+    }
     finally {
-        foreach ($root in $roots.Values) { if ($root) { $root.Dispose() } }
-        if ($base) { $base.Dispose() }
-        $closed = Close-AIOUpdateEsuHives -MountPath $MountPath
-        if ($privileges) { $privileges.Dispose() }
-        if (-not $closed) { throw (Get-AIOString 'errors.e077') }
-        if ($VerifyOnly -and (Test-Path -LiteralPath $copyRoot)) { Remove-Item -LiteralPath $copyRoot -Recurse -Force -ErrorAction Stop }
+        foreach ($root in $roots.Values) {
+            if ($root) {
+                try { $root.Dispose() }
+                catch { Write-AIOUpdateLog -Level WARN -Message ("ESU: error al liberar clave de registro: {0}" -f $_.Exception.Message) }
+            }
+        }
+        if ($base) {
+            try { $base.Dispose() }
+            catch { Write-AIOUpdateLog -Level WARN -Message ("ESU: error al liberar clave base de registro: {0}" -f $_.Exception.Message) }
+        }
+        $closed = $false
+        try { $closed = Close-AIOUpdateEsuHives -MountPath $MountPath }
+        catch { Write-AIOUpdateLog -Level WARN -Message ("ESU: error al descargar colmenas: {0}" -f $_.Exception.Message) }
+        if ($privileges) {
+            try { $privileges.Dispose() }
+            catch { Write-AIOUpdateLog -Level WARN -Message ("ESU: error al restaurar privilegios: {0}" -f $_.Exception.Message) }
+        }
+        if ($VerifyOnly -and (Test-Path -LiteralPath $copyRoot)) {
+            try { Remove-Item -LiteralPath $copyRoot -Recurse -Force -ErrorAction Stop }
+            catch {
+                Write-AIOUpdateLog -Level WARN -Message ("ESU: no se pudo eliminar el directorio temporal '{0}': {1}" -f $copyRoot, $_.Exception.Message)
+                if (-not $bodyFailed -and $closed) { throw }
+            }
+        }
+        if (-not $closed) {
+            $hiveErr = Get-AIOString 'errors.e077'
+            if ($bodyFailed) {
+                Write-AIOUpdateLog -Level ERROR -Message $hiveErr
+            }
+            else {
+                throw $hiveErr
+            }
+        }
     }
 }
 
@@ -6130,7 +6279,7 @@ function Get-AIOUpdateEsuPreparationDiagnostic {
                 if ($branch) { $activeVersion = [string]$branch.GetValue('') }
             }
         }
-        $state = 'Clean'; $reason = 'Sin manifiesto ni registro del perfil y sin una rama Winners existente.'
+        $state = 'Clean'; $reason = Get-AIOString 'actualizaciones.esu_diag_clean'
         $complete = $false
         if ($actualHash -eq $Descriptor.Hash) {
             foreach ($foundationValue in $FoundationValues) {
@@ -6139,19 +6288,19 @@ function Get-AIOUpdateEsuPreparationDiagnostic {
         }
         $parsedVersion = [version]'0.0'
         if ($complete) {
-            $state = 'AlreadyPrepared'; $reason = 'Manifiesto, hash, identidad, Foundation y Winners coinciden con el perfil.'
+            $state = 'AlreadyPrepared'; $reason = Get-AIOString 'actualizaciones.esu_diag_prepared'
         }
         elseif ($manifestPresent -and $actualHash -ne $Descriptor.Hash) {
-            $state = 'DifferentComponent'; $reason = 'Manifiesto de la misma identidad con contenido distinto; no se sobrescribirá.'
+            $state = 'DifferentComponent'; $reason = Get-AIOString 'actualizaciones.esu_diag_diff_manifest'
         }
         elseif ([version]::TryParse($activeVersion, [ref]$parsedVersion) -and $parsedVersion -gt [version]$Descriptor.Version) {
-            $state = 'NewerComponent'; $reason = 'Existe un componente preferido más reciente; no se degradará.'
+            $state = 'NewerComponent'; $reason = Get-AIOString 'actualizaciones.esu_diag_newer'
         }
         elseif ($activeVersion -and $activeVersion -ne $Descriptor.Version) {
-            $state = 'DifferentComponent'; $reason = 'Winners selecciona otra versión o un valor no reconocido; requiere revisión antes de modificar.'
+            $state = 'DifferentComponent'; $reason = Get-AIOString 'actualizaciones.esu_diag_diff_winner'
         }
         elseif ($manifestPresent -or $null -ne $component -or $null -ne $winner) {
-            $state = 'IncompletePreparation'; $reason = 'El estado del perfil es parcial o inconsistente; no se reparará automáticamente.'
+            $state = 'IncompletePreparation'; $reason = Get-AIOString 'actualizaciones.esu_diag_incomplete'
         }
         [pscustomobject]@{
             ProfileId = $Descriptor.ProfileId; State = $state
@@ -6173,6 +6322,7 @@ function Write-AIOUpdateEsuManifest {
     $sddl = $acl.GetSecurityDescriptorSddlForm($sections)
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     $touched = $false
+    $bodyFailed = $false
     try {
         try { [IO.File]::WriteAllBytes($Path, $Bytes) }
         catch [UnauthorizedAccessException] {
@@ -6182,6 +6332,10 @@ function Write-AIOUpdateEsuManifest {
             [IO.File]::WriteAllBytes($Path, $Bytes)
         }
     }
+    catch {
+        $bodyFailed = $true
+        throw
+    }
     finally {
         if ($touched) {
             $errors = @()
@@ -6190,9 +6344,18 @@ function Write-AIOUpdateEsuManifest {
                 $restore = New-Object Security.AccessControl.DirectorySecurity
                 $restore.SetSecurityDescriptorSddlForm($sddl, [Security.AccessControl.AccessControlSections]::Access)
                 Set-Acl -LiteralPath $parent -AclObject $restore -ErrorAction Stop
-                if ((Get-Acl -LiteralPath $parent).GetSecurityDescriptorSddlForm($sections) -cne $sddl) { throw (Get-AIOString 'errors.e184') }
+                $restoredParentSddl = (Get-Acl -LiteralPath $parent).GetSecurityDescriptorSddlForm($sections)
+                if (-not (Test-AIOUpdateSddlEquivalent -Current $restoredParentSddl -Expected $sddl)) { throw (Get-AIOString 'errors.e184') }
             } catch { $errors += $_.Exception.Message }
-            if ($errors.Count) { throw (Get-AIOString 'errors.e075' -FormatArgs @(($errors -join ' | '))) }
+            if ($errors.Count) {
+                $aclMessage = Get-AIOString 'errors.e075' -FormatArgs @(($errors -join ' | '))
+                if ($bodyFailed) {
+                    Write-AIOUpdateLog -Level ERROR -Message $aclMessage
+                }
+                else {
+                    throw $aclMessage
+                }
+            }
         }
     }
 }
@@ -6255,7 +6418,7 @@ function Invoke-AIOUpdateWindows10EsuPreparation {
         [pscustomobject]@{ State='EsuPrepared'; Performed=$true }
     }
     Add-AIOUpdateMaintenanceRecord -Context $Context -State $result.State -Performed $result.Performed `
-        -Reason "Perfil $($descriptor.ProfileId); componente ESU $($descriptor.Version), $($descriptor.Architecture); SHA256=$($descriptor.Hash). Metodo offline experimental; no acredita licencia/activacion ESU. Requiere validacion en Windows."
+        -Reason (Get-AIOString 'actualizaciones.esu_maint_prep' $descriptor.ProfileId $descriptor.Version $descriptor.Architecture $descriptor.Hash)
     return $result
 }
 
@@ -6334,7 +6497,7 @@ function Clear-AIOUpdateMountedImages {
 
     foreach ($mountPath in @($script:AIOUpdateMountedPaths | Select-Object -Unique)) {
         try {
-            $result = Dismount-AIOUpdateImage -MountPath $mountPath -Mode Discard -Context "Descartar montaje pendiente $mountPath" -NoThrow
+            $result = Dismount-AIOUpdateImage -MountPath $mountPath -Mode Discard -Context (Get-AIOString 'actualizaciones.ctx_discard_pending' $mountPath) -NoThrow
             if ($result.Success) { continue }
         }
         catch { Write-AIOUpdateLog -Level WARN -Message "No se pudo desmontar '${mountPath}': $($_.Exception.Message)" }
@@ -6604,7 +6767,7 @@ function Initialize-AIOUpdateEmbeddedSsuStaging {
                 Name          = $file.Name
                 Extension     = '.cab'
                 Category      = 'SSU'
-                Reason        = "SSU integrado extraido de $($package.Name)"
+                Reason        = (Get-AIOString 'actualizaciones.ssu_extracted_reason' $package.Name)
                 Version       = $version
                 VersionBuild  = [int]$version.Build
                 VersionReliable = $true
@@ -6790,7 +6953,7 @@ function Resolve-AIOUpdateCbsPackageOrder {
     # En install.wim y boot.wim un paquete Enablement debe quedar despues de la cadena
     # LCU que aporta su nivel CBS requerido. Es una politica segura explicita,
     # no una dependencia inventada a partir de ediciones compartidas.
-    if ($Context -match '(?i)^(?:install|boot)\.wim\s+indice\s+\d+$') {
+    if ($Context -match '(?i)^(?:install|boot)\.wim\s+(?:#|indice\s+)\d+$') {
         $lcuNodes = @($nodes | Where-Object { $_.Category -eq 'LCU' })
         $enablementNodes = @($nodes | Where-Object { $_.Category -eq 'Enablement' })
         foreach ($enablement in $enablementNodes) {
@@ -6803,7 +6966,7 @@ function Resolve-AIOUpdateCbsPackageOrder {
                 }
             }
             if ($lcuNodes.Count -gt 0) {
-                [void]$orderingConstraints[$targetId].Add('Política segura: cadena LCU antes de Enablement')
+                [void]$orderingConstraints[$targetId].Add((Get-AIOString 'actualizaciones.policy_lcu_before_enablement'))
             }
         }
     }
@@ -6886,7 +7049,7 @@ function Resolve-AIOUpdateCbsPackageOrder {
 
     $summary = @($ordered | ForEach-Object { "$($_.Category):$($_.Name)" }) -join ' -> '
     Write-AIOUpdateLog -Level INFO -Message "Orden CBS planeado para '$Context': $summary"
-    Write-AIOUpdateWrappedHost "   Orden CBS planeado: $(@($ordered | ForEach-Object { $_.Category }) -join ' -> ')" -ForegroundColor DarkGray
+    Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.cbs_planned_order' (@($ordered | ForEach-Object { $_.Category }) -join ' -> ')) -ForegroundColor DarkGray
 
     return [object[]]($ordered.ToArray())
 }
@@ -7045,13 +7208,13 @@ function Add-AIOUpdatePackageList {
         $effectivePath = Get-AIOUpdateEffectivePackagePath -Package $package
         $effectiveContext = "$Context - $($package.Name)"
         if ($effectivePath -ne $package.FullName) {
-            $mode = 'objetivo de cadena LCU MSU'
-            Write-Host "      Staging: $mode" -ForegroundColor DarkGray
+            $mode = Get-AIOString 'actualizaciones.lcu_chain_mode'
+            Write-Host (Get-AIOString 'actualizaciones.staging_mode_line' $mode) -ForegroundColor DarkGray
             $effectiveContext = "$effectiveContext [$mode]"
         }
 
         if ($reapplyAttempt) {
-            $effectiveContext = "$effectiveContext [reaplicacion automatica]"
+            $effectiveContext = "$effectiveContext [$(Get-AIOString 'actualizaciones.reapply_tag')]"
         }
 
         $displayIdentity = if ($package.Extension -eq '.msu') { Get-AIOUpdatePackageDisplayIdentity -Package $package } else { $null }
@@ -7125,14 +7288,14 @@ function Get-AIOUpdatePendingServicingState {
     param([Parameter(Mandatory = $true)] [string]$MountPath)
     try {
         if (Test-Path -LiteralPath (Join-Path $MountPath 'Windows\WinSxS\pending.xml') -PathType Leaf -ErrorAction Stop) {
-            return [pscustomobject]@{ Known = $true; Pending = $true; Reason = 'pending.xml presente; la limpieza requiere completar las operaciones pendientes.' }
+            return [pscustomobject]@{ Known = $true; Pending = $true; Reason = (Get-AIOString 'actualizaciones.pending_xml_reason') }
         }
         $packages = @(Get-AIOUpdateMountedPackageInventory -MountPath $MountPath -Strict)
         $pending = @($packages | Where-Object { ([string]$_.PackageState -replace '\s', '') -in @('InstallPending', 'UninstallPending', 'PartiallyInstalled') })
-        return [pscustomobject]@{ Known = $true; Pending = ($pending.Count -gt 0); Reason = $(if ($pending.Count) { 'CBS tiene paquetes pendientes: ' + (($pending | ForEach-Object { $_.PackageName }) -join ', ') } else { 'Sin operaciones CBS pendientes.' }) }
+        return [pscustomobject]@{ Known = $true; Pending = ($pending.Count -gt 0); Reason = $(if ($pending.Count) { Get-AIOString 'actualizaciones.pending_cbs_pkgs' (($pending | ForEach-Object { $_.PackageName }) -join ', ') } else { Get-AIOString 'actualizaciones.pending_none' }) }
     }
     catch {
-        return [pscustomobject]@{ Known = $false; Pending = $false; Reason = "No se pudo comprobar el estado CBS: $($_.Exception.Message)" }
+        return [pscustomobject]@{ Known = $false; Pending = $false; Reason = (Get-AIOString 'actualizaciones.pending_check_err' $_.Exception.Message) }
     }
 }
 
@@ -7164,24 +7327,24 @@ function Invoke-AIOUpdateCleanup {
     $state = Get-AIOUpdatePendingServicingState -MountPath $MountPath
     if (-not $state.Known -or $state.Pending) {
         $status = if ($state.Pending) { 'SkippedPendingActions' } else { 'SkippedUnknownServicingState' }
-        Write-AIOUpdateWrappedHost "   [APLAZADO] ${Context}: $($state.Reason)" -ForegroundColor Yellow
+        Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.cleanup_deferred' $Context $state.Reason) -ForegroundColor Yellow
         Add-AIOUpdateMaintenanceRecord -Context $Context -State $status -Reason $state.Reason
         return [pscustomobject]@{ Success = $true; State = $status; Performed = $false; ExitCode = $null; Context = $Context; Reason = $state.Reason }
     }
     $arguments = @("/Image:$MountPath", '/Cleanup-Image', '/StartComponentCleanup', "/ScratchDir:$ScratchPath")
     if ($ResetBase) { $arguments += '/ResetBase' }
     $result = Invoke-AIOUpdateDism -Arguments $arguments -Context $Context -NoThrow
-    Add-AIOUpdateMaintenanceRecord -Context $Context -State $result.State -Performed ([bool]$result.Success) -Reason "DISM: $($result.ExitCode); ResetBase=$([bool]$ResetBase)."
+    Add-AIOUpdateMaintenanceRecord -Context $Context -State $result.State -Performed ([bool]$result.Success) -Reason (Get-AIOString 'actualizaciones.cleanup_dism_reason' $result.ExitCode ([bool]$ResetBase))
     if (-not $result.Success) {
         $code = Convert-AIOUpdateExitCodeToUInt32 -ExitCode $result.ExitCode
         if ($code -eq [uint32]2148468742) { # 0x800F0806 CBS_E_PENDING
-            Add-AIOUpdateMaintenanceRecord -Context $Context -State 'SkippedPendingActions' -Reason 'DISM confirmo operaciones pendientes; limpieza aplazada.'
+            Add-AIOUpdateMaintenanceRecord -Context $Context -State 'SkippedPendingActions' -Reason (Get-AIOString 'actualizaciones.cleanup_dism_pending')
             return [pscustomobject]@{ Success = $true; State = 'SkippedPendingActions'; Performed = $false; ExitCode = $result.ExitCode; Context = $Context }
         }
         if ($WarningOnly) {
-            $reason = "Limpieza de componentes finalizo con advertencia (codigo DISM $($result.ExitCode)); se continua por -WarningOnly."
+            $reason = Get-AIOString 'actualizaciones.cleanup_warn_reason' $result.ExitCode
             Write-AIOUpdateLog -Level WARN -Message "${Context}: $reason"
-            Write-AIOUpdateWrappedHost "   [AVISO] ${Context}: codigo DISM $($result.ExitCode); la integracion continuara." -ForegroundColor Yellow
+            Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.cleanup_warn_console' $Context $result.ExitCode) -ForegroundColor Yellow
             Add-AIOUpdateMaintenanceRecord -Context $Context -State 'CompletedWithWarning' -Performed $false -Reason $reason
             return [pscustomobject]@{ Success = $false; State = 'WarningOnly'; Performed = $false; ExitCode = $result.ExitCode; UnsignedCode = $code; Context = $Context; Reason = $reason; NonFatal = $true }
         }
@@ -7372,12 +7535,12 @@ function Get-AIOUpdatePackageCbsEvidence {
         $status = if ($entryKnownVersion -and -not $equalVersion) { 'SupersededByInstalled' } else { 'IdentityAndVersion' }
         return [pscustomobject]@{
             Success = $true; Status = $status; Identity = $name; PackageState = $state
-            Reason = "CBS $state confirma $name (version solicitada: $entryExpected)"
+            Reason = (Get-AIOString 'actualizaciones.cbs_ev_confirmed' $state $name $entryExpected)
         }
     }
     return [pscustomobject]@{
         Success = $false; Status = 'Missing'; Identity = $null; PackageState = $null
-        Reason = "No hay identidad activa de la version solicitada $($Package.Version) ni sustitucion compatible demostrada para $($Package.Name)"
+        Reason = (Get-AIOString 'actualizaciones.cbs_ev_missing' $Package.Version $Package.Name)
     }
 }
 
@@ -7391,22 +7554,22 @@ function Get-AIOUpdateSemanticPackageEvidence {
     $package = $Operation.Package
     $result = $Operation.Result
     $name = if ($package -and $package.Name) { [string]$package.Name } else { [string]$result.Context }
-    $category = if ($package -and $package.Category) { [string]$package.Category } else { 'Desconocida' }
+    $category = if ($package -and $package.Category) { [string]$package.Category } else { (Get-AIOString 'actualizaciones.sem_cat_unknown') }
     $state = if ($result -and $result.State) { [string]$result.State } else { 'Unknown' }
 
     if (-not $result -or -not $result.Success -or $state -eq 'SkippedCheckpointUnavailable') {
-        return [pscustomobject]@{ Package = $name; Category = $category; Success = $false; Status = 'Failed'; Reason = 'La operacion fallo o fue omitida sin evidencia CBS' }
+        return [pscustomobject]@{ Package = $name; Category = $category; Success = $false; Status = 'Failed'; Reason = (Get-AIOString 'actualizaciones.sem_failed') }
     }
     if ($state -in @('NotApplicable', 'ReapplyNotApplicable') -and $category -ne 'LCU') {
         $status = if ($state -eq 'ReapplyNotApplicable') { 'ReapplyNotApplicable' } else { 'NotApplicable' }
-        $reason = if ($state -eq 'ReapplyNotApplicable') { 'CBS determino que la reaplicacion no era necesaria o aplicable' } else { 'CBS determino que no era aplicable' }
+        $reason = if ($state -eq 'ReapplyNotApplicable') { Get-AIOString 'actualizaciones.sem_reapply_na' } else { Get-AIOString 'actualizaciones.sem_na' }
         return [pscustomobject]@{ Package = $name; Category = $category; Success = $true; Status = $status; Reason = $reason }
     }
     if ($category -eq 'SetupDU') {
-        return [pscustomobject]@{ Package = $name; Category = $category; Success = $true; Status = 'External'; Reason = 'Verificado por mezcla y SHA-256 fuera del catalogo CBS' }
+        return [pscustomobject]@{ Package = $name; Category = $category; Success = $true; Status = 'External'; Reason = (Get-AIOString 'actualizaciones.sem_setupdu_ext') }
     }
     if ($category -eq 'Defender' -and $result.PSObject.Properties['VerifiedFiles'] -and [int]$result.VerifiedFiles -gt 0) {
-        return [pscustomobject]@{ Package = $name; Category = $category; Success = $true; Status = 'External'; Reason = "Plataforma/firmas verificadas por SHA-256: $($result.VerifiedFiles) archivo(s)" }
+        return [pscustomobject]@{ Package = $name; Category = $category; Success = $true; Status = 'External'; Reason = (Get-AIOString 'actualizaciones.sem_defender_ext' $result.VerifiedFiles) }
     }
 
     if ($category -eq 'WinPE-Rejuv') {
@@ -7427,7 +7590,7 @@ function Get-AIOUpdateSemanticPackageEvidence {
                     Category = $category
                     Success = $true
                     Status = 'NeutralRejuvPreserved'
-                    Reason = "CBS conservo o restablecio el componente neutro; estado inmediato: $stateText. La LCU y la limpieza terminaron correctamente."
+                    Reason = (Get-AIOString 'actualizaciones.sem_rejuv_advisory' $stateText)
                 }
             }
 
@@ -7437,10 +7600,10 @@ function Get-AIOUpdateSemanticPackageEvidence {
                 Success = $verified
                 Status = if ($verified) { 'RemovedBeforeLcu' } else { 'MissingRemoval' }
                 Reason = if ($verified) {
-                    "Retirada confirmada inmediatamente antes de la LCU; estado exacto: $stateText"
+                    Get-AIOString 'actualizaciones.sem_rejuv_removed_pre' $stateText
                 }
                 else {
-                    "La identidad localizada seguia activa inmediatamente despues de Remove-Package; estado: $stateText"
+                    Get-AIOString 'actualizaciones.sem_rejuv_still_active_pre' $stateText
                 }
             }
         }
@@ -7464,7 +7627,7 @@ function Get-AIOUpdateSemanticPackageEvidence {
                 Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
                 Sort-Object -Unique
         )
-        $stateText = if ($states.Count -eq 0) { 'Ausente' } else { $states -join ', ' }
+        $stateText = if ($states.Count -eq 0) { Get-AIOString 'actualizaciones.sem_rejuv_absent' } else { $states -join ', ' }
         $verified = ($blocking.Count -eq 0)
         return [pscustomobject]@{
             Package = $name
@@ -7472,10 +7635,10 @@ function Get-AIOUpdateSemanticPackageEvidence {
             Success = $verified
             Status = if ($verified) { 'Removed' } else { 'MissingRemoval' }
             Reason = if ($verified) {
-                "Identidad exacta retirada o inactiva; estado final: $stateText"
+                Get-AIOString 'actualizaciones.sem_rejuv_removed' $stateText
             }
             else {
-                "La identidad exacta que debia retirarse sigue activa; estado final: $stateText"
+                Get-AIOString 'actualizaciones.sem_rejuv_still_active' $stateText
             }
         }
     }
@@ -7490,10 +7653,10 @@ function Get-AIOUpdateSemanticPackageEvidence {
     # Para un OS generico sin KB/identidad verificable no se inventa una prueba.
     # La operacion DISM sigue siendo valida, pero queda marcada como indeterminada.
     if ($category -eq 'OS' -and $state -in @('Success', 'AlreadyPresent', 'Reapplied')) {
-        return [pscustomobject]@{ Package = $name; Category = $category; Success = $true; Status = 'Indeterminate'; Reason = 'Operacion correcta; el paquete OS no expone una identidad estable para correlacion' }
+        return [pscustomobject]@{ Package = $name; Category = $category; Success = $true; Status = 'Indeterminate'; Reason = (Get-AIOString 'actualizaciones.sem_os_indeterminate') }
     }
 
-    return [pscustomobject]@{ Package = $name; Category = $category; Success = $false; Status = 'Missing'; Reason = 'No se encontro evidencia CBS posterior del paquete o su familia' }
+    return [pscustomobject]@{ Package = $name; Category = $category; Success = $false; Status = 'Missing'; Reason = (Get-AIOString 'actualizaciones.sem_missing') }
 }
 
 function New-AIOUpdateWimStructureReport {
@@ -7511,45 +7674,45 @@ function New-AIOUpdateWimStructureReport {
     $details = New-Object System.Collections.Generic.List[string]
     $expectedCount = if ($SingleIndex) { 1 } else { $BeforeImages.Count }
     if ($AfterImages.Count -ne $expectedCount) {
-        [void]$issues.Add("Cantidad de indices: esperada $expectedCount, obtenida $($AfterImages.Count)")
+        [void]$issues.Add((Get-AIOString 'actualizaciones.wim_struct_count_issue' $expectedCount $AfterImages.Count))
     }
 
     if ($SingleIndex) {
         $source = @($BeforeImages | Where-Object { $_.ImageIndex -eq $SelectedIndexes[0] } | Select-Object -First 1)
         $destination = @($AfterImages | Where-Object { $_.ImageIndex -eq 1 } | Select-Object -First 1)
         if ($source.Count -eq 0 -or $destination.Count -eq 0) {
-            [void]$issues.Add('No se pudo correlacionar el indice unico exportado')
+            [void]$issues.Add((Get-AIOString 'actualizaciones.wim_struct_single_corr'))
         }
         else {
-            if ([string]$source[0].ImageName -ne [string]$destination[0].ImageName) { [void]$issues.Add('El nombre de la edicion exportada cambio') }
-            if ((Convert-AIOUpdateArchitectureName -Architecture $source[0].Architecture) -ne (Convert-AIOUpdateArchitectureName -Architecture $destination[0].Architecture)) { [void]$issues.Add('La arquitectura del indice exportado cambio') }
-            if ([version]$destination[0].Version -lt [version]$source[0].Version) { [void]$issues.Add('La version del indice exportado disminuyo') }
+            if ([string]$source[0].ImageName -ne [string]$destination[0].ImageName) { [void]$issues.Add((Get-AIOString 'actualizaciones.wim_struct_name_changed')) }
+            if ((Convert-AIOUpdateArchitectureName -Architecture $source[0].Architecture) -ne (Convert-AIOUpdateArchitectureName -Architecture $destination[0].Architecture)) { [void]$issues.Add((Get-AIOString 'actualizaciones.wim_struct_arch_changed')) }
+            if ([version]$destination[0].Version -lt [version]$source[0].Version) { [void]$issues.Add((Get-AIOString 'actualizaciones.wim_struct_ver_down')) }
             if ($ExpectedServicingVersion -ne [version]'0.0.0.0' -and -not (Test-AIOUpdateServicingVersionAtLeast -Actual ([version]$destination[0].Version) -Expected $ExpectedServicingVersion)) {
-                [void]$issues.Add("Version final $($destination[0].Version) inferior a la evidencia CBS $ExpectedServicingVersion")
+                [void]$issues.Add((Get-AIOString 'actualizaciones.wim_struct_ver_below' $destination[0].Version $ExpectedServicingVersion))
             }
             $displayName = Format-AIOUpdateImageDisplayName -ImageName ([string]$destination[0].ImageName) -Architecture $destination[0].Architecture
-            [void]$details.Add("Índice final 1: $displayName")
-            [void]$details.Add("Versión final de imagen: $($destination[0].Version)")
+            [void]$details.Add((Get-AIOString 'actualizaciones.wim_struct_detail_single' $displayName))
+            [void]$details.Add((Get-AIOString 'actualizaciones.wim_struct_detail_ver' $destination[0].Version))
             if ($ExpectedServicingVersion -ne [version]'0.0.0.0') {
-                [void]$details.Add("Familia CBS validada    : $ExpectedServicingVersion")
+                [void]$details.Add((Get-AIOString 'actualizaciones.wim_struct_detail_cbs' $ExpectedServicingVersion))
             }
         }
     }
     else {
         foreach ($source in $BeforeImages) {
             $destination = @($AfterImages | Where-Object { $_.ImageIndex -eq $source.ImageIndex } | Select-Object -First 1)
-            if ($destination.Count -eq 0) { [void]$issues.Add("Falta el indice $($source.ImageIndex)"); continue }
-            if ([string]$source.ImageName -ne [string]$destination[0].ImageName) { [void]$issues.Add("Cambio de nombre en indice $($source.ImageIndex)") }
-            if ((Convert-AIOUpdateArchitectureName -Architecture $source.Architecture) -ne (Convert-AIOUpdateArchitectureName -Architecture $destination[0].Architecture)) { [void]$issues.Add("Cambio de arquitectura en indice $($source.ImageIndex)") }
-            if ([version]$destination[0].Version -lt [version]$source.Version) { [void]$issues.Add("La version disminuyo en indice $($source.ImageIndex)") }
+            if ($destination.Count -eq 0) { [void]$issues.Add((Get-AIOString 'actualizaciones.wim_struct_idx_missing' $source.ImageIndex)); continue }
+            if ([string]$source.ImageName -ne [string]$destination[0].ImageName) { [void]$issues.Add((Get-AIOString 'actualizaciones.wim_struct_idx_name' $source.ImageIndex)) }
+            if ((Convert-AIOUpdateArchitectureName -Architecture $source.Architecture) -ne (Convert-AIOUpdateArchitectureName -Architecture $destination[0].Architecture)) { [void]$issues.Add((Get-AIOString 'actualizaciones.wim_struct_idx_arch' $source.ImageIndex)) }
+            if ([version]$destination[0].Version -lt [version]$source.Version) { [void]$issues.Add((Get-AIOString 'actualizaciones.wim_struct_idx_ver_down' $source.ImageIndex)) }
             $displayName = Format-AIOUpdateImageDisplayName -ImageName ([string]$destination[0].ImageName) -Architecture $destination[0].Architecture
-            [void]$details.Add("Índice $($source.ImageIndex): $displayName | Versión final de imagen: $($destination[0].Version)")
+            [void]$details.Add((Get-AIOString 'actualizaciones.wim_struct_detail_multi' $source.ImageIndex $displayName $destination[0].Version))
         }
         if ($ExpectedServicingVersion -ne [version]'0.0.0.0') {
             foreach ($index in $SelectedIndexes) {
                 $destination = @($AfterImages | Where-Object { $_.ImageIndex -eq $index } | Select-Object -First 1)
                 if ($destination.Count -gt 0 -and -not (Test-AIOUpdateServicingVersionAtLeast -Actual ([version]$destination[0].Version) -Expected $ExpectedServicingVersion)) {
-                    [void]$issues.Add("Indice ${index}: version $($destination[0].Version) inferior a la evidencia CBS $ExpectedServicingVersion")
+                    [void]$issues.Add((Get-AIOString 'actualizaciones.wim_struct_idx_ver_below' $index $destination[0].Version $ExpectedServicingVersion))
                 }
             }
         }
@@ -7560,7 +7723,7 @@ function New-AIOUpdateWimStructureReport {
         Target          = $Target
         Phase           = 'Final'
         Success         = ($issues.Count -eq 0)
-        Reason          = if ($issues.Count -eq 0) { 'Estructura, ediciones, arquitectura y versión final verificadas' } else { $issues -join '; ' }
+        Reason          = if ($issues.Count -eq 0) { Get-AIOString 'actualizaciones.wim_struct_ok' } else { $issues -join '; ' }
         BeforeCount     = $BeforeImages.Count
         AfterCount      = $AfterImages.Count
         BeforeActive    = 0
@@ -7610,25 +7773,25 @@ function New-AIOUpdateVerificationReport {
 
     $success = ($failedOps.Count -eq 0 -and $inventoryReadable -and $missingExpected.Count -eq 0)
     $reason = if ($failedOps.Count -gt 0) {
-        "$($failedOps.Count) operacion(es) DISM fallaron"
+        Get-AIOString 'actualizaciones.verif_dism_failed' $failedOps.Count
     }
     elseif (-not $inventoryReadable) {
-        'El inventario posterior esta vacio o no pudo leerse'
+        Get-AIOString 'actualizaciones.verif_inv_empty'
     }
     elseif ($missingExpected.Count -gt 0) {
-        "$($missingExpected.Count) paquete(s) sin evidencia semantica posterior"
+        Get-AIOString 'actualizaciones.verif_missing_sem' $missingExpected.Count
     }
     elseif ($indeterminate.Count -gt 0) {
-        'Operaciones correctas; algunas identidades OS no permiten correlacion exacta'
+        Get-AIOString 'actualizaciones.verif_indet'
     }
     elseif ($rejuvWarnings.Count -gt 0) {
-        'Operaciones, identidades esperadas e inventario verificados'
+        Get-AIOString 'actualizaciones.verif_ok'
     }
     elseif ($retiredPackages.Count -gt 0) {
-        'Operaciones, identidades esperadas e inventario verificados; hubo supersedencia normal'
+        Get-AIOString 'actualizaciones.verif_ok_superseded'
     }
     else {
-        'Operaciones, identidades esperadas e inventario verificados'
+        Get-AIOString 'actualizaciones.verif_ok'
     }
 
     return [pscustomobject]@{
@@ -7661,7 +7824,7 @@ function Write-AIOUpdateVerificationReport {
         [psobject]$Report
     )
 
-    $status = if ($Report.Success) { 'VERIFICADO' } else { 'ERROR' }
+    $status = if ($Report.Success) { Get-AIOString 'actualizaciones.status_verified' } else { Get-AIOString 'actualizaciones.status_error' }
     $color = if ($Report.Success) { 'Green' } else { 'Red' }
     if ($Report.PSObject.Properties['Kind'] -and $Report.Kind -eq 'WimStructure') {
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.wim_struct_row' $status $Report.Target $Report.Phase $Report.BeforeCount $Report.AfterCount) -ForegroundColor $color
@@ -7677,19 +7840,19 @@ function Write-AIOUpdateVerificationReport {
         return
     }
 
-    $summary = "   [{0}] {1} - {2}: catalogo {3} -> {4} | activos {5} -> {6}" -f $status, $Report.Target, $Report.Phase, $Report.BeforeCount, $Report.AfterCount, $Report.BeforeActive, $Report.AfterActive
+    $summary = Get-AIOString 'actualizaciones.verif_summary_line' $status $Report.Target $Report.Phase $Report.BeforeCount $Report.AfterCount $Report.BeforeActive $Report.AfterActive
     Write-AIOUpdateWrappedHost $summary -ForegroundColor $color
     Write-AIOUpdateWrappedHost "      $($Report.Reason)" -ForegroundColor DarkGray
     if ($Report.PSObject.Properties['VerifiedExpected']) {
-        Write-AIOUpdateWrappedHost "      Evidencias semanticas confirmadas: $(@($Report.VerifiedExpected).Count)" -ForegroundColor DarkGray
+        Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.verif_sem_count' (@($Report.VerifiedExpected).Count)) -ForegroundColor DarkGray
     }
     if ($Report.PSObject.Properties['MissingExpected'] -and @($Report.MissingExpected).Count -gt 0) {
         foreach ($missing in @($Report.MissingExpected)) {
-            Write-AIOUpdateWrappedHost "      [FALTA] $($missing.Package): $($missing.Reason)" -ForegroundColor Red
+            Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.verif_missing_row' $missing.Package $missing.Reason) -ForegroundColor Red
         }
     }
     if ($Report.PSObject.Properties['ObservedServicingVersion'] -and $Report.ObservedServicingVersion -ne [version]'0.0.0.0') {
-        Write-AIOUpdateWrappedHost "      Familia CBS observada      : $($Report.ObservedServicingVersion)" -ForegroundColor DarkGray
+        Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.verif_cbs_family_line' $Report.ObservedServicingVersion) -ForegroundColor DarkGray
     }
     if ($Report.NewPackages.Count -gt 0) {
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.new_pkgs_count' $Report.NewPackages.Count) -ForegroundColor DarkGray
@@ -7730,7 +7893,7 @@ function Write-AIOUpdateConsolidatedRejuvSummary {
     Write-Host ''
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.rejuv_consolidated_hdr') -ForegroundColor Yellow
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.rejuv_consolidated_body' $uniquePackages.Count $uniqueTargets.Count) -ForegroundColor DarkGray
-    Write-AIOUpdateWrappedHost ("      Destinos: {0}" -f ($uniqueTargets -join ', ')) -ForegroundColor DarkGray
+    Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.rejuv_targets_line' ($uniqueTargets -join ', ')) -ForegroundColor DarkGray
     foreach ($package in $uniquePackages) {
         Write-AIOUpdateWrappedHost "      - $package" -ForegroundColor DarkGray
     }
@@ -7780,7 +7943,7 @@ function Copy-AIOUpdateFileWithBackup {
             Source = $Source
             Destination = $Destination
             Copied = $false
-            Reason = 'Destino igual o mas reciente'
+            Reason = (Get-AIOString 'actualizaciones.copy_newer_skip')
         }
     }
 
@@ -7824,16 +7987,16 @@ function Copy-AIOUpdateFileWithBackup {
         BackupType      = if ($preflightPath) { 'Preflight' } elseif ($destinationExisted -and $preflightState.KnownNew) { 'SessionCreated' } elseif ($registeredAsSessionCreated) { 'SessionCreated' } else { 'NotRequired' }
         DuplicateCopy   = $false
         Reason          = if ($preflightPath) {
-            'Copiado y verificado; restauracion cubierta por Preflight'
+            Get-AIOString 'actualizaciones.copy_preflight_ok'
         }
         elseif ($destinationExisted -and $preflightState.KnownNew) {
-            'Archivo previamente registrado como creado por esta sesion; reemplazo permitido'
+            Get-AIOString 'actualizaciones.copy_session_existing'
         }
         elseif ($registeredAsSessionCreated) {
-            'Archivo nuevo registrado explicitamente como creado por esta sesion'
+            Get-AIOString 'actualizaciones.copy_session_new'
         }
         else {
-            'Archivo nuevo fuera de la superficie cubierta por Preflight'
+            Get-AIOString 'actualizaciones.copy_outside_preflight'
         }
     }
 }
@@ -7855,7 +8018,7 @@ function Initialize-AIOUpdateWinRECombinedStack {
     if (-not $targets.Count) { throw (Get-AIOString 'errors.e620') }
     $package = $targets[0]
     $path = Get-AIOUpdateEffectivePackagePath -Package $package
-    $result = Invoke-AIOUpdateDism -Arguments @("/Image:$MountPath", '/Add-Package', "/PackagePath:$path", "/ScratchDir:$ScratchPath") -Context "WinRE: preparar SOLO la pila desde $($package.Name)" -NoThrow -DisplayIdentity (Get-AIOUpdatePackageDisplayIdentity -Package $package)
+    $result = Invoke-AIOUpdateDism -Arguments @("/Image:$MountPath", '/Add-Package', "/PackagePath:$path", "/ScratchDir:$ScratchPath") -Context (Get-AIOString 'actualizaciones.ctx_winre_stack_only' $package.Name) -NoThrow -DisplayIdentity (Get-AIOUpdatePackageDisplayIdentity -Package $package)
     $after = @(Get-AIOUpdateMountedPackageInventory -MountPath $MountPath -Strict)
     $ssus = @($after | Where-Object {
         $_.PackageState -eq 'Installed' -and $_.PackageName -match '^Package_for_ServicingStack[^~]*~31bf3856ad364e35~[^~]+~~'
@@ -7883,7 +8046,7 @@ function Initialize-AIOUpdateWinRECombinedStack {
     if (-not $result.Success -and -not ($code -eq [uint32]2147942526 -and $verified)) {
         throw (Get-AIOString 'errors.e619' -FormatArgs @(($result.ExitCode)))
     }
-    Add-AIOUpdateMaintenanceRecord -Context 'WinRE SSU combinado' -State $(if ($verified) { 'ServicingStackVerified' } else { 'StackVersionUnconfirmed' }) -Performed $verified -Reason "MSU=$($package.Name); DISM=$($result.ExitCode); la actualizacion de recuperacion se acreditara exclusivamente con SafeOS Installed."
+    Add-AIOUpdateMaintenanceRecord -Context (Get-AIOString 'actualizaciones.maint_ctx_winre_ssu') -State $(if ($verified) { 'ServicingStackVerified' } else { 'StackVersionUnconfirmed' }) -Performed $verified -Reason (Get-AIOString 'actualizaciones.winre_stack_reason' $package.Name $result.ExitCode)
     [pscustomobject]@{ Inventory = [object[]]$after; Verified = $verified }
 }
 
@@ -7905,7 +8068,7 @@ function Get-AIOUpdateWinREPolicy {
         IncludeLCU = $false; HasSafeOS = ($safeOS.Count -gt 0); HasEffectiveSsu = ($ssu.Count -gt 0); HasLCU = ($lcu.Count -gt 0)
         PrepareStackFromCombined = ($safeOS.Count -gt 0 -and $ssu.Count -eq 0 -and $lcu.Count -gt 0)
         BuildObserved = $Build; Architecture = $Architecture; Mode = 'ServicingStackThenSafeOS'
-        Reason = $(if ($safeOS.Count) { 'Preparar SSU y aplicar SafeOS; la LCU combinada solo puede aportar la pila, no sustituye SafeOS.' } else { 'Sin SafeOS compatible: solo se puede mantener la pila; WinRE no se declarara actualizado.' })
+        Reason = $(if ($safeOS.Count) { Get-AIOString 'actualizaciones.winre_policy_safeos' } else { Get-AIOString 'actualizaciones.winre_policy_no_safeos' })
     }
 }
 
@@ -7927,20 +8090,20 @@ function Get-AIOUpdateWinREFromInstallWim {
     Write-AIOUpdateLog -Level WARN -Message 'Extraccion directa de WinRE no disponible; se utiliza el montaje de respaldo.'
     $mounted = $false
     try {
-        Mount-AIOUpdateImage -ImagePath $InstallWim -Index $Index -MountPath $InstallMount -ScratchPath $ScratchPath -Context "Extrayendo winre.wim del indice $Index" -ReadOnly
+        Mount-AIOUpdateImage -ImagePath $InstallWim -Index $Index -MountPath $InstallMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_winre_extract_mount' $Index) -ReadOnly
         $mounted = $true
         $source = Join-Path $InstallMount 'Windows\System32\Recovery\winre.wim'
         if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
             throw (Get-AIOString 'errors.e134' -FormatArgs @($Index))
         }
         Copy-Item -LiteralPath $source -Destination $Destination -Force -ErrorAction Stop
-        [void](Dismount-AIOUpdateImage -MountPath $InstallMount -Mode Discard -Context 'Cierre del montaje usado para extraer WinRE')
+        [void](Dismount-AIOUpdateImage -MountPath $InstallMount -Mode Discard -Context (Get-AIOString 'actualizaciones.ctx_winre_extract_close'))
         $mounted = $false
         return $Destination
     }
     finally {
         if ($mounted) {
-            [void](Dismount-AIOUpdateImage -MountPath $InstallMount -Mode Discard -Context 'Descarte de emergencia al extraer WinRE' -NoThrow)
+            [void](Dismount-AIOUpdateImage -MountPath $InstallMount -Mode Discard -Context (Get-AIOString 'actualizaciones.ctx_winre_extract_abort') -NoThrow)
         }
     }
 }
@@ -7964,7 +8127,7 @@ function Assert-AIOUpdateWinREIntegrity {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)] [string]$WinREPath)
 
-    $context = 'WinRE: integridad WIM antes de reinyectar'
+    $context = Get-AIOString 'actualizaciones.maint_ctx_winre_integrity'
     $timer = [System.Diagnostics.Stopwatch]::StartNew()
     try {
         if (-not (Test-Path -LiteralPath $WinREPath -PathType Leaf)) {
@@ -7986,12 +8149,13 @@ function Assert-AIOUpdateWinREIntegrity {
             $detail = (@($result.Output | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 8) -join ' | ')
             throw (Get-AIOString 'errors.e638' -FormatArgs @($WinREPath, ($result.ExitCode), $detail))
         }
-        $reason = "wimlib verify completado; archivo='$WinREPath'; código=0; segundos={0:N2}." -f $timer.Elapsed.TotalSeconds
+        $elapsedText = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:N2}', $timer.Elapsed.TotalSeconds)
+        $reason = Get-AIOString 'actualizaciones.winre_verify_ok' $WinREPath $elapsedText
         Add-AIOUpdateMaintenanceRecord -Context $context -State 'WimIntegrityVerified' -Performed $true -Reason $reason
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.verified_winre_wimlib') -ForegroundColor Green
     }
     catch {
-        $reason = "No se reinyectara winre.wim: $($_.Exception.Message)"
+        $reason = Get-AIOString 'actualizaciones.winre_no_reinject' $_.Exception.Message
         Add-AIOUpdateMaintenanceRecord -Context $context -State 'WimIntegrityFailed' -Reason $reason
         Write-AIOUpdateLog -Level ERROR -Message $reason
         throw $reason
@@ -8024,7 +8188,7 @@ function Update-AIOUpdateWinRE {
     $mounted = $false
 
     try {
-        Mount-AIOUpdateImage -ImagePath $DestinationWinRE -Index 1 -MountPath $WinREMount -ScratchPath $ScratchPath -Context 'Montando winre.wim para mantenimiento'
+        Mount-AIOUpdateImage -ImagePath $DestinationWinRE -Index 1 -MountPath $WinREMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_winre_mount')
         $mounted = $true
         $baseline = @(Get-AIOUpdateMountedPackageInventory -MountPath $WinREMount -Strict)
         Update-AIOUpdateServicingBuildRelationsFromInventory -Inventory $baseline
@@ -8037,7 +8201,7 @@ function Update-AIOUpdateWinRE {
         $currentInventory = $baseline
         $orderedSsu = @(Resolve-AIOUpdateCbsPackageOrder -Packages $ssuCandidates -Context 'WinRE SSU')
         foreach ($package in $orderedSsu) {
-            foreach ($entry in @(Add-AIOUpdatePackageList -MountPath $WinREMount -Packages @($package) -ScratchPath $ScratchPath -Context 'WinRE: preparar pila de mantenimiento' -AllowNotApplicable -InstalledInventory $currentInventory -DependencyContext 'WinRE SSU')) {
+            foreach ($entry in @(Add-AIOUpdatePackageList -MountPath $WinREMount -Packages @($package) -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_winre_ssu_prep') -AllowNotApplicable -InstalledInventory $currentInventory -DependencyContext 'WinRE SSU')) {
                 [void]$operations.Add($entry)
             }
             $currentInventory = @(Get-AIOUpdateMountedPackageInventory -MountPath $WinREMount -Strict)
@@ -8057,7 +8221,7 @@ function Update-AIOUpdateWinRE {
 
         $orderedWinRE = Resolve-AIOUpdateCbsPackageOrder -Packages ([object[]]($winrePackages.ToArray())) -Context 'WinRE'
         foreach ($package in $orderedWinRE) {
-            foreach ($entry in @(Add-AIOUpdatePackageList -MountPath $WinREMount -Packages @($package) -ScratchPath $ScratchPath -Context "WinRE: integrando $($package.Category)" -AllowNotApplicable -InstalledInventory $currentInventory -DependencyContext 'WinRE')) {
+            foreach ($entry in @(Add-AIOUpdatePackageList -MountPath $WinREMount -Packages @($package) -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_winre_add_pkg' $package.Category) -AllowNotApplicable -InstalledInventory $currentInventory -DependencyContext 'WinRE')) {
                 [void]$operations.Add($entry)
             }
             $currentInventory = @(Get-AIOUpdateMountedPackageInventory -MountPath $WinREMount -Strict)
@@ -8069,10 +8233,10 @@ function Update-AIOUpdateWinRE {
         }
         $recoveryUpdated = $recoveryEvidence.Count -gt 0
         $recoveryState = if ($recoveryUpdated) { 'RecoveryVerified' } elseif ($Policy.SsuVerified) { 'ServicingStackOnly' } else { 'NoApplicableUpdates' }
-        $recoveryReason = if ($recoveryUpdated) { 'Paquetes de recuperación acreditados: ' + (($recoveryEvidence | ForEach-Object { $_.Package }) -join ', ') } elseif ($Policy.SsuVerified) { 'Solo se acreditó la pila de mantenimiento; no hay actualización de recuperación.' } else { 'No se acreditó ninguna actualización aplicable a WinRE.' }
+        $recoveryReason = if ($recoveryUpdated) { Get-AIOString 'actualizaciones.winre_rec_verified' (($recoveryEvidence | ForEach-Object { $_.Package }) -join ', ') } elseif ($Policy.SsuVerified) { Get-AIOString 'actualizaciones.winre_rec_ssu_only' } else { Get-AIOString 'actualizaciones.winre_rec_none' }
         Add-AIOUpdateMaintenanceRecord -Context 'WinRE' -State $recoveryState -Performed $recoveryUpdated -Reason $recoveryReason
 
-        [void](Invoke-AIOUpdateCleanup -MountPath $WinREMount -ScratchPath $ScratchPath -Context 'WinRE: limpieza y ResetBase' -ResetBase -WarningOnly)
+        [void](Invoke-AIOUpdateCleanup -MountPath $WinREMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_winre_cleanup') -ResetBase -WarningOnly)
         if ($VerifyPrePostCommit) {
             $after = @(Get-AIOUpdateMountedPackageInventory -MountPath $WinREMount -Strict)
             $preReport = New-AIOUpdateVerificationReport -Target 'winre.wim' -Phase 'PreCommit' -Before $baseline -After $after -OperationResults ([object[]]($operations.ToArray()))
@@ -8084,30 +8248,37 @@ function Update-AIOUpdateWinRE {
             Write-AIOUpdateLog -Level INFO -Message 'WinRE: informes CBS Pre/Post-Commit omitidos por configuracion; la integridad WIM con wimlib sigue siendo obligatoria antes de reinyectar.'
         }
 
-        [void](Dismount-AIOUpdateImage -MountPath $WinREMount -Mode Commit -Context 'Guardando winre.wim actualizado')
+        [void](Dismount-AIOUpdateImage -MountPath $WinREMount -Mode Commit -Context (Get-AIOString 'actualizaciones.ctx_winre_commit'))
         $mounted = $false
 
         if ($OptimizeWim) {
             $optimized = [System.IO.Path]::ChangeExtension($DestinationWinRE, '.optimized.wim')
             Remove-Item -LiteralPath $optimized -Force -ErrorAction SilentlyContinue
-            [void](Invoke-AIOUpdateDism -Arguments @(
-                '/Export-Image',
-                "/SourceImageFile:$DestinationWinRE",
-                '/SourceIndex:1',
-                "/DestinationImageFile:$optimized",
-                '/Compress:max',
-                '/CheckIntegrity',
-                '/Bootable',
-                "/ScratchDir:$ScratchPath"
-            ) -Context 'Optimizando winre.wim actualizado')
-            Move-Item -LiteralPath $optimized -Destination $DestinationWinRE -Force -ErrorAction Stop
+            try {
+                [void](Invoke-AIOUpdateDism -Arguments @(
+                    '/Export-Image',
+                    "/SourceImageFile:$DestinationWinRE",
+                    '/SourceIndex:1',
+                    "/DestinationImageFile:$optimized",
+                    '/Compress:max',
+                    '/CheckIntegrity',
+                    '/Bootable',
+                    "/ScratchDir:$ScratchPath"
+                ) -Context (Get-AIOString 'actualizaciones.ctx_winre_optimize'))
+                Move-Item -LiteralPath $optimized -Destination $DestinationWinRE -Force -ErrorAction Stop
+            }
+            finally {
+                if (Test-Path -LiteralPath $optimized -PathType Leaf) {
+                    Remove-Item -LiteralPath $optimized -Force -ErrorAction SilentlyContinue
+                }
+            }
         }
         else {
             Write-AIOUpdateLog -Level INFO -Message 'WinRE: exportacion y optimizacion omitidas por configuracion.'
         }
 
         if ($VerifyPrePostCommit) {
-            Mount-AIOUpdateImage -ImagePath $DestinationWinRE -Index 1 -MountPath $WinREMount -ScratchPath $ScratchPath -Context 'Verificando winre.wim guardado' -ReadOnly
+            Mount-AIOUpdateImage -ImagePath $DestinationWinRE -Index 1 -MountPath $WinREMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_winre_verify_mount') -ReadOnly
             $mounted = $true
             $post = @(Get-AIOUpdateMountedPackageInventory -MountPath $WinREMount -Strict)
             if ($recoveryUpdated -and @(Get-AIOUpdateWinRERecoveryEvidence -Packages $recoveryCandidates -InstalledInventory $post).Count -eq 0) { throw (Get-AIOString 'errors.e083') }
@@ -8115,7 +8286,7 @@ function Update-AIOUpdateWinRE {
             [void]$VerificationReports.Add($postReport)
             Write-AIOUpdateVerificationReport -Report $postReport
             if (-not $postReport.Success) { throw (Get-AIOString 'errors.e247') }
-            [void](Dismount-AIOUpdateImage -MountPath $WinREMount -Mode Discard -Context 'Cerrando verificacion de winre.wim')
+            [void](Dismount-AIOUpdateImage -MountPath $WinREMount -Mode Discard -Context (Get-AIOString 'actualizaciones.ctx_winre_verify_close'))
             $mounted = $false
         }
 
@@ -8134,7 +8305,7 @@ function Update-AIOUpdateWinRE {
     }
     finally {
         if ($mounted) {
-            [void](Dismount-AIOUpdateImage -MountPath $WinREMount -Mode Discard -Context 'Descarte de emergencia de winre.wim' -NoThrow)
+            [void](Dismount-AIOUpdateImage -MountPath $WinREMount -Mode Discard -Context (Get-AIOString 'actualizaciones.ctx_winre_abort') -NoThrow)
         }
     }
 }
@@ -8158,6 +8329,7 @@ function Get-AIOUpdateWimFileSha256 {
     $start.Arguments = (@($arguments | ForEach-Object { ConvertTo-AIOUpdateNativeArgument -Argument $_ }) -join ' ')
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     $process = New-Object System.Diagnostics.Process
@@ -8167,11 +8339,37 @@ function Get-AIOUpdateWimFileSha256 {
     try {
         $started = $process.Start()
         if (-not $started) { throw (Get-AIOString 'errors.e500') }
+        try { $process.StandardInput.Close() } catch {}
         # Drenar stderr en paralelo impide bloquear la tuberia de datos binarios.
+        $timeoutMs = 300000
+        $stopwatch = [Diagnostics.Stopwatch]::StartNew()
         $errorsTask = $process.StandardError.ReadToEndAsync()
-        $hash = $sha.ComputeHash($process.StandardOutput.BaseStream)
-        $process.WaitForExit()
-        $details = $errorsTask.GetAwaiter().GetResult().Trim()
+        $buffer = New-Object byte[] 65536
+        $stdoutStream = $process.StandardOutput.BaseStream
+        while ($true) {
+            $remainingMs = $timeoutMs - [int]$stopwatch.ElapsedMilliseconds
+            if ($remainingMs -le 0) {
+                try { $process.Kill(); [void]$process.WaitForExit(5000) } catch {}
+                throw (Get-AIOString 'errors.e635' -FormatArgs @($ImagePath, $Index, -1, 'Timeout leyendo stdout de wimlib (300s).'))
+            }
+            $readTask = $stdoutStream.ReadAsync($buffer, 0, $buffer.Length)
+            if (-not $readTask.Wait($remainingMs)) {
+                try { $process.Kill(); [void]$process.WaitForExit(5000) } catch {}
+                throw (Get-AIOString 'errors.e635' -FormatArgs @($ImagePath, $Index, -1, 'Timeout leyendo stdout de wimlib (300s).'))
+            }
+            $bytesRead = $readTask.GetAwaiter().GetResult()
+            if ($bytesRead -le 0) { break }
+            [void]$sha.TransformBlock($buffer, 0, $bytesRead, $null, 0)
+        }
+        [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
+        $hash = $sha.Hash
+        $remainingMs = [Math]::Max(1, $timeoutMs - [int]$stopwatch.ElapsedMilliseconds)
+        if (-not $process.WaitForExit($remainingMs)) {
+            try { $process.Kill(); [void]$process.WaitForExit(5000) } catch {}
+            throw (Get-AIOString 'errors.e635' -FormatArgs @($ImagePath, $Index, -1, 'Timeout esperando finalizacion de wimlib (300s).'))
+        }
+        $remainingMs = [Math]::Max(1, $timeoutMs - [int]$stopwatch.ElapsedMilliseconds)
+        $details = if ($errorsTask.Wait($remainingMs)) { ([string]$errorsTask.GetAwaiter().GetResult()).Trim() } else { '' }
         if ($process.ExitCode -ne 0) {
             throw (Get-AIOString 'errors.e635' -FormatArgs @($ImagePath, $Index, ($process.ExitCode), $details))
         }
@@ -8196,11 +8394,11 @@ function Test-AIOUpdateInstallPostCommitDirect {
         [switch]$VerifyEsu,
         [AllowNull()] [psobject]$ServicedWinRE
     )
-    $context = "Install índice ${Index}: verificación directa PostCommit"
+    $context = Get-AIOString 'actualizaciones.ctx_install_postcommit_direct' $Index
     # Solo la ausencia de la herramienta permite recurrir al montaje. Un fallo
     # de extraccion, registro o hash se propaga; nunca se convierte en exito.
     if (-not (Find-AIOUpdateWimlib)) {
-        Add-AIOUpdateMaintenanceRecord -Context $context -State 'InstallPostCommitMountFallback' -Reason 'wimlib no disponible; se conserva la verificacion con montaje de solo lectura.'
+        Add-AIOUpdateMaintenanceRecord -Context $context -State 'InstallPostCommitMountFallback' -Reason (Get-AIOString 'actualizaciones.postcommit_mount_fallback')
         return $false
     }
     if (-not $VerifyEsu -and -not $ServicedWinRE) { throw (Get-AIOString 'errors.e459') }
@@ -8210,6 +8408,7 @@ function Test-AIOUpdateInstallPostCommitDirect {
     $root = Join-Path $script:AIOUpdateSessionRoot ('PostCommit_' + $Index + '_' + [guid]::NewGuid().ToString('N'))
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $fileCount = 0; $extractedBytes = [int64]0
+    $bodyFailed = $false
     try {
         if (-not (Test-Path -LiteralPath $InstallWim -PathType Leaf)) { throw (Get-AIOString 'errors.e383' -FormatArgs @($InstallWim)) }
         Write-Host (Get-AIOString 'actualizaciones.verifying_install_wimlib' $Index) -ForegroundColor DarkCyan
@@ -8238,31 +8437,51 @@ function Test-AIOUpdateInstallPostCommitDirect {
             # Se autoriza solo esta extraccion temporal y solo para VerifyOnly.
             # No se registra como montaje DISM ni se reutiliza entre indices.
             [void]$script:AIOUpdateEsuVerificationPaths.Add($root)
-            [void](Invoke-AIOUpdateWindows10EsuPreparation -MountPath $root -Image $Image -Context "Install índice ${Index}: ESU PostCommit" -VerifyOnly)
+            [void](Invoke-AIOUpdateWindows10EsuPreparation -MountPath $root -Image $Image -Context (Get-AIOString 'actualizaciones.ctx_install_esu_postcommit' $Index) -VerifyOnly)
         }
         if ($ServicedWinRE) {
             $hash = Get-AIOUpdateWimFileSha256 -WimPath $InstallWim -Index $Index -ImagePath 'Windows/System32/Recovery/winre.wim'
             if ($hash -ne $ServicedWinRE.Hash) { throw (Get-AIOString 'errors.e127' -FormatArgs @($Index)) }
-            Add-AIOUpdateMaintenanceRecord -Context $context -State 'EmbeddedWinREHashVerified' -Performed $true -Reason "SHA-256=$hash; lectura binaria desde install.wim sin copia temporal de WinRE."
+            Add-AIOUpdateMaintenanceRecord -Context $context -State 'EmbeddedWinREHashVerified' -Performed $true -Reason (Get-AIOString 'actualizaciones.postcommit_winre_sha' $hash)
             Write-Host (Get-AIOString 'actualizaciones.verified_winre_sha') -ForegroundColor Green
         }
     }
     catch {
+        $bodyFailed = $true
         Add-AIOUpdateMaintenanceRecord -Context $context -State 'InstallPostCommitDirectFailed' -Reason $_.Exception.Message
         throw
     }
     finally {
-        $closed = Close-AIOUpdateEsuHives -MountPath $root
-        if (-not $closed) {
-            Add-AIOUpdateMaintenanceRecord -Context $context -State 'InstallPostCommitDirectFailed' -Reason "Quedaron colmenas cargadas; se conserva '$root'."
-            throw (Get-AIOString 'errors.e078')
+        try {
+            $closed = $false
+            try { $closed = Close-AIOUpdateEsuHives -MountPath $root }
+            catch { Write-AIOUpdateLog -Level WARN -Message ("PostCommit: error al descargar colmenas: {0}" -f $_.Exception.Message) }
+            [void]$script:AIOUpdateEsuVerificationPaths.Remove($root)
+            if (-not $closed) {
+                $hivesMsg = Get-AIOString 'actualizaciones.postcommit_hives_left' $root
+                Add-AIOUpdateMaintenanceRecord -Context $context -State 'InstallPostCommitDirectFailed' -Reason $hivesMsg
+                if ($bodyFailed) {
+                    Write-AIOUpdateLog -Level ERROR -Message (Get-AIOString 'errors.e078')
+                }
+                else {
+                    throw (Get-AIOString 'errors.e078')
+                }
+            }
+            elseif (Test-Path -LiteralPath $root) {
+                try { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop }
+                catch {
+                    Write-AIOUpdateLog -Level WARN -Message ("PostCommit: no se pudo eliminar la carpeta temporal '{0}': {1}" -f $root, $_.Exception.Message)
+                    if (-not $bodyFailed) { throw }
+                }
+            }
         }
-        [void]$script:AIOUpdateEsuVerificationPaths.Remove($root)
-        if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop }
-        $timer.Stop()
+        finally {
+            $timer.Stop()
+        }
     }
+    $elapsedDirect = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:N2}', $timer.Elapsed.TotalSeconds)
     Add-AIOUpdateMaintenanceRecord -Context $context -State 'InstallPostCommitDirectVerified' -Performed $true `
-        -Reason ("ESU={0}; WinRE={1}; archivos temporales={2}; bytes extraídos={3}; segundos={4:N2}. Sin montaje DISM adicional." -f [bool]$VerifyEsu,[bool]$ServicedWinRE,$fileCount,$extractedBytes,$timer.Elapsed.TotalSeconds)
+        -Reason (Get-AIOString 'actualizaciones.postcommit_direct_ok' ([bool]$VerifyEsu) ([bool]$ServicedWinRE) $fileCount $extractedBytes $elapsedDirect)
     return $true
 }
 
@@ -8310,7 +8529,7 @@ function Update-AIOUpdateInstallWim {
             Write-Host (Get-AIOString 'actualizaciones.install_wim_banner' $position $Indexes.Count $index) -ForegroundColor Cyan
             Write-Host "=======================================================" -ForegroundColor DarkCyan
 
-            Mount-AIOUpdateImage -ImagePath $InstallWim -Index $index -MountPath $InstallMount -ScratchPath $ScratchPath -Context "Montando install.wim indice $index"
+            Mount-AIOUpdateImage -ImagePath $InstallWim -Index $index -MountPath $InstallMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_install_mount' $index)
             $mounted = $true
             $baseline = @(Get-AIOUpdateMountedPackageInventory -MountPath $InstallMount -Strict)
             $currentInventory = $baseline
@@ -8331,13 +8550,13 @@ function Update-AIOUpdateInstallWim {
                     [void]$installPackages.Add($package)
                 }
             }
-            $orderedInstallPackages = Resolve-AIOUpdateCbsPackageOrder -Packages ([object[]]($installPackages.ToArray())) -Context "install.wim índice $index"
+            $orderedInstallPackages = Resolve-AIOUpdateCbsPackageOrder -Packages ([object[]]($installPackages.ToArray())) -Context "install.wim #$index"
             $esuNeeded = (Test-AIOUpdateWindows10EsuImage -Image $image) -and
                 (@($orderedInstallPackages | Where-Object { Test-AIOUpdateWindows10EsuEraLcu -Package $_ }).Count -gt 0)
             if ($esuNeeded) {
                 $assessment = Get-AIOUpdateEsuCompatibilityAssessment -Image $image -CompatiblePackages $orderedInstallPackages
                 [void]$script:AIOUpdateEsuCompatibilityResults.Add($assessment)
-                Add-AIOUpdateMaintenanceRecord -Context "Install índice ${index}: perfil ESU" -State ('EsuProfile' + $assessment.State) -Reason ("Perfil=$($assessment.ProfileId); SSU=$($assessment.SsuVersions); LCU=$($assessment.LcuVersions). " + $assessment.Reason)
+                Add-AIOUpdateMaintenanceRecord -Context (Get-AIOString 'actualizaciones.maint_ctx_install_esu_profile' $index) -State ('EsuProfile' + $assessment.State) -Reason (Get-AIOString 'actualizaciones.esu_maint_profile_reason' $assessment.ProfileId $assessment.SsuVersions $assessment.LcuVersions $assessment.Reason)
                 Write-AIOUpdateWrappedHost ("   [ESU] " + $assessment.Reason) -ForegroundColor Yellow
                 $backupWim = Get-AIOUpdatePreflightBackupPath -Destination $InstallWim
                 if (-not $backupWim -or -not (Test-Path -LiteralPath $backupWim -PathType Leaf)) { throw (Get-AIOString 'errors.e064') }
@@ -8345,10 +8564,10 @@ function Update-AIOUpdateInstallWim {
             foreach ($package in $orderedInstallPackages) {
                 if ($esuNeeded -and -not $esuPrepared -and (Test-AIOUpdateWindows10EsuEraLcu -Package $package)) {
                     if (-not $PrepareWindows10Esu) { throw (Get-AIOString 'errors.e076') }
-                    [void](Invoke-AIOUpdateWindows10EsuPreparation -MountPath $InstallMount -Image $image -Context "Install índice ${index}: preparación ESU")
+                    [void](Invoke-AIOUpdateWindows10EsuPreparation -MountPath $InstallMount -Image $image -Context (Get-AIOString 'actualizaciones.maint_ctx_install_esu_prep' $index))
                     $esuPrepared = $true
                 }
-                foreach ($entry in @(Add-AIOUpdatePackageList -MountPath $InstallMount -Packages @($package) -ScratchPath $ScratchPath -Context "Install índice ${index}: $($package.Category)" -AllowNotApplicable -InstalledInventory $currentInventory -DependencyContext "install.wim índice $index")) {
+                foreach ($entry in @(Add-AIOUpdatePackageList -MountPath $InstallMount -Packages @($package) -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_install_add_pkg' $index $package.Category) -AllowNotApplicable -InstalledInventory $currentInventory -DependencyContext "install.wim #$index")) {
                     [void]$operations.Add($entry)
                 }
                 $currentInventory = @(Get-AIOUpdateMountedPackageInventory -MountPath $InstallMount -Strict)
@@ -8360,15 +8579,15 @@ function Update-AIOUpdateInstallWim {
             }
 
             if ($Cleanup) {
-                [void](Invoke-AIOUpdateCleanup -MountPath $InstallMount -ScratchPath $ScratchPath -Context "Install índice ${index}: limpieza de componentes" -ResetBase:$ResetBase -WarningOnly)
+                [void](Invoke-AIOUpdateCleanup -MountPath $InstallMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_install_cleanup' $index) -ResetBase:$ResetBase -WarningOnly)
             }
 
             if ($esuPrepared) {
-                [void](Invoke-AIOUpdateWindows10EsuPreparation -MountPath $InstallMount -Image $image -Context "Install índice ${index}: ESU PreCommit" -VerifyOnly)
+                [void](Invoke-AIOUpdateWindows10EsuPreparation -MountPath $InstallMount -Image $image -Context (Get-AIOString 'actualizaciones.maint_ctx_install_esu_precommit' $index) -VerifyOnly)
             }
             if ($VerifyPrePostCommit) {
                 $after = @(Get-AIOUpdateMountedPackageInventory -MountPath $InstallMount -Strict)
-                $preReport = New-AIOUpdateVerificationReport -Target "install.wim índice $index" -Phase 'PreCommit' -Before $baseline -After $after -OperationResults ([object[]]($operations.ToArray()))
+                $preReport = New-AIOUpdateVerificationReport -Target "install.wim #$index" -Phase 'PreCommit' -Before $baseline -After $after -OperationResults ([object[]]($operations.ToArray()))
                 [void]$VerificationReports.Add($preReport)
                 Write-AIOUpdateVerificationReport -Report $preReport
                 if (-not $preReport.Success) { throw (Get-AIOString 'errors.e251' -FormatArgs @($index)) }
@@ -8377,7 +8596,7 @@ function Update-AIOUpdateInstallWim {
                 Write-AIOUpdateLog -Level INFO -Message "Install indice ${index}: informes completos Pre/Post-Commit omitidos por configuracion; las comprobaciones ESU posteriores usaran extraccion selectiva cuando wimlib este disponible."
             }
 
-            [void](Dismount-AIOUpdateImage -MountPath $InstallMount -Mode Commit -Context "Guardando install.wim indice $index")
+            [void](Dismount-AIOUpdateImage -MountPath $InstallMount -Mode Commit -Context (Get-AIOString 'actualizaciones.ctx_install_commit' $index))
             $mounted = $false
 
             $directVerified = $false
@@ -8386,14 +8605,14 @@ function Update-AIOUpdateInstallWim {
                 $directVerified = Test-AIOUpdateInstallPostCommitDirect -InstallWim $InstallWim -Index $index -Image $image -VerifyEsu:$esuPrepared -ServicedWinRE $indexWinRE
             }
             if ($VerifyPrePostCommit -or ($needsPostCommitCheck -and -not $directVerified)) {
-                Mount-AIOUpdateImage -ImagePath $InstallWim -Index $index -MountPath $InstallMount -ScratchPath $ScratchPath -Context "Verificando install.wim indice $index" -ReadOnly
+                Mount-AIOUpdateImage -ImagePath $InstallWim -Index $index -MountPath $InstallMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_install_verify_mount' $index) -ReadOnly
                 $mounted = $true
                 if ($esuPrepared) {
-                    [void](Invoke-AIOUpdateWindows10EsuPreparation -MountPath $InstallMount -Image $image -Context "Install índice ${index}: ESU PostCommit" -VerifyOnly)
+                    [void](Invoke-AIOUpdateWindows10EsuPreparation -MountPath $InstallMount -Image $image -Context (Get-AIOString 'actualizaciones.ctx_install_esu_postcommit' $index) -VerifyOnly)
                 }
                 if ($VerifyPrePostCommit) {
                     $post = @(Get-AIOUpdateMountedPackageInventory -MountPath $InstallMount -Strict)
-                    $postReport = New-AIOUpdateVerificationReport -Target "install.wim índice $index" -Phase 'PostCommit' -Before $baseline -After $post -OperationResults ([object[]]($operations.ToArray()))
+                    $postReport = New-AIOUpdateVerificationReport -Target "install.wim #$index" -Phase 'PostCommit' -Before $baseline -After $post -OperationResults ([object[]]($operations.ToArray()))
                     [void]$VerificationReports.Add($postReport)
                     Write-AIOUpdateVerificationReport -Report $postReport
                     if (-not $postReport.Success) { throw (Get-AIOString 'errors.e248' -FormatArgs @($index)) }
@@ -8408,13 +8627,13 @@ function Update-AIOUpdateInstallWim {
                     Write-Host (Get-AIOString 'actualizaciones.verified_winre_sha') -ForegroundColor Green
                 }
 
-                [void](Dismount-AIOUpdateImage -MountPath $InstallMount -Mode Discard -Context "Cerrando verificacion del indice $index")
+                [void](Dismount-AIOUpdateImage -MountPath $InstallMount -Mode Discard -Context (Get-AIOString 'actualizaciones.ctx_install_verify_close' $index))
                 $mounted = $false
             }
         }
         finally {
             if ($mounted) {
-                [void](Dismount-AIOUpdateImage -MountPath $InstallMount -Mode Discard -Context "Descarte de emergencia de install.wim indice $index" -NoThrow)
+                [void](Dismount-AIOUpdateImage -MountPath $InstallMount -Mode Discard -Context (Get-AIOString 'actualizaciones.ctx_install_abort' $index) -NoThrow)
             }
         }
     }
@@ -8443,7 +8662,7 @@ function Export-AIOUpdateSingleInstallIndex {
         '/Compress:max',
         '/CheckIntegrity',
         "/ScratchDir:$ScratchPath"
-    ) -Context "Exportando install.wim con el unico indice $SourceIndex")
+    ) -Context (Get-AIOString 'actualizaciones.ctx_export_single_idx' $SourceIndex))
 
     $exportedImages = @(Get-AIOUpdateImageMetadata -ImagePath $exportPath)
     if ($exportedImages.Count -ne 1 -or [int]$exportedImages[0].ImageIndex -ne 1) {
@@ -8557,7 +8776,7 @@ function Get-AIOUpdateBootSetupDependencies {
 
     $mounted = $false
     try {
-        Mount-AIOUpdateImage -ImagePath $BootWim -Index $setupIndex -MountPath $BootMount -ScratchPath $ScratchPath -Context 'Leyendo dependencias SetupDU desde boot.wim' -ReadOnly
+        Mount-AIOUpdateImage -ImagePath $BootWim -Index $setupIndex -MountPath $BootMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_setupdu_deps_mount') -ReadOnly
         $mounted = $true
         Initialize-AIOUpdateDirectory -Path $CaptureRoot
         foreach ($spec in $script:AIOUpdateSetupDependencySpecs) {
@@ -8566,7 +8785,7 @@ function Get-AIOUpdateBootSetupDependencies {
     }
     finally {
         if ($mounted) {
-            [void](Dismount-AIOUpdateImage -MountPath $BootMount -Mode Discard -Context 'Cerrando lectura de dependencias SetupDU' -NoThrow)
+            [void](Dismount-AIOUpdateImage -MountPath $BootMount -Mode Discard -Context (Get-AIOString 'actualizaciones.ctx_setupdu_deps_close') -NoThrow)
         }
     }
 
@@ -8812,7 +9031,7 @@ function Repair-AIOUpdateRecoveryDependencies {
                     if (-not $reported.ContainsKey($dependency.Name)) {
                         $reported[$dependency.Name] = $true
                         $state = if ($dependency.Required) { 'DependencyNeedsRuntimeValidation' } else { 'OptionalDependencyNotCopied' }
-                        Add-AIOUpdateMaintenanceRecord -Context 'Dependencias de recuperación' -State $state -Reason "Importación $($dependency.Name); requerido por $($dependency.RequestedBy). No se infiere resolución SxS ni se copia automáticamente una dependencia no verificada."
+                        Add-AIOUpdateMaintenanceRecord -Context (Get-AIOString 'actualizaciones.maint_ctx_rec_deps') -State $state -Reason (Get-AIOString 'actualizaciones.rec_dep_runtime' $dependency.Name $dependency.RequestedBy)
                         if ($dependency.Required) { Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.winpe_dep_warn' $dependency.Name) -ForegroundColor Yellow }
                     }
                     continue
@@ -8839,11 +9058,11 @@ function Repair-AIOUpdateRecoveryDependencies {
                         }
                         continue
                     }
-                    Mount-AIOUpdateImage -ImagePath $InstallWim -Index $donor.ImageIndex -MountPath $donorMount -ScratchPath $ScratchPath -Context 'Leer fuente de dependencias de recuperacion' -ReadOnly
+                    Mount-AIOUpdateImage -ImagePath $InstallWim -Index $donor.ImageIndex -MountPath $donorMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_rec_dep_mount') -ReadOnly
                     $mounted = $true
                     $sourceVersion = Get-AIOUpdateExecutableVersion -Path (Join-Path $donorMount 'Windows\System32\ntdll.dll')
                     if ($sourceVersion -and $sourceVersion -eq $targetVersion) { $sourceRoot = $donorMount; break }
-                    [void](Dismount-AIOUpdateImage -MountPath $donorMount -Mode Discard -Context 'Cerrar fuente de distinta version binaria')
+                    [void](Dismount-AIOUpdateImage -MountPath $donorMount -Mode Discard -Context (Get-AIOString 'actualizaciones.ctx_rec_dep_close_mismatch'))
                     $mounted = $false
                 }
                 if (-not $sourceRoot) { throw (Get-AIOString 'errors.e403') }
@@ -8858,7 +9077,7 @@ function Repair-AIOUpdateRecoveryDependencies {
                 }
                 $source = Find-AIOUpdateRecoveryDependencySource -ImageRoot $sourceRoot -Name $dependency.Name -Machine $dependency.Machine
                 if (-not $source -and -not $mounted) {
-                    Mount-AIOUpdateImage -ImagePath $InstallWim -Index $donor.ImageIndex -MountPath $donorMount -ScratchPath $ScratchPath -Context 'Leer fuente de dependencias de recuperacion (respaldo)' -ReadOnly
+                    Mount-AIOUpdateImage -ImagePath $InstallWim -Index $donor.ImageIndex -MountPath $donorMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_rec_dep_mount_fallback') -ReadOnly
                     $mounted = $true
                     $sourceVersion = Get-AIOUpdateExecutableVersion -Path (Join-Path $donorMount 'Windows\System32\ntdll.dll')
                     if (-not $sourceVersion -or $sourceVersion -ne $targetVersion) { throw (Get-AIOString 'errors.e333') }
@@ -8866,8 +9085,8 @@ function Repair-AIOUpdateRecoveryDependencies {
                     $source = Find-AIOUpdateRecoveryDependencySource -ImageRoot $sourceRoot -Name $dependency.Name -Machine $dependency.Machine
                 }
                 if (-not $source) {
-                    $reason = "Dependencia requerida '$($dependency.Name)' no disponible en sus ubicaciones de componente conocidas. Solicitada por '$($dependency.RequestedBy)'."
-                    Add-AIOUpdateMaintenanceRecord -Context 'Dependencias de recuperación' -State 'RequiredDependencyUnavailable' -Reason $reason
+                    $reason = Get-AIOString 'actualizaciones.rec_dep_unavailable' $dependency.Name $dependency.RequestedBy
+                    Add-AIOUpdateMaintenanceRecord -Context (Get-AIOString 'actualizaciones.maint_ctx_rec_deps') -State 'RequiredDependencyUnavailable' -Reason $reason
                     throw $reason
                 }
                 $destination = Join-Path $system32 $dependency.Name
@@ -8877,14 +9096,14 @@ function Repair-AIOUpdateRecoveryDependencies {
                 if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256 -ErrorAction Stop).Hash -ne $hash) { throw (Get-AIOString 'errors.e231' -FormatArgs @(($dependency.Name))) }
                 $relative = $source.Substring($sourceRoot.Length).TrimStart('\','/')
                 [void]$copied.Add([pscustomobject]@{ Name = $dependency.Name; RelativePath = ('Windows\System32\'+$dependency.Name); SHA256 = $hash; SourceIndex = $donor.ImageIndex; SourceVersion = [string]$sourceVersion; SourceRelativePath = $relative; RequestedBy = $dependency.RequestedBy })
-                Add-AIOUpdateMaintenanceRecord -Context 'Dependencias de recuperación' -State 'CopiedMissingDependency' -Performed $true -Reason "$($dependency.Name); origen=$relative; índice=$($donor.ImageIndex); SHA256=$hash; requerido por $($dependency.RequestedBy)."
+                Add-AIOUpdateMaintenanceRecord -Context (Get-AIOString 'actualizaciones.maint_ctx_rec_deps') -State 'CopiedMissingDependency' -Performed $true -Reason (Get-AIOString 'actualizaciones.rec_dep_copied' $dependency.Name $relative $donor.ImageIndex $hash $dependency.RequestedBy)
             }
             $missing = @(Get-AIOUpdateMissingRecoveryDependencies -MountPath $MountPath -AdditionalFiles @($copied | ForEach-Object { Join-Path $MountPath $_.RelativePath }))
         }
         [object[]]$copied.ToArray()
     }
     finally {
-        if ($mounted) { [void](Dismount-AIOUpdateImage -MountPath $donorMount -Mode Discard -Context 'Cerrar lectura de dependencias de recuperacion' -NoThrow) }
+        if ($mounted) { [void](Dismount-AIOUpdateImage -MountPath $donorMount -Mode Discard -Context (Get-AIOString 'actualizaciones.ctx_rec_dep_close') -NoThrow) }
     }
 }
 
@@ -8945,7 +9164,7 @@ function Update-AIOUpdateBootWim {
             Write-Host (Get-AIOString 'actualizaciones.boot_wim_banner' $position $Images.Count $index) -ForegroundColor Cyan
             Write-Host "=======================================================" -ForegroundColor DarkCyan
 
-            Mount-AIOUpdateImage -ImagePath $BootWim -Index $index -MountPath $BootMount -ScratchPath $ScratchPath -Context "Montando boot.wim indice $index"
+            Mount-AIOUpdateImage -ImagePath $BootWim -Index $index -MountPath $BootMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_boot_mount' $index)
             $mounted = $true
             $baseline = @(Get-AIOUpdateMountedPackageInventory -MountPath $BootMount -Strict)
             $operations = New-Object System.Collections.Generic.List[object]
@@ -8962,7 +9181,7 @@ function Update-AIOUpdateBootWim {
                 }
             }
 
-            $orderedBootPackages = Resolve-AIOUpdateCbsPackageOrder -Packages ([object[]]($bootPackages.ToArray())) -Context "boot.wim índice $index"
+            $orderedBootPackages = Resolve-AIOUpdateCbsPackageOrder -Packages ([object[]]($bootPackages.ToArray())) -Context "boot.wim #$index"
             $rejuvPrepared = $false
             $currentInventory = $baseline
             foreach ($package in $orderedBootPackages) {
@@ -8975,7 +9194,7 @@ function Update-AIOUpdateBootWim {
                     $rejuvPrepared = $true
                 }
 
-                foreach ($entry in @(Add-AIOUpdatePackageList -MountPath $BootMount -Packages @($package) -ScratchPath $ScratchPath -Context "Boot índice ${index}: $($package.Category)" -AllowNotApplicable -InstalledInventory $currentInventory -DependencyContext "boot.wim índice $index")) {
+                foreach ($entry in @(Add-AIOUpdatePackageList -MountPath $BootMount -Packages @($package) -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_boot_add_pkg' $index $package.Category) -AllowNotApplicable -InstalledInventory $currentInventory -DependencyContext "boot.wim #$index")) {
                     [void]$operations.Add($entry)
                 }
                 $currentInventory = @(Get-AIOUpdateMountedPackageInventory -MountPath $BootMount -Strict)
@@ -9001,9 +9220,9 @@ function Update-AIOUpdateBootWim {
                     }
                 }
                 $merged = Merge-AIOUpdateSetupDUIntoDirectory -ExtractRoot $setupExtractRoot -DestinationRoot (Join-Path $BootMount 'sources')
-                $duResult = [pscustomobject]@{ Success = $true; State = 'Success'; ExitCode = 0; UnsignedCode = [uint32]0; Context = 'SetupDU integrado en boot.wim Setup' }
+                $duResult = [pscustomobject]@{ Success = $true; State = 'Success'; ExitCode = 0; UnsignedCode = [uint32]0; Context = 'SetupDU -> boot.wim Setup' }
                 [void]$operations.Add([pscustomobject]@{
-                    Package = [pscustomobject]@{ Name = "SetupDU ($merged archivos)"; Category = 'SetupDU' }
+                    Package = [pscustomobject]@{ Name = (Get-AIOString 'actualizaciones.setupdu_pkg_label' $merged); Category = 'SetupDU' }
                     Result  = $duResult
                 })
                 Write-AIOUpdateLog -Level INFO -Message "SetupDU integrado en boot.wim indice ${index}: $merged archivo(s)."
@@ -9011,7 +9230,7 @@ function Update-AIOUpdateBootWim {
 
             $recoveryCopies = @(Repair-AIOUpdateRecoveryDependencies -MountPath $BootMount -InstallWim $InstallWim -InstallIndexes $InstallIndexes -Architecture $architecture -ScratchPath $ScratchPath -StagingRoot $StagingRoot)
 
-            [void](Invoke-AIOUpdateCleanup -MountPath $BootMount -ScratchPath $ScratchPath -Context "Boot índice ${index}: limpieza WinPE" -ResetBase -WarningOnly)
+            [void](Invoke-AIOUpdateCleanup -MountPath $BootMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_boot_cleanup' $index) -ResetBase -WarningOnly)
 
             if ($index -eq $setupIndex) {
                 # Capturar solo los ejecutables de Setup que deben coincidir
@@ -9032,7 +9251,7 @@ function Update-AIOUpdateBootWim {
 
             if ($VerifyPrePostCommit) {
                 $after = @(Get-AIOUpdateMountedPackageInventory -MountPath $BootMount -Strict)
-                $preReport = New-AIOUpdateVerificationReport -Target "boot.wim índice $index" -Phase 'PreCommit' -Before $baseline -After $after -OperationResults ([object[]]($operations.ToArray()))
+                $preReport = New-AIOUpdateVerificationReport -Target "boot.wim #$index" -Phase 'PreCommit' -Before $baseline -After $after -OperationResults ([object[]]($operations.ToArray()))
                 [void]$VerificationReports.Add($preReport)
                 Write-AIOUpdateVerificationReport -Report $preReport
                 if (-not $preReport.Success) { throw (Get-AIOString 'errors.e249' -FormatArgs @($index)) }
@@ -9041,40 +9260,40 @@ function Update-AIOUpdateBootWim {
                 Write-AIOUpdateLog -Level INFO -Message "Boot indice ${index}: verificaciones Pre/Post-Commit omitidas por configuracion."
             }
 
-            [void](Dismount-AIOUpdateImage -MountPath $BootMount -Mode Commit -Context "Guardando boot.wim indice $index")
+            [void](Dismount-AIOUpdateImage -MountPath $BootMount -Mode Commit -Context (Get-AIOString 'actualizaciones.ctx_boot_commit' $index))
             $mounted = $false
 
             if ($VerifyPrePostCommit) {
-                Mount-AIOUpdateImage -ImagePath $BootWim -Index $index -MountPath $BootMount -ScratchPath $ScratchPath -Context "Verificando boot.wim indice $index" -ReadOnly
+                Mount-AIOUpdateImage -ImagePath $BootWim -Index $index -MountPath $BootMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_boot_verify_mount' $index) -ReadOnly
                 $mounted = $true
                 Assert-AIOUpdateRecoveryDependencyCopies -MountPath $BootMount -Copies $recoveryCopies
                 $post = @(Get-AIOUpdateMountedPackageInventory -MountPath $BootMount -Strict)
-                $postReport = New-AIOUpdateVerificationReport -Target "boot.wim índice $index" -Phase 'PostCommit' -Before $baseline -After $post -OperationResults ([object[]]($operations.ToArray()))
+                $postReport = New-AIOUpdateVerificationReport -Target "boot.wim #$index" -Phase 'PostCommit' -Before $baseline -After $post -OperationResults ([object[]]($operations.ToArray()))
                 [void]$VerificationReports.Add($postReport)
                 Write-AIOUpdateVerificationReport -Report $postReport
                 if (-not $postReport.Success) { throw (Get-AIOString 'errors.e246' -FormatArgs @($index)) }
 
                 if ($index -eq $setupIndex) {
                     try {
-                        $localeVerification = Assert-AIOUpdateSetupLanguagesPreserved -MountPath $BootMount -AllowedLocales @($script:AIOUpdateTrustedLocales.Keys) -Context "Verificacion de idiomas de Setup en boot.wim indice $index"
-                        $localeReport = New-AIOUpdateSetupLanguageReport -Target "boot.wim índice $index" -Phase 'PostCommit' -Verification $localeVerification
+                        $localeVerification = Assert-AIOUpdateSetupLanguagesPreserved -MountPath $BootMount -AllowedLocales @($script:AIOUpdateTrustedLocales.Keys) -Context (Get-AIOString 'actualizaciones.ctx_boot_setup_langs' $index)
+                        $localeReport = New-AIOUpdateSetupLanguageReport -Target "boot.wim #$index" -Phase 'PostCommit' -Verification $localeVerification
                         [void]$VerificationReports.Add($localeReport)
                         Write-AIOUpdateVerificationReport -Report $localeReport
                     }
                     catch {
-                        $localeReport = New-AIOUpdateSetupLanguageReport -Target "boot.wim índice $index" -Phase 'PostCommit' -ErrorMessage $_.Exception.Message
+                        $localeReport = New-AIOUpdateSetupLanguageReport -Target "boot.wim #$index" -Phase 'PostCommit' -ErrorMessage $_.Exception.Message
                         [void]$VerificationReports.Add($localeReport)
                         Write-AIOUpdateVerificationReport -Report $localeReport
                         throw
                     }
                 }
-                [void](Dismount-AIOUpdateImage -MountPath $BootMount -Mode Discard -Context "Cerrando verificacion de boot.wim indice $index")
+                [void](Dismount-AIOUpdateImage -MountPath $BootMount -Mode Discard -Context (Get-AIOString 'actualizaciones.ctx_boot_verify_close' $index))
                 $mounted = $false
             }
         }
         finally {
             if ($mounted) {
-                [void](Dismount-AIOUpdateImage -MountPath $BootMount -Mode Discard -Context "Descarte de emergencia de boot.wim indice $index" -NoThrow)
+                [void](Dismount-AIOUpdateImage -MountPath $BootMount -Mode Discard -Context (Get-AIOString 'actualizaciones.ctx_boot_abort' $index) -NoThrow)
             }
         }
     }
@@ -9100,28 +9319,28 @@ function New-AIOUpdateSetupLanguageReport {
     if ($success) {
         $locales = @($Verification.Locales | ForEach-Object { ([string]$_).ToLowerInvariant() } | Where-Object { $_ } | Sort-Object -Unique)
         $langIniLocales = @($Verification.LangIniLocales | ForEach-Object { ([string]$_).ToLowerInvariant() } | Where-Object { $_ } | Sort-Object -Unique)
-        [void]$details.Add("TrustedLocales preservados: $($locales -join ', ')")
+        [void]$details.Add((Get-AIOString 'actualizaciones.setup_langs_preserved_list' ($locales -join ', ')))
         [void]$details.Add("sources\lang.ini: $($langIniLocales -join ', ')")
 
         foreach ($check in @($Verification.ResourceChecks | Where-Object { $null -ne $_ })) {
             $coreFiles = @($check.CoreFiles | ForEach-Object { [string]$_ } | Where-Object { $_ })
-            [void]$details.Add("$($check.Locale): $($check.MuiCount) MUI; esenciales: $($coreFiles -join ', ')")
+            [void]$details.Add((Get-AIOString 'actualizaciones.setup_langs_mui_detail' $check.Locale $check.MuiCount ($coreFiles -join ', ')))
             [void]$verified.Add([pscustomobject]@{
-                Package  = "Recursos de Windows Setup $($check.Locale)"
+                Package  = (Get-AIOString 'actualizaciones.setup_langs_pkg_name' $check.Locale)
                 Category = 'SetupLanguageResources'
                 Success  = $true
                 Status   = 'Verified'
-                Reason   = 'lang.ini y recursos MUI presentes despues del mantenimiento'
+                Reason   = (Get-AIOString 'actualizaciones.setup_langs_reason_ok')
             })
         }
 
-        $reason = "TrustedLocales, lang.ini y recursos MUI de Windows Setup preservados: $($locales -join ', ')"
+        $reason = Get-AIOString 'actualizaciones.setup_langs_summary_ok' ($locales -join ', ')
     }
     else {
-        $message = if ([string]::IsNullOrWhiteSpace($ErrorMessage)) { 'La verificacion de idiomas de Windows Setup no produjo evidencia valida.' } else { $ErrorMessage }
+        $message = if ([string]::IsNullOrWhiteSpace($ErrorMessage)) { Get-AIOString 'actualizaciones.setup_langs_no_evidence' } else { $ErrorMessage }
         [void]$details.Add($message)
         [void]$missing.Add([pscustomobject]@{
-            Package  = 'TrustedLocales de Windows Setup'
+            Package  = (Get-AIOString 'actualizaciones.setup_langs_missing_pkg')
             Category = 'SetupLanguageResources'
             Success  = $false
             Status   = 'Missing'
@@ -9430,9 +9649,7 @@ namespace AIOUpdates {
                         var cert = (CertificateContext)Marshal.PtrToStructure(head.Certificate, typeof(CertificateContext));
                         if (cert.Encoded == IntPtr.Zero || cert.EncodedSize == 0 || cert.EncodedSize > 1048576)
                             throw new InvalidDataException("Longitud del certificado incorporado no valida.");
-                        var bytes = new byte[(int)cert.EncodedSize];
-                        Marshal.Copy(cert.Encoded, bytes, 0, bytes.Length);
-                        using (var certificate = new X509Certificate2(bytes)) {
+                        using (var certificate = new X509Certificate2(head.Certificate)) {
                             result.Subject = certificate.Subject;
                             result.Issuer = certificate.Issuer;
                             result.Thumbprint = certificate.Thumbprint;
@@ -9491,16 +9708,16 @@ function Get-AIOUpdateBootSignature {
             $result.Issuer = [string]$native.Issuer
             $result.Thumbprint = [string]$native.Thumbprint
             $result.Status = 'VerificationFailed'
-            $result.Message = 'Windows no pudo validar la firma incorporada.'
+            $result.Message = Get-AIOString 'actualizaciones.sig_verify_failed'
             switch ($result.NativeCodeHex) {
-                '0x00000000' { $result.Status = 'Valid'; $result.Message = 'Firma incorporada validada por Windows.' }
-                '0x80096010' { $result.Status = 'HashMismatch'; $result.Message = 'El contenido no coincide con la firma incorporada.' }
+                '0x00000000' { $result.Status = 'Valid'; $result.Message = Get-AIOString 'actualizaciones.sig_valid' }
+                '0x80096010' { $result.Status = 'HashMismatch'; $result.Message = Get-AIOString 'actualizaciones.sig_hash_mismatch' }
                 '0x800B0100' { $result.Status = 'NotSigned'; $result.Message = Get-AIOString 'actualizaciones.sig_not_embedded' }
-                '0x800B0109' { $result.Status = 'UntrustedRoot'; $result.Message = 'El equipo anfitrión no confía en la raíz del certificado.' }
-                '0x800B010A' { $result.Status = 'IncompleteChain'; $result.Message = 'Windows no pudo construir la cadena de confianza.' }
-                '0x800B0101' { $result.Status = 'Expired'; $result.Message = 'Windows rechazó la vigencia de la firma o de su certificado.' }
-                '0x800B010C' { $result.Status = 'Revoked'; $result.Message = 'Windows rechazó un certificado revocado.' }
-                '0x800B0111' { $result.Status = 'ExplicitDistrust'; $result.Message = 'Windows rechaza explícitamente esta firma.' }
+                '0x800B0109' { $result.Status = 'UntrustedRoot'; $result.Message = Get-AIOString 'actualizaciones.sig_untrusted' }
+                '0x800B010A' { $result.Status = 'IncompleteChain'; $result.Message = Get-AIOString 'actualizaciones.sig_incomplete' }
+                '0x800B0101' { $result.Status = 'Expired'; $result.Message = Get-AIOString 'actualizaciones.sig_expired' }
+                '0x800B010C' { $result.Status = 'Revoked'; $result.Message = Get-AIOString 'actualizaciones.sig_revoked' }
+                '0x800B0111' { $result.Status = 'ExplicitDistrust'; $result.Message = Get-AIOString 'actualizaciones.sig_distrust' }
             }
             if ($native.CertificateError) {
                 $result.Message += ' ' + [string]$native.CertificateError
@@ -9622,7 +9839,7 @@ function Sync-AIOUpdateMediaBootFiles {
         $map += [pscustomobject]@{ Key = $mgr; Relative = 'bootmgr.efi'; Signed = $false; MicrosoftSigned = $true }
     }
     else {
-        Add-AIOUpdateMaintenanceRecord -Context 'Arranque UEFI' -State 'OptionalBootFilePreserved' -Reason "$mgr no esta presente; se conserva bootmgr.efi conforme al tratamiento opcional de Microsoft."
+        Add-AIOUpdateMaintenanceRecord -Context (Get-AIOString 'actualizaciones.maint_ctx_uefi') -State 'OptionalBootFilePreserved' -Reason (Get-AIOString 'actualizaciones.uefi_opt_bootmgr' $mgr)
     }
     foreach ($pair in @(
         [pscustomobject]@{ Key = $efi; Relative = 'efi\microsoft\boot\efisys.bin'; Signed = $false; MicrosoftSigned = $false },
@@ -9659,7 +9876,7 @@ function Sync-AIOUpdateMediaBootFiles {
     foreach ($spec in $script:AIOUpdateBootMediaStaticSyncSpecs) {
         if (-not $CapturedFiles.ContainsKey($spec.Key)) { continue }
         if ($spec.Key -eq 'MemtestEfi' -and -not (Test-AIOUpdateBootSignerMatchesPolicy -Signer (Get-AIOUpdateBootSigner -Path $CapturedFiles[$spec.Key]) -Policy $policy)) {
-            Add-AIOUpdateMaintenanceRecord -Context 'Arranque UEFI' -State 'OptionalBootFilePreserved' -Reason 'memtest.efi no tiene la firma elegida; se conserva el existente.'
+            Add-AIOUpdateMaintenanceRecord -Context (Get-AIOString 'actualizaciones.maint_ctx_uefi') -State 'OptionalBootFilePreserved' -Reason (Get-AIOString 'actualizaciones.uefi_opt_memtest')
             continue
         }
         $result = Copy-AIOUpdateFileWithBackup -Source $CapturedFiles[$spec.Key] -Destination (Join-Path $MediaRoot $spec.RelativePath)
@@ -9672,7 +9889,7 @@ function Sync-AIOUpdateMediaBootFiles {
             if ($result) { [void]$results.Add($result) }
         }
     }
-    Add-AIOUpdateMaintenanceRecord -Context 'Arranque UEFI' -State 'BootSigningVerified' -Performed $true -Reason "Política solicitada=$BootSigningPolicy; firmante del cargador UEFI=$policy; archivos aplicables sincronizados y SHA-256 verificado. La confianza del firmware del equipo de destino requiere validación en ese equipo."
+    Add-AIOUpdateMaintenanceRecord -Context (Get-AIOString 'actualizaciones.maint_ctx_uefi') -State 'BootSigningVerified' -Performed $true -Reason (Get-AIOString 'actualizaciones.uefi_verified' $BootSigningPolicy $policy)
     [object[]]$results.ToArray()
 }
 
@@ -10513,23 +10730,9 @@ function Invoke-AIOUpdateMediaIntegration {
     $script:AIOUpdateEsuCompatibilityResults = New-Object System.Collections.ArrayList
     $script:AIOUpdateEsuDiagnostics = New-Object System.Collections.ArrayList
     $baseWork = if ($Script:Scratch_DIR -and (Test-Path -LiteralPath $Script:Scratch_DIR)) { $Script:Scratch_DIR } else { $env:TEMP }
-    $script:AIOUpdateSessionRoot = Join-Path $baseWork ('AIOU_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-    Initialize-AIOUpdateDirectory -Path $script:AIOUpdateSessionRoot -Empty
-    $script:AIOUpdateDismTranscript = Join-Path $script:AIOUpdateSessionRoot 'DISM_Consola.log'
-
-    $dismScratch = Join-Path $script:AIOUpdateSessionRoot 'S'
-    $installMount = Join-Path $script:AIOUpdateSessionRoot 'I'
-    $winreMount = Join-Path $script:AIOUpdateSessionRoot 'R'
-    $bootMount = Join-Path $script:AIOUpdateSessionRoot 'B'
-    $stagingRoot = Join-Path $script:AIOUpdateSessionRoot 'T'
-    $captureRoot = Join-Path $stagingRoot 'BootCapture'
-    foreach ($path in @($dismScratch, $installMount, $winreMount, $bootMount, $stagingRoot)) {
-        Initialize-AIOUpdateDirectory -Path $path
-    }
-
     Assert-AIOUpdateWorkspaceCapacity `
         -MediaRoot $media `
-        -SessionRoot $script:AIOUpdateSessionRoot `
+        -SessionRoot $baseWork `
         -Inventory $effectiveInventory `
         -IncludeBootWim:$UpdateBootWim
 
@@ -10579,7 +10782,7 @@ function Invoke-AIOUpdateMediaIntegration {
     $script:AIOUpdateLastPersistentLogPath = $null
     if (-not $script:AIOUpdateLastTerminalState) { [void](Initialize-AIOUpdateTerminalState) }
     $script:AIOUpdateLastTerminalState.Status = 'Running'
-    $script:AIOUpdateLastTerminalState.Phase = 'Inicializacion'
+    $script:AIOUpdateLastTerminalState.Phase = (Get-AIOString 'actualizaciones.phase_init')
     $script:AIOUpdateLastTerminalState.MediaRoot = $media
     $script:AIOUpdateStructuredReport = $null
     Write-AIOUpdateLog -Level WARN -Message 'Reaplicacion automatica habilitada: los paquetes CBS ya presentes se enviaran nuevamente a DISM sin desinstalarlos.'
@@ -10590,12 +10793,26 @@ function Invoke-AIOUpdateMediaIntegration {
     $finalInstallImages = @()
     $finalBootImages = @()
     $mediaMutationStarted = $false
-    $restorationStatus = 'No requerida'
+    $restorationStatus = (Get-AIOString 'actualizaciones.restore_status_none')
+    $restorationState = 'None'
 
     try {
+        $script:AIOUpdateSessionRoot = Join-Path $baseWork ('AIOU_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        Initialize-AIOUpdateDirectory -Path $script:AIOUpdateSessionRoot -Empty
+        $script:AIOUpdateDismTranscript = Join-Path $script:AIOUpdateSessionRoot 'DISM_Consola.log'
+
+        $dismScratch = Join-Path $script:AIOUpdateSessionRoot 'S'
+        $installMount = Join-Path $script:AIOUpdateSessionRoot 'I'
+        $winreMount = Join-Path $script:AIOUpdateSessionRoot 'R'
+        $bootMount = Join-Path $script:AIOUpdateSessionRoot 'B'
+        $stagingRoot = Join-Path $script:AIOUpdateSessionRoot 'T'
+        $captureRoot = Join-Path $stagingRoot 'BootCapture'
+        foreach ($path in @($dismScratch, $installMount, $winreMount, $bootMount, $stagingRoot)) {
+            Initialize-AIOUpdateDirectory -Path $path
+        }
         # El respaldo se completa antes de preparar paquetes, montar imagenes o
         # modificar cualquier archivo del medio.
-        $script:AIOUpdateCurrentPhase = 'Respaldo Preflight'
+        $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_preflight')
         $script:AIOUpdatePreflightContext = $null
         $script:AIOUpdatePreflightPathIndex = @{}
         $script:AIOUpdatePreflightLocalesBySurface = @{}
@@ -10609,7 +10826,7 @@ function Invoke-AIOUpdateMediaIntegration {
         $script:AIOUpdatePreflightContext = $preflightBackup
         Initialize-AIOUpdatePreflightRuntimeIndex -Context $preflightBackup
         $script:AIOUpdateLastTerminalState.BackupRoot = $preflightBackup.Root
-        [void]$completed.Add("respaldo previo verificado: $($preflightBackup.FileCount) archivo(s)")
+        [void]$completed.Add((Get-AIOString 'actualizaciones.comp_preflight' $preflightBackup.FileCount))
 
         if ($UpdateBootWim) {
             $entry = Get-AIOUpdateArchitectureCatalogEntry -Architecture $Compatibility.Architecture
@@ -10617,7 +10834,7 @@ function Invoke-AIOUpdateMediaIntegration {
             $integrationOptions | Add-Member -NotePropertyName EffectiveBootSigningPolicy -NotePropertyValue $effectiveBootPolicy -Force
             Write-AIOUpdateLog -Level INFO -Message "Politica UEFI efectiva: $effectiveBootPolicy. No se infiere la confianza del firmware del destino."
         }
-        $script:AIOUpdateCurrentPhase = 'Staging de paquetes' 
+        $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_staging')
         Initialize-AIOUpdateLcuMsuStaging -Inventory $effectiveInventory -StagingRoot $stagingRoot
         if ($UpdateWinRE -or $UpdateBootWim) {
             [void](Initialize-AIOUpdateEmbeddedSsuStaging -Inventory $effectiveInventory -StagingRoot $stagingRoot)
@@ -10625,7 +10842,7 @@ function Invoke-AIOUpdateMediaIntegration {
 
         $setupPackages = @(Get-AIOUpdatePackages -Inventory $effectiveInventory -Category @('SetupDU'))
         if ($UpdateWinRE) {
-            $script:AIOUpdateCurrentPhase = 'Mantenimiento de winre.wim'
+            $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_winre')
             $winreCache = @{}
             foreach ($winreIndex in $InstallIndexes) {
                 $sourceWinRE = Join-Path $stagingRoot ("winre.original.{0}.wim" -f $winreIndex)
@@ -10643,33 +10860,33 @@ function Invoke-AIOUpdateMediaIntegration {
                 }
                 $servicedWinREByIndex[[string]$winreIndex] = $winreCache[$originalHash]
                 if (-not $servicedWinREByIndex[[string]$winreIndex].RecoveryUpdated) {
-                    $stackStatus = if ($servicedWinREByIndex[[string]$winreIndex].ServicingStackVerified) { 'solo pila de mantenimiento verificada' } else { 'sin actualizaciones aplicables acreditadas' }
-                    [void]$completed.Add("winre.wim del indice ${winreIndex}: $stackStatus; sin actualizacion de recuperacion")
+                    $stackStatus = if ($servicedWinREByIndex[[string]$winreIndex].ServicingStackVerified) { Get-AIOString 'actualizaciones.comp_winre_stack_only' } else { Get-AIOString 'actualizaciones.comp_winre_no_updates' }
+                    [void]$completed.Add((Get-AIOString 'actualizaciones.comp_winre_no_rec' $winreIndex $stackStatus))
                 }
                 elseif ($VerifyPrePostCommit) {
-                    [void]$completed.Add("winre.wim del indice $winreIndex actualizado y verificado")
+                    [void]$completed.Add((Get-AIOString 'actualizaciones.comp_winre_verified' $winreIndex))
                 }
                 else {
-                    [void]$completed.Add("winre.wim del indice $winreIndex actualizado; integridad WIM verificada con wimlib; informes Pre/Post-Commit omitidos")
+                    [void]$completed.Add((Get-AIOString 'actualizaciones.comp_winre_wimlib' $winreIndex))
                 }
             }
         }
 
-        $script:AIOUpdateCurrentPhase = 'Mantenimiento de install.wim'
+        $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_install')
         $mediaMutationStarted = $true
         $script:AIOUpdateLastTerminalState.MediaMutationStarted = $true
         Update-AIOUpdateInstallWim -InstallWim $installWim -Indexes $InstallIndexes -Inventory $effectiveInventory -InstallMount $installMount -ScratchPath $dismScratch -ServicedWinREByIndex $servicedWinREByIndex -PrepareWindows10Esu:$PrepareWindows10Esu -Cleanup:$Cleanup -ResetBase:$ResetBase -VerifyPrePostCommit $VerifyPrePostCommit -VerificationReports $verificationReports
         if ($VerifyPrePostCommit) {
-            [void]$completed.Add('install.wim actualizado y verificado')
+            [void]$completed.Add((Get-AIOString 'actualizaciones.comp_install_verified'))
         }
         else {
-            [void]$completed.Add('install.wim actualizado; verificacion Pre/Post-Commit omitida')
+            [void]$completed.Add((Get-AIOString 'actualizaciones.comp_install_no_prepost'))
         }
 
         $captured = @{}
         $setupDependencyFiles = @{}
         if ($UpdateBootWim) {
-            $script:AIOUpdateCurrentPhase = 'Mantenimiento de boot.wim'
+            $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_boot')
             if (-not (Test-Path -LiteralPath $bootWim -PathType Leaf)) {
                 throw (Get-AIOString 'errors.e575')
             }
@@ -10679,10 +10896,10 @@ function Invoke-AIOUpdateMediaIntegration {
                 if ($captured.ContainsKey($spec.Key)) { $setupDependencyFiles[$spec.Key] = $captured[$spec.Key] }
             }
             if ($VerifyPrePostCommit) {
-                [void]$completed.Add('boot.wim actualizado y verificado')
+                [void]$completed.Add((Get-AIOString 'actualizaciones.comp_boot_verified'))
             }
             else {
-                [void]$completed.Add('boot.wim actualizado; verificacion Pre/Post-Commit omitida')
+                [void]$completed.Add((Get-AIOString 'actualizaciones.comp_boot_no_prepost'))
             }
         }
 
@@ -10692,7 +10909,7 @@ function Invoke-AIOUpdateMediaIntegration {
         }
 
         if ($ApplySetupDU) {
-            $script:AIOUpdateCurrentPhase = 'Aplicacion de Setup Dynamic Update'
+            $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_setupdu')
             if ($setupPackages.Count -eq 0) {
                 Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.setupdu_omitted') -ForegroundColor DarkGray
             }
@@ -10700,7 +10917,7 @@ function Invoke-AIOUpdateMediaIntegration {
                 $setupResult = Apply-AIOUpdateSetupDU -MediaRoot $media -Packages $setupPackages -StagingRoot $stagingRoot -DependencyFiles $setupDependencyFiles
                 if ($setupResult.Applied) {
                     $setupDUWasApplied = $true
-                    [void]$completed.Add('SetupDU aplicado al medio y verificado')
+                    [void]$completed.Add((Get-AIOString 'actualizaciones.comp_setupdu_applied'))
                 }
             }
         }
@@ -10708,18 +10925,18 @@ function Invoke-AIOUpdateMediaIntegration {
         if ($ApplySetupDU -or $UpdateBootWim) {
             $removedLocales = @(Remove-AIOUpdateUnexpectedMediaLocaleDirectories -MediaRoot $media)
             if ($removedLocales.Count -gt 0) {
-                [void]$completed.Add("idiomas ajenos al Preflight eliminados: $($removedLocales.Count)")
+                [void]$completed.Add((Get-AIOString 'actualizaciones.comp_locales_removed' $removedLocales.Count))
             }
         }
 
         if ($UpdateBootWim) {
-            $script:AIOUpdateCurrentPhase = 'Sincronizacion de archivos de arranque'
+            $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_boot_sync')
             $bootSync = @(Sync-AIOUpdateMediaBootFiles -MediaRoot $media -CapturedFiles $captured -Architecture $Compatibility.Architecture -BootSigningPolicy $effectiveBootPolicy)
-            if ($bootSync.Count -gt 0) { [void]$completed.Add('Windows Setup, sources y binarios de arranque sincronizados') }
+            if ($bootSync.Count -gt 0) { [void]$completed.Add((Get-AIOString 'actualizaciones.comp_boot_synced')) }
 
             $removedAfterSync = @(Remove-AIOUpdateUnexpectedMediaLocaleDirectories -MediaRoot $media)
             if ($removedAfterSync.Count -gt 0) {
-                [void]$completed.Add("idiomas ajenos al Preflight eliminados tras sincronizacion: $($removedAfterSync.Count)")
+                [void]$completed.Add((Get-AIOString 'actualizaciones.comp_locales_removed_sync' $removedAfterSync.Count))
             }
         }
 
@@ -10729,33 +10946,33 @@ function Invoke-AIOUpdateMediaIntegration {
                 $details = @($localeAudit.UnexpectedLocales | ForEach-Object { "$($_.Surface):$($_.Locale)" }) -join ', '
                 throw (Get-AIOString 'errors.e296' -FormatArgs @($details))
             }
-            [void]$completed.Add("politica final de idiomas verificada: $(@($localeAudit.AllowedLocales) -join ', ')")
+            [void]$completed.Add((Get-AIOString 'actualizaciones.comp_locale_policy_ok' (@($localeAudit.AllowedLocales) -join ', ')))
         }
 
-        $script:AIOUpdateCurrentPhase = 'Exportacion y optimizacion final de WIM'
+        $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_wim_opt')
         $singleIndexExport = $null
         if ($ExportSingleIndex -and $InstallIndexes.Count -eq 1 -and $initialInstallImages.Count -gt 1) {
             # Exportar entrega solo la edicion seleccionada cuando el usuario lo solicita.
             $singleIndexExport = Export-AIOUpdateSingleInstallIndex -InstallWim $installWim -SourceIndex $InstallIndexes[0] -StagingRoot $stagingRoot -ScratchPath $dismScratch
-            [void]$completed.Add("install.wim exportado con una sola edicion: $($singleIndexExport.ImageName) (indice final 1)")
+            [void]$completed.Add((Get-AIOString 'actualizaciones.comp_single_exported' $singleIndexExport.ImageName))
         }
         elseif ($OptimizeWims) {
             [void](Rebuild-AIOUpdateWim -WimPath $installWim -StagingRoot $stagingRoot -ScratchPath $dismScratch)
-            [void]$completed.Add('install.wim reconstruido y optimizado')
+            [void]$completed.Add((Get-AIOString 'actualizaciones.comp_install_opt'))
         }
 
         if ($UpdateBootWim -and $OptimizeWims) {
             [void](Rebuild-AIOUpdateWim -WimPath $bootWim -StagingRoot $stagingRoot -ScratchPath $dismScratch -Bootable)
-            [void]$completed.Add('boot.wim reconstruido y optimizado')
+            [void]$completed.Add((Get-AIOString 'actualizaciones.comp_boot_opt'))
         }
 
         if ($UpdateWimCreationTime) {
             [void](Set-AIOUpdateWimCreationTime -WimPath $installWim -ScratchRoot $stagingRoot)
             if ($UpdateBootWim) { [void](Set-AIOUpdateWimCreationTime -WimPath $bootWim -ScratchRoot $stagingRoot) }
-            [void]$completed.Add('fecha interna CREATIONTIME igualada a LASTMODIFICATIONTIME')
+            [void]$completed.Add((Get-AIOString 'actualizaciones.comp_creationtime'))
         }
 
-        $script:AIOUpdateCurrentPhase = 'Verificacion estructural final'
+        $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_verify_struct')
         $finalInstallImages = @(Get-AIOUpdateImageMetadata -ImagePath $installWim)
         $finalBootImages = if ($UpdateBootWim) { @(Get-AIOUpdateImageMetadata -ImagePath $bootWim) } else { @() }
 
@@ -10769,11 +10986,11 @@ function Invoke-AIOUpdateMediaIntegration {
             $expectedServicingVersion = [version]($observedCandidates | Sort-Object -Descending | Select-Object -First 1)
         }
 
-        $installStructure = New-AIOUpdateWimStructureReport -Target 'install.wim estructura final' -BeforeImages $initialInstallImages -AfterImages $finalInstallImages -SelectedIndexes $InstallIndexes -SingleIndex:($null -ne $singleIndexExport) -ExpectedServicingVersion $expectedServicingVersion
+        $installStructure = New-AIOUpdateWimStructureReport -Target (Get-AIOString 'actualizaciones.target_install_final') -BeforeImages $initialInstallImages -AfterImages $finalInstallImages -SelectedIndexes $InstallIndexes -SingleIndex:($null -ne $singleIndexExport) -ExpectedServicingVersion $expectedServicingVersion
         [void]$verificationReports.Add($installStructure)
         if ($UpdateBootWim) {
             $bootIndexes = [int[]]@($initialBootImages | ForEach-Object { [int]$_.ImageIndex })
-            $bootStructure = New-AIOUpdateWimStructureReport -Target 'boot.wim estructura final' -BeforeImages $initialBootImages -AfterImages $finalBootImages -SelectedIndexes $bootIndexes
+            $bootStructure = New-AIOUpdateWimStructureReport -Target (Get-AIOString 'actualizaciones.target_boot_final') -BeforeImages $initialBootImages -AfterImages $finalBootImages -SelectedIndexes $bootIndexes
             [void]$verificationReports.Add($bootStructure)
         }
 
@@ -10790,7 +11007,7 @@ function Invoke-AIOUpdateMediaIntegration {
             throw (Get-AIOString 'errors.e342' -FormatArgs @(($failed.Count)))
         }
 
-        $script:AIOUpdateCurrentPhase = 'Generación del reporte final'
+        $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_report')
         $integrationEndedAt = Get-Date
         $finalInstallIndexes = if ($null -ne $singleIndexExport) { [int[]]@(1) } else { [int[]]$InstallIndexes }
         $resultObject = [pscustomobject]@{
@@ -10825,14 +11042,15 @@ function Invoke-AIOUpdateMediaIntegration {
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.report_json_lbl' $structuredReport.JsonPath) -ForegroundColor DarkGray
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.report_html_lbl' $structuredReport.HtmlPath) -ForegroundColor DarkGray
         $script:AIOUpdateLastTerminalState.Status = 'Success'
-        $script:AIOUpdateLastTerminalState.Phase = 'Finalizacion'
-        $script:AIOUpdateLastTerminalState.Message = 'La integracion de actualizaciones termino correctamente.'
+        $script:AIOUpdateLastTerminalState.Phase = (Get-AIOString 'actualizaciones.phase_done')
+        $script:AIOUpdateLastTerminalState.Message = (Get-AIOString 'actualizaciones.msg_integration_ok')
         $script:AIOUpdateLastTerminalState.MediaRoot = $media
         $script:AIOUpdateLastTerminalState.BackupRoot = $(if ($preflightBackup) { $preflightBackup.Root } else { $null })
         $script:AIOUpdateLastTerminalState.ReportJson = $structuredReport.JsonPath
         $script:AIOUpdateLastTerminalState.ReportHtml = $structuredReport.HtmlPath
         $script:AIOUpdateLastTerminalState.MediaMutationStarted = [bool]$mediaMutationStarted
-        $script:AIOUpdateLastTerminalState.RestorationStatus = 'No requerida'
+        $script:AIOUpdateLastTerminalState.RestorationStatus = (Get-AIOString 'actualizaciones.restore_status_none')
+        $script:AIOUpdateLastTerminalState.RestorationState = 'None'
         $script:AIOUpdateLastTerminalState.CompletedTargets = [object[]]($completed.ToArray())
         return $resultObject
     }
@@ -10862,31 +11080,36 @@ function Invoke-AIOUpdateMediaIntegration {
 
         $mountsCleared = Clear-AIOUpdateMountedImages
         if ($preflightBackup -and $mediaMutationStarted -and -not $mountsCleared) {
-            $restorationStatus = 'Pendiente: no se pudieron desmontar todas las imagenes'
+            $restorationStatus = Get-AIOString 'actualizaciones.restore_status_pending_mounts'
+            $restorationState = 'Pending'
             Write-AIOUpdateLog -Level WARN -Message "Restauracion aplazada. Se conserva el respaldo '$($preflightBackup.Root)' y la sesion '$script:AIOUpdateSessionRoot'."
         }
         elseif ($preflightBackup -and $mediaMutationStarted) {
             Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.fail_after_mutation') -ForegroundColor Yellow
-            if (Read-AIOUpdateYesNo -Prompt 'Restaurar automaticamente el medio al estado inicial' -Default $true) {
+            if (Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_auto_restore') -Default $true) {
                 try {
-                    $script:AIOUpdateCurrentPhase = 'Recuperacion'
+                    $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_recovery')
                     [void](Restore-AIOUpdatePreflightBackup -PreflightRoot $preflightBackup.Root -TargetMediaRoot $media -Scope All)
-                    $restorationStatus = 'Restaurado y verificado'
+                    $restorationStatus = Get-AIOString 'actualizaciones.restore_status_restored'
+                    $restorationState = 'Restored'
                     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.media_restored_ok') -ForegroundColor Green
                     Write-AIOUpdateLog -Level INFO -Message "Medio restaurado desde '$($preflightBackup.Root)' despues del error."
                 }
                 catch {
-                    $restorationStatus = "Fallo: $($_.Exception.Message)"
+                    $restorationStatus = Get-AIOString 'actualizaciones.restore_status_failed' $_.Exception.Message
+                    $restorationState = 'Failed'
                     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.auto_restore_err' $_.Exception.Message) -ForegroundColor Red
                     Write-AIOUpdateLog -Level ERROR -Message "Fallo la restauracion automatica: $($_.Exception.Message)"
                 }
             }
             else {
-                $restorationStatus = 'No solicitada por el usuario'
+                $restorationStatus = Get-AIOString 'actualizaciones.restore_status_declined'
+                $restorationState = 'Declined'
             }
         }
         elseif ($preflightBackup) {
-            $restorationStatus = 'No requerida; el medio no fue modificado'
+            $restorationStatus = Get-AIOString 'actualizaciones.restore_status_unmodified'
+            $restorationState = 'Unmodified'
         }
 
         $script:AIOUpdateLastTerminalState.Status = 'Failed'
@@ -10899,6 +11122,7 @@ function Invoke-AIOUpdateMediaIntegration {
         $script:AIOUpdateLastTerminalState.ReportHtml = $(if ($diagnostic -and $diagnostic.Report) { $diagnostic.Report.HtmlPath } else { $null })
         $script:AIOUpdateLastTerminalState.MediaMutationStarted = [bool]$mediaMutationStarted
         $script:AIOUpdateLastTerminalState.RestorationStatus = $restorationStatus
+        $script:AIOUpdateLastTerminalState.RestorationState = $restorationState
         $script:AIOUpdateLastTerminalState.CompletedTargets = [object[]]($completed.ToArray())
         $script:AIOUpdateLastTerminalState.ErrorLine = $capturedError.InvocationInfo.ScriptLineNumber
         $script:AIOUpdateLastTerminalState.ErrorCode = $(if ($capturedError.InvocationInfo.Line) { $capturedError.InvocationInfo.Line.Trim() } else { $null })
@@ -10910,10 +11134,16 @@ function Invoke-AIOUpdateMediaIntegration {
 
         if ($script:AIOUpdateSessionRoot -and (Test-Path -LiteralPath $script:AIOUpdateSessionRoot)) {
             $persistentLog = $null
-            if ($script:logDir -and (Test-Path -LiteralPath $script:logDir)) {
-                $persistentLog = Join-Path $script:logDir ("Actualizaciones_{0}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
-                if (Test-Path -LiteralPath $script:AIOUpdateDismTranscript) {
-                    Copy-Item -LiteralPath $script:AIOUpdateDismTranscript -Destination $persistentLog -Force -ErrorAction SilentlyContinue
+            if ($script:logDir -and (Test-Path -LiteralPath $script:logDir) -and $script:AIOUpdateDismTranscript -and (Test-Path -LiteralPath $script:AIOUpdateDismTranscript -PathType Leaf)) {
+                $candidatePersistentLog = Join-Path $script:logDir ("Actualizaciones_{0}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+                try {
+                    Copy-Item -LiteralPath $script:AIOUpdateDismTranscript -Destination $candidatePersistentLog -Force -ErrorAction Stop
+                    if (Test-Path -LiteralPath $candidatePersistentLog -PathType Leaf) {
+                        $persistentLog = $candidatePersistentLog
+                    }
+                }
+                catch {
+                    Write-AIOUpdateLog -Level WARN -Message ("No se pudo conservar el registro de DISM en '{0}': {1}" -f $candidatePersistentLog, $_.Exception.Message)
                 }
             }
             if ($mountsCleared) {
@@ -10965,14 +11195,14 @@ function Read-AIOUpdateYesNo {
         ''
     }
     elseif ([bool]$Default) {
-        ' (recomendado: S)'
+        Get-AIOString 'actualizaciones.yn_rec_yes'
     }
     else {
-        ' (recomendado: N)'
+        Get-AIOString 'actualizaciones.yn_rec_no'
     }
 
     while ($true) {
-        $answer = (Read-Host "$Prompt [S/N]$recommendation").Trim().ToUpperInvariant()
+        $answer = ([string](Read-Host (Get-AIOString 'actualizaciones.yn_prompt_fmt' $Prompt $recommendation))).Trim().ToUpperInvariant()
         if ($answer -in @('S', 'SI', 'SÍ', 'Y', 'YES')) { return $true }
         if ($answer -in @('N', 'NO')) { return $false }
 
@@ -11021,7 +11251,7 @@ function Show-AIOUpdatePreflightRestoreMenu {
     }
 
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.backup_lbl' $context.Root) -ForegroundColor White
-    Write-AIOUpdateWrappedHost " Creado   : $($manifest.CreatedAt)" -ForegroundColor White
+    Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.created_lbl' $manifest.CreatedAt) -ForegroundColor White
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.manifest_files' $manifest.FileCount) -ForegroundColor White
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.dest_lbl' $target) -ForegroundColor White
     Write-Host ''
@@ -11046,8 +11276,8 @@ function Show-AIOUpdatePreflightRestoreMenu {
     }
 
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.restore_replace_warn') -ForegroundColor Yellow
-    $confirmation = (Read-Host (Get-AIOString 'actualizaciones.restore_confirm_prompt')).Trim().ToUpperInvariant()
-    if ($confirmation -ne 'RESTAURAR') {
+    $confirmation = ([string](Read-Host (Get-AIOString 'actualizaciones.restore_confirm_prompt'))).Trim().ToUpperInvariant()
+    if ($confirmation -notin @('RESTAURAR', 'RESTORE')) {
         Write-Host (Get-AIOString 'actualizaciones.restore_cancelled') -ForegroundColor Yellow
         return
     }
@@ -11055,12 +11285,13 @@ function Show-AIOUpdatePreflightRestoreMenu {
     $restoreResult = Restore-AIOUpdatePreflightBackup -PreflightRoot $context.Root -TargetMediaRoot $target -Scope $scope
     [void](Initialize-AIOUpdateTerminalState)
     $script:AIOUpdateLastTerminalState.Status = 'Restored'
-    $script:AIOUpdateLastTerminalState.Phase = 'Restauracion Preflight'
-    $script:AIOUpdateLastTerminalState.Message = "Restauracion $scope completada correctamente."
+    $script:AIOUpdateLastTerminalState.Phase = (Get-AIOString 'actualizaciones.phase_preflight_restore')
+    $script:AIOUpdateLastTerminalState.Message = (Get-AIOString 'actualizaciones.msg_restore_scope_ok' $scope)
     $script:AIOUpdateLastTerminalState.MediaRoot = $target
     $script:AIOUpdateLastTerminalState.BackupRoot = $context.Root
-    $script:AIOUpdateLastTerminalState.RestorationStatus = 'Restaurado y verificado'
-    $script:AIOUpdateLastTerminalState.CompletedTargets = [object[]]@("Restauracion $scope completada")
+    $script:AIOUpdateLastTerminalState.RestorationStatus = (Get-AIOString 'actualizaciones.restore_status_restored')
+    $script:AIOUpdateLastTerminalState.RestorationState = 'Restored'
+    $script:AIOUpdateLastTerminalState.CompletedTargets = [object[]]@((Get-AIOString 'actualizaciones.completed_restore_scope' $scope))
     if ($restoreResult.StructuredReport) {
         $script:AIOUpdateLastTerminalState.ReportJson = $restoreResult.StructuredReport.JsonPath
         $script:AIOUpdateLastTerminalState.ReportHtml = $restoreResult.StructuredReport.HtmlPath
@@ -11111,7 +11342,7 @@ function Show-UpdatesIntegrator-Menu {
             SpaceAfter = $true
         }
     )
-    $operationMode = ([string](Show-AIOConsoleMenu -Items $updItems -AllowBack -BackValue 'V')).Trim().ToUpperInvariant()
+    $operationMode = ([string](Show-AIOConsoleMenu -Items $updItems -AllowBack -BackValue 'V' -MenuId 'WindowsUpdateMenu')).Trim().ToUpperInvariant()
     if ($operationMode -eq '2') {
         try {
             $adkInfo = Initialize-AIOUpdateServicingEnvironment
@@ -11164,7 +11395,7 @@ function Show-UpdatesIntegrator-Menu {
         if (Test-Path -LiteralPath $defaultRepository -PathType Container) {
             $defaultRepository = (Resolve-Path -LiteralPath $defaultRepository -ErrorAction Stop).Path
             Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.repo_detected' $defaultRepository) -ForegroundColor Cyan
-            if (Read-AIOUpdateYesNo -Prompt 'Usar este repositorio' -Default $true) {
+            if (Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_use_repo') -Default $true) {
                 $repositoryRoot = $defaultRepository
             }
         }
@@ -11235,7 +11466,7 @@ function Show-UpdatesIntegrator-Menu {
             Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.esu_detected') -ForegroundColor Yellow
             Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.esu_l1') -ForegroundColor DarkGray
             Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.esu_l2') -ForegroundColor DarkGray
-            $prepareWindows10Esu = Read-AIOUpdateYesNo -Prompt 'Preparar integracion ESU offline' -Default $false
+            $prepareWindows10Esu = Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_prepare_esu') -Default $false
         }
         Assert-AIOUpdateEsuPrerequisites -Inventory $inventory -Compatibility $compatibility -PrepareWindows10Esu:$prepareWindows10Esu
         $incompatible = @(
@@ -11258,14 +11489,14 @@ function Show-UpdatesIntegrator-Menu {
         }
 
         Write-Host (Get-AIOString 'actualizaciones.config_header') -ForegroundColor Yellow
-        $updateWinRE = Read-AIOUpdateYesNo -Prompt 'Actualizar y reinyectar winre.wim' -Default $true
+        $updateWinRE = Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_update_winre') -Default $true
         if ($updateWinRE) {
             Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.winre_ssu_note') -ForegroundColor DarkGray
         }
 
         $updateBootWim = $false
         if ($bootWimAvailable) {
-            $updateBootWim = Read-AIOUpdateYesNo -Prompt 'Actualizar boot.wim y sincronizar binarios de arranque' -Default $true
+            $updateBootWim = Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_update_boot') -Default $true
         }
         else {
             Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.no_boot_wim') -ForegroundColor DarkGray
@@ -11274,7 +11505,7 @@ function Show-UpdatesIntegrator-Menu {
         $setupPackages = @(Get-AIOUpdatePackages -Inventory $inventory -Category @('SetupDU'))
         $applySetupDU = $false
         if ($setupPackages.Count -gt 0) {
-            $applySetupDU = Read-AIOUpdateYesNo -Prompt 'Aplicar Setup Dynamic Update al medio' -Default $true
+            $applySetupDU = Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_apply_setupdu') -Default $true
         }
         else {
             Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.no_setupdu') -ForegroundColor DarkGray
@@ -11288,24 +11519,24 @@ function Show-UpdatesIntegrator-Menu {
         if ($updateBootWim) {
             Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.uefi_auto') -ForegroundColor Yellow
         }
-        $cleanup = Read-AIOUpdateYesNo -Prompt 'Ejecutar StartComponentCleanup en install.wim'  -Default $true
+        $cleanup = Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_cleanup') -Default $true
         $resetBase = $false
         if ($cleanup) {
-            $resetBase = Read-AIOUpdateYesNo -Prompt 'Usar ResetBase (impide desinstalar actualizaciones)' -Default $false
+            $resetBase = Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_resetbase') -Default $false
         }
 
-        $verifyPrePostCommit = Read-AIOUpdateYesNo -Prompt 'Ejecutar verificaciones completas Pre/Post-Commit' -Default $true
+        $verifyPrePostCommit = Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_verify_prepost') -Default $true
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.cbs_checks_kept') -ForegroundColor DarkGray
 
         $exportSingleIndex = $false
         if ($indexes.Count -eq 1 -and $installImages.Count -gt 1) {
-            $exportSingleIndex = Read-AIOUpdateYesNo -Prompt 'Exportar install.wim solo con la edicion seleccionada (elimina las demas)' -Default $true
+            $exportSingleIndex = Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_export_single') -Default $true
         }
-        $optimizeWims = Read-AIOUpdateYesNo -Prompt 'Reconstruir y optimizar los WIM al terminar' -Default $true
+        $optimizeWims = Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_optimize_wims') -Default $true
         $wimlib = Find-AIOUpdateWimlib
         $updateWimCreationTime = $false
         if ($wimlib) {
-            $updateWimCreationTime = Read-AIOUpdateYesNo -Prompt 'Igualar CREATIONTIME interno con LASTMODIFICATIONTIME' -Default $true
+            $updateWimCreationTime = Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_creationtime') -Default $true
         }
         else {
             Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.wimlib_missing_date') -ForegroundColor DarkGray
@@ -11315,22 +11546,22 @@ function Show-UpdatesIntegrator-Menu {
         Write-Host (Get-AIOString 'actualizaciones.plan_title') -ForegroundColor Cyan
         Write-Host '=======================================================' -ForegroundColor DarkCyan
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.plan_indexes' ($indexes -join ', ')) -ForegroundColor White
-        $installOutput = if ($exportSingleIndex) { "solo la edicion seleccionada; indice final 1 (original: $($indexes[0]))" } else { 'se conservan todos los indices del WIM' }
+        $installOutput = if ($exportSingleIndex) { Get-AIOString 'actualizaciones.plan_out_single' $indexes[0] } else { Get-AIOString 'actualizaciones.plan_out_all' }
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.plan_output' $installOutput) -ForegroundColor White
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.plan_winre' $updateWinRE) -ForegroundColor White
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.plan_esu' $prepareWindows10Esu) -ForegroundColor White
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.plan_cleanup' $cleanup $resetBase) -ForegroundColor White
         if ($updateWinRE -or $updateBootWim) { Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.plan_cleanup_winre') -ForegroundColor White }
         if ($updateBootWim) { Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.plan_uefi' $bootSigningPolicy) -ForegroundColor White }
-        $bootPlan = if ($updateBootWim) { 'Si, todos los indices' } else { 'No' }
+        $bootPlan = if ($updateBootWim) { Get-AIOString 'actualizaciones.plan_boot_all' } else { Get-AIOString 'actualizaciones.plan_no' }
         $setupPlan = if (-not $applySetupDU) {
-            'No'
+            Get-AIOString 'actualizaciones.plan_no'
         }
         elseif ($updateBootWim) {
-            'Si (medio + indice Setup de boot.wim)'
+            Get-AIOString 'actualizaciones.plan_setupdu_both'
         }
         else {
-            'Si (solo medio; boot.wim omitido)'
+            Get-AIOString 'actualizaciones.plan_setupdu_media'
         }
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.plan_boot' $bootPlan) -ForegroundColor White
         Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.plan_setupdu' $setupPlan) -ForegroundColor White
@@ -11348,8 +11579,8 @@ function Show-UpdatesIntegrator-Menu {
         $start = ([string](Show-AIOConsoleMenu -Items $startItems -AllowBack -BackValue 'V')).Trim().ToUpperInvariant()
         if ($start -ne 'I') {
             $script:AIOUpdateLastTerminalState.Status = 'Cancelled'
-            $script:AIOUpdateLastTerminalState.Phase = 'Confirmacion del plan'
-            $script:AIOUpdateLastTerminalState.Message = 'No se realizaron cambios en el medio.'
+            $script:AIOUpdateLastTerminalState.Phase = (Get-AIOString 'actualizaciones.phase_plan_confirm')
+            $script:AIOUpdateLastTerminalState.Message = (Get-AIOString 'actualizaciones.msg_cancelled_no_changes')
             Show-AIOUpdateTerminalSummary -Status Cancelled -Message $script:AIOUpdateLastTerminalState.Message
             Wait-AIOUpdateUser
             return
@@ -11357,7 +11588,7 @@ function Show-UpdatesIntegrator-Menu {
 
         $result = Invoke-AIOUpdateMediaIntegration -MediaRoot $mediaRoot -Inventory $inventory -InstallIndexes $indexes -Compatibility $compatibility -UpdateWinRE:$updateWinRE -UpdateBootWim:$updateBootWim -ApplySetupDU:$applySetupDU -Cleanup:$cleanup -ResetBase:$resetBase -OptimizeWims:$optimizeWims -UpdateWimCreationTime:$updateWimCreationTime -PrepareWindows10Esu:$prepareWindows10Esu -BootSigningPolicy $bootSigningPolicy -VerifyPrePostCommit $verifyPrePostCommit -ExportSingleIndex $exportSingleIndex
 
-        Show-AIOUpdateTerminalSummary -Status Success -Message 'La integracion de actualizaciones termino correctamente.'
+        Show-AIOUpdateTerminalSummary -Status Success -Message (Get-AIOString 'actualizaciones.msg_integration_ok')
         Wait-AIOUpdateUser
     }
     catch {
@@ -11365,7 +11596,8 @@ function Show-UpdatesIntegrator-Menu {
         $errorCode = if ($_.InvocationInfo.Line) { $_.InvocationInfo.Line.Trim() } else { '' }
         if (-not $script:AIOUpdateLastTerminalState) { [void](Initialize-AIOUpdateTerminalState) }
         $script:AIOUpdateLastTerminalState.Status = 'Failed'
-        if (-not $script:AIOUpdateLastTerminalState.Phase -or $script:AIOUpdateLastTerminalState.Phase -eq 'Inicializacion') {
+        $initPhaseText = Get-AIOString 'actualizaciones.phase_init'
+        if (-not $script:AIOUpdateLastTerminalState.Phase -or $script:AIOUpdateLastTerminalState.Phase -eq 'Inicializacion' -or $script:AIOUpdateLastTerminalState.Phase -eq $initPhaseText) {
             $script:AIOUpdateLastTerminalState.Phase = $script:AIOUpdateCurrentPhase
         }
         $script:AIOUpdateLastTerminalState.Message = $_.Exception.Message

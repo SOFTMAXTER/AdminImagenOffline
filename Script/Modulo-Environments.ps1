@@ -127,6 +127,41 @@ function ConvertTo-AIOWinRESettableAttributes {
     return [IO.FileAttributes]$editable
 }
 
+function Test-AIOWinRESddlEquivalent {
+    [CmdletBinding()]
+    param(
+        [AllowNull()][string]$Current,
+        [AllowNull()][string]$Expected
+    )
+
+    if ([string]::Equals($Current, $Expected, [System.StringComparison]::Ordinal)) { return $true }
+    if ([string]::IsNullOrWhiteSpace($Current) -or [string]::IsNullOrWhiteSpace($Expected)) { return $false }
+
+    $pattern = '^(?<og>(?:O:.*?(?=G:|D:|S:|$))?(?:G:.*?(?=D:|S:|$))?)(?:(?<dsec>D:)(?<dflags>[A-Z_]*)(?<daces>.*?)(?=S:(?:[A-Z_]*(?:\(|$))|$))?(?:(?<ssec>S:)(?<sflags>[A-Z_]*)(?<saces>.*))?$'
+    $m1 = [regex]::Match($Current, $pattern)
+    $m2 = [regex]::Match($Expected, $pattern)
+    if (-not $m1.Success -or -not $m2.Success) { return $false }
+
+    $norm = {
+        param($m)
+        $sb = New-Object System.Text.StringBuilder
+        [void]$sb.Append($m.Groups['og'].Value)
+        if ($m.Groups['dsec'].Success) {
+            $df = $m.Groups['dflags'].Value
+            if ($df -cne 'NO_ACCESS_CONTROL') { $df = $df -replace 'AI|AR', '' }
+            [void]$sb.Append('D:').Append($df).Append($m.Groups['daces'].Value)
+        }
+        if ($m.Groups['ssec'].Success) {
+            $sf = $m.Groups['sflags'].Value
+            if ($sf -cne 'NO_ACCESS_CONTROL') { $sf = $sf -replace 'AI|AR', '' }
+            [void]$sb.Append('S:').Append($sf).Append($m.Groups['saces'].Value)
+        }
+        return $sb.ToString()
+    }
+
+    return ((& $norm $m1) -ceq (& $norm $m2))
+}
+
 function Set-AIOWinREMetadata {
     param([string]$Path, $Metadata)
     $mask = Get-AIOWinREEditableAttributeMask
@@ -136,7 +171,7 @@ function Set-AIOWinREMetadata {
     if (([int]$current.Attributes -band $mask) -ne ([int]$Metadata.Attributes -band $mask)) {
         [IO.File]::SetAttributes($Path, (ConvertTo-AIOWinRESettableAttributes -Attributes $Metadata.Attributes))
     }
-    if ($current.Sddl -cne $Metadata.Sddl) {
+    if (-not (Test-AIOWinRESddlEquivalent -Current $current.Sddl -Expected $Metadata.Sddl)) {
         $acl = New-Object Security.AccessControl.FileSecurity
         $acl.SetSecurityDescriptorSddlForm($Metadata.Sddl, [Security.AccessControl.AccessControlSections]::All)
         Set-Acl -LiteralPath $Path -AclObject $acl -ErrorAction Stop
@@ -191,7 +226,7 @@ function Publish-AIOWinREFile {
         if ($replaceExisting) {
             $current = Get-AIOWinREMetadata -Path $Destination
             if ((Get-FileHash -LiteralPath $Destination -Algorithm SHA256 -ErrorAction Stop).Hash -ne $OriginalHash -or
-                $current.Sddl -cne $Metadata.Sddl -or
+                -not (Test-AIOWinRESddlEquivalent -Current $current.Sddl -Expected $Metadata.Sddl) -or
                 (([int]$current.Attributes -band $editableMask) -ne ([int]$Metadata.Attributes -band $editableMask))) {
                 throw (Get-AIOString 'errors.e088')
             }
@@ -217,7 +252,7 @@ function Publish-AIOWinREFile {
         }
         $after = Get-AIOWinREMetadata -Path $Destination
         if ((Get-FileHash -LiteralPath $Destination -Algorithm SHA256 -ErrorAction Stop).Hash -ne $expectedHash -or
-            $after.Sddl -cne $Metadata.Sddl -or
+            -not (Test-AIOWinRESddlEquivalent -Current $after.Sddl -Expected $Metadata.Sddl) -or
             (([int]$after.Attributes -band $editableMask) -ne ([int]$Metadata.Attributes -band $editableMask))) {
             throw (Get-AIOString 'errors.e366')
         }
@@ -254,7 +289,7 @@ function Publish-AIOWinREFile {
                 $restored = Get-AIOWinREMetadata -Path $Destination
                 $restoreMask = Get-AIOWinREEditableAttributeMask
                 if ((Get-FileHash -LiteralPath $Destination -Algorithm SHA256 -ErrorAction Stop).Hash -ne $OriginalHash -or
-                    $restored.Sddl -cne $Metadata.Sddl -or
+                    -not (Test-AIOWinRESddlEquivalent -Current $restored.Sddl -Expected $Metadata.Sddl) -or
                     (([int]$restored.Attributes -band $restoreMask) -ne ([int]$Metadata.Attributes -band $restoreMask))) {
                     throw (Get-AIOString 'errors.e515')
                 }
@@ -283,7 +318,7 @@ function Publish-AIOWinREFile {
 function Get-AIOWinRECandidates {
     param([string]$WorkRoot, [System.Collections.Generic.List[object]]$TemporaryAccessPaths)
     $roots = New-Object 'System.Collections.Generic.List[object]'
-    $roots.Add([pscustomobject]@{ Root = $Script:MOUNT_DIR; Label = 'Volumen de Windows'; Embedded = $true })
+    $roots.Add([pscustomobject]@{ Root = $Script:MOUNT_DIR; Label = (Get-AIOString 'environments.win_volume_label'); Embedded = $true })
     if ($Script:IMAGE_MOUNTED -eq 2) {
         # Resolver siempre el disco desde el VHD conectado, nunca desde un disco fisico arbitrario.
         $vhd = Get-VHD -Path $Script:WIM_FILE_PATH -ErrorAction Stop
@@ -482,7 +517,11 @@ function Manage-WinRE-Menu {
         Write-Log -LogLevel ACTION -Message "WinRE_Manager: Montando $tempWinrePath en $winreMount..."
         # Un montaje fallido puede quedar registrado: conservar la carpeta en ese caso.
         $activeMount = $true
-        Invoke-AIOWinREDism -DismArguments @('/Mount-Image', "/ImageFile:$tempWinrePath", '/Index:1', "/MountDir:$winreMount", '/CheckIntegrity')
+        $winreScratch = Join-Path $workRoot 'Scratch'
+        if (-not (Test-Path -LiteralPath $winreScratch -PathType Container)) {
+            New-Item -Path $winreScratch -ItemType Directory -Force -ErrorAction Stop | Out-Null
+        }
+        Invoke-AIOWinREDism -DismArguments @('/Mount-Image', "/ImageFile:$tempWinrePath", '/Index:1', "/MountDir:$winreMount", '/CheckIntegrity', "/ScratchDir:$winreScratch")
         foreach ($relative in @('Windows\System32\config\SYSTEM', 'Windows\System32\config\SOFTWARE', 'Windows\System32\winpeshl.exe')) {
             if (-not (Test-Path -LiteralPath (Join-Path $winreMount $relative) -PathType Leaf)) { throw (Get-AIOString 'errors.e339' -FormatArgs @($relative)) }
         }
@@ -542,7 +581,7 @@ function Manage-WinRE-Menu {
                     SpaceAfter = $true
                 }
             )
-            $option = ([string](Show-AIOConsoleMenu -Items $winreEditItems -AllowBack -BackValue 'T')).Trim().ToUpperInvariant()
+            $option = ([string](Show-AIOConsoleMenu -Items $winreEditItems -AllowBack -BackValue 'T' -MenuId 'WinREEditMenu')).Trim().ToUpperInvariant()
             switch ($option) {
                 '1' {
                     try {
@@ -582,30 +621,24 @@ function Manage-WinRE-Menu {
             @{ Value = 'S'; Label = (Get-AIOString 'environments.winre_finish_yes'); Color = 'Green' }
             @{ Value = 'N'; Label = (Get-AIOString 'environments.winre_finish_no');  Color = 'Yellow'; SpaceAfter = $true }
         )
-        $save = [string](Show-AIOConsoleMenu -Items $winreSaveItems)
+        $save = ([string](Show-AIOConsoleMenu -Items $winreSaveItems)).Trim().ToUpperInvariant()
 
         # Los hives deben quedar descargados antes de CUALQUIER desmontaje DISM.
-        $step4Label = if ($save -eq 'N') { Get-AIOString 'environments.winre_step4_discard' } else { Get-AIOString 'environments.winre_step4_commit' }
+        $step4Label = if ($save -eq 'S') { Get-AIOString 'environments.winre_step4_commit' } else { Get-AIOString 'environments.winre_step4_discard' }
         Write-Host "`n$step4Label" -ForegroundColor Yellow
         Unmount-Hives | Out-Null
         $hivesClosed = $true
 
-        if ($save -eq 'N') {
-            Write-Log -LogLevel INFO -Message "WinRE_Manager: El usuario eligio descartar los cambios (/Discard)."
-            Invoke-AIOWinREDism -DismArguments @('/Unmount-Image', "/MountDir:$winreMount", '/Discard')
-            $activeMount = $false
-            $cleanWork = $true
-            Write-Host (Get-AIOString 'environments.winre_discarded_ok') -ForegroundColor Gray
-        } else {
+        if ($save -eq 'S') {
             Write-Log -LogLevel ACTION -Message "WinRE_Manager: Guardando cambios en el montaje temporal (/Commit /CheckIntegrity)..."
-            Invoke-AIOWinREDism -DismArguments @('/Unmount-Image', "/MountDir:$winreMount", '/Commit', '/CheckIntegrity')
+            Invoke-AIOWinREDism -DismArguments @('/Unmount-Image', "/MountDir:$winreMount", '/Commit', '/CheckIntegrity', "/ScratchDir:$winreScratch")
             $activeMount = $false
             Wait-AIOWinREFile -Path $tempWinrePath
 
             Write-AIOWrappedHost (Get-AIOString 'environments.winre_step5') -ForegroundColor Cyan
             $finalPath = Join-Path $workRoot 'winre_final.wim'
             Invoke-AIOWinREDism -DismArguments @('/Export-Image', "/SourceImageFile:$tempWinrePath", '/SourceIndex:1',
-                "/DestinationImageFile:$finalPath", '/Compress:max', '/Bootable', '/CheckIntegrity')
+                "/DestinationImageFile:$finalPath", '/Compress:max', '/Bootable', '/CheckIntegrity', "/ScratchDir:$winreScratch")
             Wait-AIOWinREFile -Path $finalPath
 
             Write-AIOWrappedHost (Get-AIOString 'environments.winre_verify_ro') -ForegroundColor DarkGray
@@ -636,6 +669,12 @@ function Manage-WinRE-Menu {
                 Write-AIOWrappedHost (Get-AIOString 'environments.winre_success_note') -ForegroundColor Yellow
             }
             Write-Log -LogLevel INFO -Message "WinRE_Manager: Guardado y verificado en $destinationPath ($origSizeMB MB -> $finalSizeMB MB)."
+        } else {
+            Write-Log -LogLevel INFO -Message "WinRE_Manager: El usuario eligio descartar los cambios (/Discard)."
+            Invoke-AIOWinREDism -DismArguments @('/Unmount-Image', "/MountDir:$winreMount", '/Discard')
+            $activeMount = $false
+            $cleanWork = $true
+            Write-Host (Get-AIOString 'environments.winre_discarded_ok') -ForegroundColor Gray
         }
     } catch {
         Write-AIOWrappedWarning $_.Exception.Message
@@ -657,6 +696,14 @@ function Manage-WinRE-Menu {
                 Write-AIOWrappedWarning (Get-AIOString 'environments.winre_ctx_still_open')
             }
             Restore-AIOWinREContext -Context $context
+        }
+        if ($hivesClosed -and $activeMount -and $winreMount -and (Test-Path -LiteralPath $winreMount -PathType Container)) {
+            try {
+                Invoke-AIOWinREDism -DismArguments @('/Unmount-Image', "/MountDir:$winreMount", '/Discard')
+                $activeMount = $false
+            } catch {
+                Write-Log -LogLevel WARN -Message "WinRE_Manager: No se pudo desmontar '$winreMount' durante la limpieza: $($_.Exception.Message)"
+            }
         }
         $accessPathsRemoved = $true
         foreach ($access in $temporaryAccessPaths) {
@@ -724,13 +771,13 @@ function Manage-BootWim-Menu {
     $setupNamePattern = "Setup|(?<!Pre)Installation|Instalar|Instalaci[oó]n"
 
     foreach ($img in $images) {
-        $desc = "Generico"
+        $desc = Get-AIOString 'environments.role_generic'
         # Heuristica para identificar que es cada indice
         if ($img.ImageName -match $setupNamePattern) { 
-            $desc = "Instalador de Windows (Setup)"; $idxSetup = $img.ImageIndex 
+            $desc = Get-AIOString 'environments.boot_desc_setup'; $idxSetup = $img.ImageIndex 
         }
         elseif ($img.ImageName -match "PE|Preinstallation") { 
-            $desc = "Windows PE (Rescate/Live)"; $idxPE = $img.ImageIndex 
+            $desc = Get-AIOString 'environments.boot_desc_pe'; $idxPE = $img.ImageIndex 
         }
         $verTxt = if ($img.Version) { " | v$($img.Version)" } else { "" }
 
@@ -796,7 +843,7 @@ function Manage-BootWim-Menu {
     # No asumir que Windows Setup siempre ocupa el indice numerico 2.
     $selectedImage = $images | Where-Object { [int]$_.ImageIndex -eq $targetIndex } | Select-Object -First 1
     $isSetupIndex = ([string]$selectedImage.ImageName -match $setupNamePattern)
-    $selectedImgName = if ($selectedImage -and $selectedImage.ImageName) { $selectedImage.ImageName } else { "Indice $targetIndex" }
+    $selectedImgName = if ($selectedImage -and $selectedImage.ImageName) { $selectedImage.ImageName } else { Get-AIOString 'environments.index_label_fmt' $targetIndex }
     $selectedImgVer  = if ($selectedImage -and $selectedImage.Version)   { $selectedImage.Version }   else { "N/D" }
     $selectedRole    = if ($isSetupIndex) { Get-AIOString 'environments.role_setup' } elseif ([string]$selectedImage.ImageName -match "PE|Preinstallation") { Get-AIOString 'environments.role_winpe' } else { Get-AIOString 'environments.role_generic' }
 
@@ -805,6 +852,8 @@ function Manage-BootWim-Menu {
     # 5. Proceso de Montaje y Edicion
     $bootMountActive = $false
     try {
+        Assert-AIOMountDirectoryAvailable -MountPath $Script:MOUNT_DIR
+
         # Contexto compartido para los modulos de addons, drivers y desmontaje.
         $Script:WIM_FILE_PATH = $bootPath
         $Script:MOUNTED_INDEX = $targetIndex
@@ -816,12 +865,15 @@ function Manage-BootWim-Menu {
         # Montaje Real
         Write-Log -LogLevel ACTION -Message "BootWimManager: Iniciando montaje del boot.wim (Indice: $targetIndex)..."
         Write-Host (Get-AIOString 'environments.boot_step3' $targetIndex $selectedImgName) -ForegroundColor Yellow
-        $dismExe = Get-AIOEnvDismPath
-        & $dismExe /Mount-Image "/ImageFile:$Script:WIM_FILE_PATH" "/Index:$Script:MOUNTED_INDEX" "/MountDir:$Script:MOUNT_DIR"
+        $bootMountResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -WaitForToolOnly -Arguments @('/Mount-Image', "/ImageFile:$Script:WIM_FILE_PATH", "/Index:$Script:MOUNTED_INDEX", "/MountDir:$Script:MOUNT_DIR")
 
-        if ($LASTEXITCODE -eq 0) {
+        if ($bootMountResult.ExitCode -eq 0) {
             $bootMountActive = $true
             $Script:IMAGE_MOUNTED = 1
+            $Script:CachedControlSet = $null
+            $Script:OfflineUserClassesPresent = $null
+            $Script:AIODashboardCache = $null
+            $Script:ForceMenuRefresh = $true
             $setupSession = New-AIOBootSetupSession -MountPath $Script:MOUNT_DIR -BootPath $bootPath -IsSetupIndex:$isSetupIndex
             Write-Host (Get-AIOString 'environments.boot_mounted_ok' $Script:MOUNT_DIR) -ForegroundColor Green
             Write-Log -LogLevel INFO -Message "BootWimManager: Montaje exitoso. Desplegando menu de edicion en vivo."
@@ -881,7 +933,7 @@ function Manage-BootWim-Menu {
                         SpaceAfter = $true
                     }
                 )
-                $opcionBoot = ([string](Show-AIOConsoleMenu -Items $bootEditItems -AllowBack -BackValue 'T')).Trim().ToUpperInvariant()
+                $opcionBoot = ([string](Show-AIOConsoleMenu -Items $bootEditItems -AllowBack -BackValue 'T' -MenuId 'BootWimEditMenu')).Trim().ToUpperInvariant()
                 switch ($opcionBoot) {
                     "1" {
                         try {
@@ -971,7 +1023,7 @@ function Manage-BootWim-Menu {
 
 
         } else {
-            Write-Log -LogLevel ERROR -Message "BootWimManager: Fallo critico al montar el boot.wim. Codigo DISM: $LASTEXITCODE"
+            Write-Log -LogLevel ERROR -Message "BootWimManager: Fallo critico al montar el boot.wim. Codigo DISM: $($bootMountResult.ExitCode)"
             Write-Error (Get-AIOString 'environments.boot_mount_err')
             $Script:IMAGE_MOUNTED = 0
             $Script:WIM_FILE_PATH = $null

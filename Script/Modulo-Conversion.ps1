@@ -116,8 +116,8 @@ function Convert-VHD {
         Pause
         return
     }
-    Write-AIOConversionField -Label 'Origen' -Value $VHD_FILE_PATH
-    Write-AIOConversionField -Label 'Tamano origen' -Value (Format-AIOConversionSize -Bytes $vhdFileObject.Length)
+    Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_source') -Value $VHD_FILE_PATH
+    Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_source_size') -Value (Format-AIOConversionSize -Bytes $vhdFileObject.Length)
     $DEFAULT_DEST_PATH = Join-Path $vhdFileObject.DirectoryName "$($vhdFileObject.BaseName).wim"
 
     $DEST_WIM_PATH = Select-SavePathDialog -Title (Get-AIOString 'conversion.vhd_dialog_dst') -Filter (Get-AIOString 'save.wim_filter') -DefaultFileName $DEFAULT_DEST_PATH
@@ -126,8 +126,8 @@ function Convert-VHD {
         Write-Warning (Get-AIOString 'common.operation_cancelled'); Pause; return 
     }
     Write-Log -LogLevel INFO -Message "ConvertVHD: Archivo destino establecido -> $DEST_WIM_PATH"
-    Write-AIOConversionField -Label 'Destino' -Value $DEST_WIM_PATH
-    Write-AIOConversionField -Label 'Compresion' -Value 'Maxima (LZX / Compress:Max)'
+    Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_destination') -Value $DEST_WIM_PATH
+    Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_compression') -Value (Get-AIOString 'conversion.val_compression_max')
 
     # 4. Proceso de Montaje y Captura
     Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_windows_recovery') -Step 2
@@ -200,7 +200,7 @@ function Convert-VHD {
                 if (Test-Path -LiteralPath $winPath) {
                     $DRIVE_LETTER = $currentLet
                     Write-AIOConversionField -Label 'Windows' -Value "$DRIVE_LETTER`:\Windows" -Color Green
-                    Write-AIOConversionField -Label 'Particion' -Value ("{0} | {1}" -f $part.PartitionNumber, (Format-AIOConversionSize -Bytes $part.Size))
+                    Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_partition') -Value ("{0} | {1}" -f $part.PartitionNumber, (Format-AIOConversionSize -Bytes $part.Size))
                     break 
                 } else {
                     Write-Host (Get-AIOString 'conversion.vhd_skip_part' $currentLet) -ForegroundColor Gray
@@ -223,7 +223,7 @@ function Convert-VHD {
         $embeddedWinRE = Join-Path $windowsRoot 'Windows\System32\Recovery\winre.wim'
         if (Test-Path -LiteralPath $embeddedWinRE -PathType Leaf -ErrorAction Stop) {
             $winreSource = $embeddedWinRE
-            Write-AIOConversionField -Label 'WinRE' -Value 'Ya incluido en Windows' -Color Green
+            Write-AIOConversionField -Label 'WinRE' -Value (Get-AIOString 'conversion.winre_included_in_windows') -Color Green
         } else {
             $candidates = New-Object 'System.Collections.Generic.List[object]'
             $localRecovery = Join-Path $windowsRoot 'Recovery\WindowsRE\winre.wim'
@@ -241,11 +241,11 @@ function Convert-VHD {
                 } else {
                     $recoveryRoot = Join-Path $workRoot "Recovery_$($recoveryPart.PartitionNumber)"
                     New-Item -Path $recoveryRoot -ItemType Directory -ErrorAction Stop | Out-Null
-                    Add-PartitionAccessPath -InputObject $recoveryPart -AccessPath $recoveryRoot -ErrorAction Stop
                     $temporaryAccessPaths.Add([pscustomobject]@{
                         Partition = $recoveryPart
                         AccessPath = $recoveryRoot
                     })
+                    Add-PartitionAccessPath -InputObject $recoveryPart -AccessPath $recoveryRoot -ErrorAction Stop
                 }
                 $recoveryFile = Join-Path $recoveryRoot 'Recovery\WindowsRE\winre.wim'
                 if (Test-Path -LiteralPath $recoveryFile -PathType Leaf -ErrorAction Stop) {
@@ -280,12 +280,12 @@ function Convert-VHD {
                 throw (Get-AIOString 'errors.e089' -FormatArgs @($winreSource))
             }
             Write-Log -LogLevel INFO -Message "ConvertVHD: WinRE seleccionado -> $winreSource"
-            Write-AIOConversionField -Label 'Origen WinRE' -Value $winreSource
+            Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_winre_source') -Value $winreSource
             # Falla rapido, antes de la captura larga: wimlib verify + dependencias de incorporacion.
             Assert-AIOConversionWinREIntegrity -WinREPath $winreSource
             $winreHash = (Get-FileHash -LiteralPath $winreSource -Algorithm SHA256 -ErrorAction Stop).Hash
             if ($injectWinRE) {
-                Write-AIOConversionField -Label 'WinRE' -Value 'Se incorporara a Windows\System32\Recovery' -Color Cyan
+                Write-AIOConversionField -Label 'WinRE' -Value (Get-AIOString 'conversion.val_winre_will_embed') -Color Cyan
             }
         } else {
             Write-AIOWrappedWarning (Get-AIOString 'conversion.vhd_no_winre_warn')
@@ -298,7 +298,7 @@ function Convert-VHD {
         Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_image_data') -Step 3
         Write-Host (Get-AIOString 'conversion.vhd_detecting_edition') -ForegroundColor Gray
         $defaultName = "Captured VHD"
-        $defaultDesc = "Imagen capturada desde VHD el $(Get-Date -Format 'yyyy-MM-dd')"
+        $defaultDesc = Get-AIOString 'conversion.vhd_default_desc_fmt' (Get-Date -Format 'yyyy-MM-dd')
         $softwareHive = "$DRIVE_LETTER`:\Windows\System32\config\SOFTWARE"
 
         if (Test-Path -LiteralPath $softwareHive) {
@@ -360,13 +360,13 @@ function Convert-VHD {
                 }
             }
             if ($hiveUnloadFailed) {
-                throw "No se pudo descargar la colmena temporal '$tempHive' del registro (el archivo SOFTWARE del VHD sigue bloqueado por el kernel). Se cancelo la captura DISM y el desmontaje automatico para proteger el VHD. Libera manualmente la colmena con 'reg unload $tempHive' y luego desmonta el VHD."
+                throw (Get-AIOString 'conversion.throw_unload_hive' $tempHive)
             }
         }
 
         Write-Host ''
-        Write-AIOConversionField -Label 'Nombre' -Value $defaultName
-        Write-AIOConversionField -Label 'Descripcion' -Value $defaultDesc
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_name') -Value $defaultName
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_description') -Value $defaultDesc
         Write-Host ''
         Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_default_hint') -ForegroundColor Gray
         $inputName = Read-Host (Get-AIOString 'conversion.vhd_name_prompt')
@@ -378,11 +378,11 @@ function Convert-VHD {
         Write-Log -LogLevel INFO -Message "ConvertVHD: Metadatos -> Nombre: [$IMAGE_NAME] | Desc: [$IMAGE_DESC]"
 
         Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_windows_capture') -Step 4
-        Write-AIOConversionField -Label 'Volumen' -Value "$DRIVE_LETTER`:\"
-        Write-AIOConversionField -Label 'Destino' -Value $DEST_WIM_PATH
-        Write-AIOConversionField -Label 'Nombre' -Value $IMAGE_NAME
-        Write-AIOConversionField -Label 'Descripcion' -Value $IMAGE_DESC
-        Write-AIOConversionField -Label 'Compresion' -Value 'Maxima (LZX / Compress:Max)'
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_volume') -Value "$DRIVE_LETTER`:\"
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_destination') -Value $DEST_WIM_PATH
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_name') -Value $IMAGE_NAME
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_description') -Value $IMAGE_DESC
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_compression') -Value (Get-AIOString 'conversion.val_compression_max')
         Write-Host ''
         Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_time_note') -ForegroundColor Gray
         $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -393,6 +393,7 @@ function Convert-VHD {
         Write-AIOWrappedHost (Get-AIOString 'conversion.vhd_capturing') -ForegroundColor Cyan
         Write-Host ''
         
+        $vhdCaptureScratch = New-AIODismScratchDir -Prefix 'vhdcap' -BaseDir $workRoot
         $captureResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @(
             '/Capture-Image',
             "/ImageFile:$pendingWim",
@@ -401,7 +402,7 @@ function Convert-VHD {
             "/Description:$IMAGE_DESC",
             '/Compress:max',
             '/CheckIntegrity',
-            "/ScratchDir:$Script:Scratch_DIR"
+            "/ScratchDir:$vhdCaptureScratch"
         )
 
         if ($captureResult.ExitCode -ne 0) { throw (Get-AIOString 'errors.e230' -FormatArgs @($captureResult.ExitCode)) }
@@ -420,9 +421,9 @@ function Convert-VHD {
                 throw (Get-AIOString 'errors.e617')
             }
             Write-Log -LogLevel INFO -Message "ConvertVHD: WinRE verificado dentro del WIM. SHA256=$winreHash"
-            Write-AIOConversionField -Label 'WinRE' -Value 'Incluido y verificado (wimlib + SHA-256)' -Color Green
+            Write-AIOConversionField -Label 'WinRE' -Value (Get-AIOString 'conversion.val_winre_verified') -Color Green
         } else {
-            Write-AIOConversionField -Label 'WinRE' -Value 'No incluido: no se encontro en el VHD' -Color Yellow
+            Write-AIOConversionField -Label 'WinRE' -Value (Get-AIOString 'conversion.val_winre_not_found') -Color Yellow
         }
 
         Write-Host (Get-AIOString 'conversion.vhd_saving_wim') -ForegroundColor Gray
@@ -471,7 +472,34 @@ function Convert-VHD {
         }
         # Nunca recorrer recursivamente una carpeta que pueda seguir montada.
         if ($cleanupSafe -and $workRoot -and (Test-Path -LiteralPath $workRoot)) {
-            Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+            $hasReparseDir = $false
+            try {
+                $workRootItem = Get-Item -LiteralPath $workRoot -Force -ErrorAction Stop
+                if (($workRootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    $hasReparseDir = $true
+                } else {
+                    $pendingDirs = New-Object 'System.Collections.Generic.Queue[System.IO.DirectoryInfo]'
+                    $pendingDirs.Enqueue([System.IO.DirectoryInfo]$workRootItem)
+                    while ($pendingDirs.Count -gt 0 -and -not $hasReparseDir) {
+                        $curDir = $pendingDirs.Dequeue()
+                        foreach ($subDir in $curDir.GetDirectories()) {
+                            if (($subDir.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                                $hasReparseDir = $true
+                                break
+                            }
+                            $pendingDirs.Enqueue($subDir)
+                        }
+                    }
+                }
+            } catch {
+                $hasReparseDir = $true
+            }
+            if ($hasReparseDir) {
+                $cleanupSafe = $false
+                Write-Log -LogLevel WARN -Message "ConvertVHD: Se omitio la eliminacion recursiva de '$workRoot' porque contiene un directorio ReparsePoint."
+            } else {
+                Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
         }
         if ($timer) { $timer.Stop() }
         if ($conversionCompleted) {
@@ -480,26 +508,26 @@ function Convert-VHD {
             } else {
                 Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_wim_review_cleanup') -Color Yellow
             }
-            Write-AIOConversionField -Label 'Archivo WIM' -Value $DEST_WIM_PATH
-            Write-AIOConversionField -Label 'Nombre' -Value $IMAGE_NAME
-            Write-AIOConversionField -Label 'Compresion' -Value 'Maxima (LZX)'
+            Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_wim_file') -Value $DEST_WIM_PATH
+            Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_name') -Value $IMAGE_NAME
+            Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_compression') -Value (Get-AIOString 'conversion.val_compression_lzx')
             $resultFile = Get-Item -LiteralPath $DEST_WIM_PATH -ErrorAction SilentlyContinue
             if ($resultFile) {
-                Write-AIOConversionField -Label 'Tamano final' -Value (Format-AIOConversionSize -Bytes $resultFile.Length)
+                Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_final_size') -Value (Format-AIOConversionSize -Bytes $resultFile.Length)
             }
             if ($timer) {
-                Write-AIOConversionField -Label 'Tiempo' -Value $timer.Elapsed.ToString('hh\:mm\:ss')
+                Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_elapsed') -Value $timer.Elapsed.ToString('hh\:mm\:ss')
             }
             if ($winreSource) {
                 Write-AIOConversionField -Label 'WinRE' -Value 'Windows\System32\Recovery\winre.wim' -Color Green
-                Write-AIOConversionField -Label 'Verificacion' -Value 'wimlib verify + SHA-256 coincide con el origen' -Color Green
+                Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_verification') -Value (Get-AIOString 'conversion.val_winre_sha_ok') -Color Green
             } else {
-                Write-AIOConversionField -Label 'WinRE' -Value 'No incluido (ausente en el VHD)' -Color Yellow
+                Write-AIOConversionField -Label 'WinRE' -Value (Get-AIOString 'conversion.val_winre_absent') -Color Yellow
             }
             if ($cleanupSafe) {
-                Write-AIOConversionField -Label 'Montajes' -Value 'Cerrados' -Color Green
+                Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_mounts') -Value (Get-AIOString 'conversion.val_mounts_closed') -Color Green
             } else {
-                Write-AIOConversionField -Label 'Montajes' -Value 'Revisa los avisos de limpieza anteriores' -Color Yellow
+                Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_mounts') -Value (Get-AIOString 'conversion.val_mounts_review') -Color Yellow
             }
             Write-Host ''
         }
@@ -818,13 +846,19 @@ function Publish-AIOConversionFiles {
 function Convert-ImageFormat {
     param([ValidateSet('ToSWM', 'ToWIM', 'ToESD', 'WIMToESD', 'ESDToWIM')][string]$Mode = 'ToSWM')
     Clear-Host
-    $title = switch ($Mode) { 'ToSWM' { 'WIM/ESD a SWM' }; 'ToWIM' { 'SWM a WIM' }; 'ToESD' { 'SWM a ESD' }; 'WIMToESD' { 'WIM a ESD' }; 'ESDToWIM' { 'ESD a WIM' } }
+    $title = switch ($Mode) {
+        'ToSWM'    { Get-AIOString 'conversion.mode_toswm_title' }
+        'ToWIM'    { Get-AIOString 'conversion.mode_towim_title' }
+        'ToESD'    { Get-AIOString 'conversion.mode_toesd_title' }
+        'WIMToESD' { Get-AIOString 'conversion.mode_wimtoesd_title' }
+        'ESDToWIM' { Get-AIOString 'conversion.mode_esdtowim_title' }
+    }
     $description = switch ($Mode) {
-        'ToSWM'    { 'Divide una imagen en partes del tamano que elijas.' }
-        'ToWIM'    { 'Reune un conjunto SWM y genera un archivo WIM.' }
-        'ToESD'    { 'Reune un conjunto SWM y genera un archivo ESD.' }
-        'WIMToESD' { 'Exporta las ediciones seleccionadas con compresion ESD.' }
-        'ESDToWIM' { 'Exporta las ediciones seleccionadas a un nuevo WIM.' }
+        'ToSWM'    { Get-AIOString 'conversion.mode_toswm_desc' }
+        'ToWIM'    { Get-AIOString 'conversion.mode_towim_desc' }
+        'ToESD'    { Get-AIOString 'conversion.mode_toesd_desc' }
+        'WIMToESD' { Get-AIOString 'conversion.mode_wimtoesd_desc' }
+        'ESDToWIM' { Get-AIOString 'conversion.mode_esdtowim_desc' }
     }
     Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_images_title')
     Write-Host ('  ' + $title) -ForegroundColor White
@@ -853,13 +887,13 @@ function Convert-ImageFormat {
             $set = Get-AIOSwmSet -FirstPart $source
             $swmPattern = $set.Pattern
             $sourceInfo = $set.Info
-            Write-AIOConversionField -Label 'Conjunto SWM' -Value ("{0} partes verificadas" -f $set.Files.Count) -Color Green
+            Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_swm_set') -Value (Get-AIOString 'conversion.val_swm_parts_verified' $set.Files.Count) -Color Green
         }
-        Write-AIOConversionField -Label 'Archivo' -Value $source
-        Write-AIOConversionField -Label 'Formato' -Value $sourceFile.Extension.TrimStart('.').ToUpperInvariant()
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_file') -Value $source
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_format') -Value $sourceFile.Extension.TrimStart('.').ToUpperInvariant()
         $images = @(Get-WindowsImage -ImagePath $source -ErrorAction Stop)
         if ($images.Count -eq 0) { throw (Get-AIOString 'errors.e423') }
-        Write-AIOConversionField -Label 'Ediciones' -Value ([string]$images.Count)
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_editions') -Value ([string]$images.Count)
         Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_editions') -Step 2
         $indices = @(Read-AIOConversionIndices -Images $images)
         if ($indices.Count -eq 0) { Write-Host (Get-AIOString 'conversion.cancelled_indented') -ForegroundColor Yellow; return }
@@ -871,7 +905,7 @@ function Convert-ImageFormat {
         Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_dest_options') -Step 3
         $extension = switch ($Mode) { 'ToSWM' { '.swm' }; 'ToWIM' { '.wim' }; 'ToESD' { '.esd' }; 'WIMToESD' { '.esd' }; 'ESDToWIM' { '.wim' } }
         $defaultPath = Join-Path $sourceFile.DirectoryName ($sourceFile.BaseName + $extension)
-        $destination = Select-SavePathDialog -Title (Get-AIOString 'conversion.save_dialog_title') -Filter "Imagen $extension|*$extension" -DefaultFileName $defaultPath
+        $destination = Select-SavePathDialog -Title (Get-AIOString 'conversion.save_dialog_title') -Filter (Get-AIOString 'conversion.save_ext_filter' $extension) -DefaultFileName $defaultPath
         if (-not $destination) { Write-Host (Get-AIOString 'conversion.cancelled_indented') -ForegroundColor Yellow; return }
         $destination = [IO.Path]::GetFullPath($destination)
         if ([IO.Path]::GetExtension($destination) -ine $extension) { throw (Get-AIOString 'errors.e114' -FormatArgs @($extension)) }
@@ -879,7 +913,7 @@ function Convert-ImageFormat {
         $baseName = [IO.Path]::GetFileNameWithoutExtension($destination)
         if (-not (Test-Path -LiteralPath $destinationDirectory -PathType Container)) { throw (Get-AIOString 'errors.e299') }
         if (Test-Path -LiteralPath $destination) { throw (Get-AIOString 'errors.e117') }
-        Write-AIOConversionField -Label 'Destino' -Value $destination
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_destination') -Value $destination
         $sizeMB = 3800
         if ($Mode -eq 'ToSWM') {
             $conflicts = @(Get-ChildItem -LiteralPath $destinationDirectory -File -Force | Where-Object {
@@ -900,16 +934,16 @@ function Convert-ImageFormat {
             'RECOVERY (ESD)'
         } elseif ($Mode -eq 'ToSWM' -and -not $useIntermediateWim) {
             switch ([int]$sourceInfo.CompressionType) {
-                0 { 'Sin compresion (heredada del WIM)' }
-                1 { 'FAST (heredada del WIM)' }
-                2 { 'MAX (heredada del WIM)' }
-                default { 'Se conserva la compresion del WIM' }
+                0 { Get-AIOString 'conversion.comp_none_inherited' }
+                1 { Get-AIOString 'conversion.comp_fast_inherited' }
+                2 { Get-AIOString 'conversion.comp_max_inherited' }
+                default { Get-AIOString 'conversion.comp_preserved' }
             }
         } else { 'MAX (WIM)' }
         Write-Host ''
-        Write-AIOConversionField -Label 'Seleccion' -Value (([string]$indices.Count) + ' edicion(es): ' + ($indices -join ', '))
-        Write-AIOConversionField -Label 'Compresion' -Value $compressionLabel
-        if ($Mode -eq 'ToSWM') { Write-AIOConversionField -Label 'Tamano/parte' -Value ("{0} MB (objetivo)" -f $sizeMB) }
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_selection') -Value (Get-AIOString 'conversion.val_selection_editions' $indices.Count ($indices -join ', '))
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_compression') -Value $compressionLabel
+        if ($Mode -eq 'ToSWM') { Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_part_size') -Value (Get-AIOString 'conversion.val_part_size_target' $sizeMB) }
         Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_in_progress') -Step 4
         Write-AIOWrappedHost (Get-AIOString 'conversion.dism_percent_note') -ForegroundColor Gray
         $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -957,11 +991,11 @@ function Convert-ImageFormat {
         $success = $true
         $timer.Stop()
         Write-AIOConversionSection -Title (Get-AIOString 'conversion.sec_completed') -Color Green
-        Write-AIOConversionField -Label 'Destino' -Value $destination
-        Write-AIOConversionField -Label 'Ediciones' -Value ([string]$indices.Count)
-        Write-AIOConversionField -Label 'Archivos' -Value ([string]$filesToPublish.Count)
-        Write-AIOConversionField -Label 'Tamano total' -Value (Format-AIOConversionSize -Bytes (($outputDetails | Measure-Object Length -Sum).Sum))
-        Write-AIOConversionField -Label 'Tiempo' -Value $timer.Elapsed.ToString('hh\:mm\:ss')
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_destination') -Value $destination
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_editions') -Value ([string]$indices.Count)
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_files') -Value ([string]$filesToPublish.Count)
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_total_size') -Value (Format-AIOConversionSize -Bytes (($outputDetails | Measure-Object Length -Sum).Sum))
+        Write-AIOConversionField -Label (Get-AIOString 'conversion.lbl_elapsed') -Value $timer.Elapsed.ToString('hh\:mm\:ss')
         if ($Mode -eq 'ToSWM') {
             Write-Host ''
             foreach ($file in @($outputDetails | Select-Object -First 5)) {
