@@ -175,7 +175,7 @@ Restaurar un respaldo Preflight
 4. Selecciona los índices de `install.wim`.
 5. Selecciona uno o varios idiomas.
 6. Selecciona el idioma predeterminado.
-7. Configura las opciones del asistente.
+7. Configura las opciones del asistente (en las preguntas `[S/N]` con recomendación puedes pulsar `ENTER` para aceptar el valor por defecto).
 8. Revisa el plan de ejecución.
 9. Selecciona **Iniciar integración** y pulsa `ENTER` (con `Retroceso` se cancela sin cambios).
 10. Espera el resumen final y presiona `ENTER` para volver al menú.

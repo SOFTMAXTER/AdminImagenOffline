@@ -417,8 +417,8 @@ function Read-AIOLangYesNo {
         [Nullable[bool]]$Default = $null
     )
 
-    # Default conserva la recomendacion del asistente, pero nunca confirma por
-    # el usuario. Toda decision requiere S/Si o N/No de forma explicita.
+    # Si Default tiene valor ($true/$false), ENTER acepta ese valor;
+    # cuando es $null, exige S/Si/Y/Yes o N/No de forma explicita.
     $recommendation = if ($null -eq $Default) {
         ''
     }
@@ -435,7 +435,8 @@ function Read-AIOLangYesNo {
         if ($answer -in @('N', 'NO')) { return $false }
 
         if ([string]::IsNullOrWhiteSpace($answer)) {
-            Write-AIOLangWrappedHost (Get-AIOString 'lenguajes.yn_explicit_no_enter') -ForegroundColor Yellow
+            if ($null -ne $Default) { return [bool]$Default }
+            Write-AIOLangWrappedHost (Get-AIOString 'actualizaciones.yn_explicit') -ForegroundColor Yellow
         }
         else {
             Write-Host (Get-AIOString 'actualizaciones.yn_invalid') -ForegroundColor Red

@@ -176,7 +176,7 @@ Restore a Preflight backup
 4. Select `install.wim` indexes.
 5. Select one or more target languages.
 6. Choose the default system language.
-7. Configure wizard options.
+7. Configure wizard options (on `[Y/N]` prompts showing a recommended choice, pressing `ENTER` accepts the default).
 8. Review the execution plan.
 9. Select **Start integration** and press `ENTER` (`Backspace` cancels with no changes).
 10. Wait for the final summary and press `ENTER` to return to the menu.
