@@ -1,6 +1,8 @@
 
 # AdminImagenOffline V1.5.20 by SOFTMAXTER
 
+<p align="center">🌐 <b>Español</b> | <a href="README.en.md">English</a></p>
+
 <p align="center">
   <img width="320" height="250" alt="AdminImagenOffline Logo" src="https://github.com/user-attachments/assets/806cdf93-5a4d-41f1-9d0d-372882c4afcc" />
 </p>
@@ -101,7 +103,7 @@ Fue creado para administradores de TI, técnicos de soporte y entusiastas de la 
             └── Servicios.ps1 
     ```
 
-   > 📖 Documentación dedicada para los módulos avanzados: [README_Modulo-Actualizaciones.md](README_Modulo-Actualizaciones.md) y [README_Modulo-Lenguajes.md](README_Modulo-Lenguajes.md).
+   > 📖 Documentación dedicada para módulos avanzados y traducciones: [README_Modulo-Actualizaciones.md](README_Modulo-Actualizaciones.md), [README_Modulo-Lenguajes.md](README_Modulo-Lenguajes.md) y [Lang/README_TRADUCCION.md](Lang/README_TRADUCCION.md).
 
 3. Haz doble clic en **`AdminImagenOffline.exe`**. El lanzador solicitará permisos de Administrador y preparará el entorno de ejecución de manera automática.
 
