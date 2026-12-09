@@ -1,5 +1,7 @@
 # Paquetes de Idioma — AdminImagenOffline
 
+> 🌐 **Español** | [English](README_TRADUCCION.en.md) · [← README principal](../README.md)
+
 AdminImagenOffline detecta automáticamente el idioma del sistema anfitrión (`[System.Globalization.CultureInfo]::CurrentUICulture`) al iniciar y carga el paquete correspondiente desde esta carpeta `Lang\`.
 
 ## Cómo funciona la detección

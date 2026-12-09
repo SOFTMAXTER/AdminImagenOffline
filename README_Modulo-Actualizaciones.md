@@ -1,5 +1,7 @@
 # Módulo de Actualizaciones — AdminImagenOffline
 
+> 🌐 **Español** | [English](README_Modulo-Actualizaciones.en.md) · [← README principal](README.md)
+
 Integra actualizaciones offline en medios extraídos de Windows 10 y Windows 11.
 
 El módulo clasifica paquetes CAB y MSU mediante identidades y contenido interno, crea un respaldo **Preflight** antes de modificar el medio, mantiene un orden de servicio verificable y genera reportes estructurados de cada operación.

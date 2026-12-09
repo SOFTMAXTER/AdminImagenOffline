@@ -1,5 +1,7 @@
 # Módulo de Idiomas — AdminImagenOffline
 
+> 🌐 **Español** | [English](README_Modulo-Lenguajes.en.md) · [← README principal](README.md)
+
 Integra paquetes de idioma, características lingüísticas y recursos localizados en medios extraídos de Windows 10 y Windows 11.
 
 El módulo trabaja de forma transaccional: antes de la primera modificación crea un respaldo **Preflight**, verifica todos los archivos mediante SHA-256 y puede restaurar el medio si una operación falla.
