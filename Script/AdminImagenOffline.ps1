@@ -289,7 +289,7 @@ function Invoke-FullRepoUpdater {
         $sanitizeBatchText = {
             param([string]$Text)
             if ([string]::IsNullOrEmpty($Text)) { return '' }
-            return (($Text -replace '[\r\n]+', ' ') -replace '[%&|<>^]', '')
+            return (($Text -replace '[\r\n]+', ' ') -replace '[%&|<>^()!]', '')
         }
         $cmdTitle    = & $sanitizeBatchText (Get-AIOString 'updater.cmd_title')
         $cmdApplying = & $sanitizeBatchText (Get-AIOString 'updater.cmd_applying' $remoteVersionStr)
@@ -324,30 +324,23 @@ tasklist /FI "PID eq $updaterParentPid" /NH 2>NUL | findstr /R /C:"[ ]$updaterPa
 if errorlevel 1 goto PARENT_RELEASED
 
 set /a "WAIT_COUNT+=1"
-if %WAIT_COUNT% GEQ 30 (
-    echo [%date% %time:~0,8%] [WARN] - UPDATER CMD: El proceso PID $updaterParentPid sigue activo tras 30 segundos. Se continuara con la actualizacion.>>"%LOGFILE%"
-    goto PARENT_RELEASED
-)
+if %WAIT_COUNT% GEQ 30 goto WAIT_TIMEOUT
 
 ping 127.0.0.1 -n 2 >NUL
 goto WAIT_PARENT_PROCESS
 
+:WAIT_TIMEOUT
+echo [%date% %time:~0,8%] [WARN] - UPDATER CMD: El proceso PID $updaterParentPid sigue activo tras 30 segundos. Se continuara con la actualizacion.>>"%LOGFILE%"
+
 :PARENT_RELEASED
 echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Archivos liberados tras %WAIT_COUNT% segundo(s) de espera.>>"%LOGFILE%"
+ping 127.0.0.1 -n 2 >NUL
 
 echo Instalando nuevos archivos...
 echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Copiando archivos nuevos sobre la instalacion.>>"%LOGFILE%"
 xcopy /Y /E /H /I "%~dp0update_extracted\AdminImagenOffline-main\*" "%~dp0" >NUL 2>&1
 set "XCOPY_EXIT=%ERRORLEVEL%"
-
-if not "%XCOPY_EXIT%"=="0" (
-    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: XCOPY fallo. Codigo de salida: %XCOPY_EXIT%. Los temporales se conservaran para diagnostico.>>"%LOGFILE%"
-    echo.
-    echo $cmdErrApply (XCOPY: %XCOPY_EXIT%)
-    echo Revisa Logs\Registro.log para mas detalles.
-    timeout /t 8 /nobreak >NUL
-    exit /b %XCOPY_EXIT%
-)
+if not "%XCOPY_EXIT%"=="0" goto XCOPY_FAILED
 
 echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Archivos de la nueva version copiados correctamente.>>"%LOGFILE%"
 
@@ -360,25 +353,37 @@ del /F /Q "%~dp0update.zip" 2>NUL
 if errorlevel 1 echo [%date% %time:~0,8%] [WARN] - UPDATER CMD: No se pudo eliminar update.zip.>>"%LOGFILE%"
 
 echo Reiniciando aplicacion...
-if not exist "%TARGET_EXE%" (
-    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: No se encontro '%TARGET_EXE%' despues de aplicar la actualizacion.>>"%LOGFILE%"
-    echo $cmdErrExe
-    timeout /t 8 /nobreak >NUL
-    exit /b 10
-)
+if not exist "%TARGET_EXE%" goto EXE_MISSING
 
 echo [%date% %time:~0,8%] [ACTION] - UPDATER CMD: Reiniciando AdminImagenOffline.exe.>>"%LOGFILE%"
-start "" "%TARGET_EXE%"
+start "" /D "%~dp0" "%TARGET_EXE%"
 set "START_EXIT=%ERRORLEVEL%"
-if not "%START_EXIT%"=="0" (
-    echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: No se pudo reiniciar la aplicacion. Codigo: %START_EXIT%.>>"%LOGFILE%"
-    exit /b %START_EXIT%
-)
+if not "%START_EXIT%"=="0" goto START_FAILED
 
 echo [%date% %time:~0,8%] [INFO] - UPDATER CMD: Actualizacion a v$remoteVersionStr aplicada correctamente.>>"%LOGFILE%"
 (goto) 2>nul & del /F /Q "%~f0"
+exit /b 0
+
+:XCOPY_FAILED
+echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: XCOPY fallo. Codigo de salida: %XCOPY_EXIT%. Los temporales se conservaran para diagnostico.>>"%LOGFILE%"
+echo.
+echo $cmdErrApply [XCOPY: %XCOPY_EXIT%]
+echo Revisa Logs\Registro.log para mas detalles.
+timeout /t 8 /nobreak >NUL
+exit /b %XCOPY_EXIT%
+
+:EXE_MISSING
+echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: No se encontro '%TARGET_EXE%' despues de aplicar la actualizacion.>>"%LOGFILE%"
+echo $cmdErrExe
+timeout /t 8 /nobreak >NUL
+exit /b 10
+
+:START_FAILED
+echo [%date% %time:~0,8%] [ERROR] - UPDATER CMD: No se pudo reiniciar la aplicacion. Codigo: %START_EXIT%.>>"%LOGFILE%"
+exit /b %START_EXIT%
 "@
 
+        $batContent = ($batContent -replace "`r?`n", "`r`n")
         [System.IO.File]::WriteAllText($batPath, $batContent, (New-Object System.Text.UTF8Encoding($false)))
         if (-not (Test-Path -LiteralPath $batPath -PathType Leaf)) {
             throw (Get-AIOString 'errors.e493' -FormatArgs @($batPath))
