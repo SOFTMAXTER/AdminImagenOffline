@@ -1196,6 +1196,7 @@
     "lbl_pcname": "PC Name:",
     "lbl_pcname_hint": "(Empty = auto)",
     "chk_pass_expire": "User password never expires",
+    "chk_copy_profile": "Copy Sysprep profile",
     "grp_lang": " Language & Keyboard Preferences ",
     "chk_interactive_lang": "Select language interactively during Setup",
     "lbl_lang_h1": "Install Windows using this language:",
@@ -1232,6 +1233,7 @@
     "copy_saved": "Copy saved to:\n{0}",
     "wios_title": "Open WiOS Generator",
     "xml_valid": "Valid XML detected.",
+    "xml_valid_copyprofile": "Valid XML detected (CopyProfile already present).",
     "xml_invalid": "Invalid file.",
     "inject_ok_body": "The file was injected into the WIM (Windows\\Panther\\unattend.xml) for the OOBE phase.\n\nFor initial Language Selection and TPM Bypasses to work, you MUST place a copy in the ROOT of your USB/ISO named 'autounattend.xml'.\n\nDo you want to save a copy to your PC right now?",
     "xml_filter": "Autounattend File (*.xml)|*.xml",
@@ -4084,6 +4086,7 @@
     "unattend": {
       "chkInteractiveUser": "Skips fixed user creation in XML so you create the user interactively in OOBE.",
       "chkPassExpire": "Sets the created user password to never expire.",
+      "chkCopyProfile": "Adds <CopyProfile>true</CopyProfile> to the specialize pass (Microsoft-Windows-Shell-Setup) to copy the customized Audit Mode/Sysprep Administrator profile to the Default profile. Leave unchecked for clean images not captured via Sysprep.",
       "chkInteractiveLang": "Skips automatic language/keyboard selection so you pick them during OOBE.",
       "cmbSetupLang": "Default language used by Windows Setup and initial OOBE screens.",
       "cmbSysLang": "Primary OS UI language and regional format.",
@@ -4105,7 +4108,8 @@
       "btnGen": "Generates unattend.xml from these settings and injects it into Windows\\Panther\\unattend.xml.",
       "btnBrowse": "Selects a custom unattend.xml or autounattend.xml file from disk.",
       "btnWiOS": "Opens/retrieves the external preconfigured unattend template helper.",
-      "btnInjectImp": "Validates and injects the imported XML into the mounted Windows\\Panther\\unattend.xml."
+      "btnInjectImp": "Validates and injects the imported XML into the mounted Windows\\Panther\\unattend.xml.",
+      "chkImpCopyProfile": "Detects whether the imported XML already includes <CopyProfile>true</CopyProfile> in the specialize pass and lets you add or remove it before injecting. Leaving it unchanged injects the imported XML unmodified."
     }
   },
   "pickers": {

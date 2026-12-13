@@ -1196,6 +1196,7 @@
     "lbl_pcname": "Nombre PC:",
     "lbl_pcname_hint": "(Vacío = auto)",
     "chk_pass_expire": "La contraseña del usuario nunca expira",
+    "chk_copy_profile": "Copiar perfil de Sysprep",
     "grp_lang": " Preferencias de idioma y teclado ",
     "chk_interactive_lang": "Seleccionar idioma interactivamente en la instalación",
     "lbl_lang_h1": "Instale Windows usando este idioma:",
@@ -1232,6 +1233,7 @@
     "copy_saved": "Copia guardada en:\n{0}",
     "wios_title": "Abrir generador WiOS",
     "xml_valid": "XML Válido detectado.",
+    "xml_valid_copyprofile": "XML Válido detectado (CopyProfile ya presente).",
     "xml_invalid": "Archivo inválido.",
     "inject_ok_body": "El archivo se inyectó en el WIM (Windows\\Panther\\unattend.xml) para la fase OOBE.\n\nPara que funcionen la Selección de Idioma inicial y los Bypasses de TPM, DEBES colocar una copia en la RAÍZ de tu USB/ISO con el nombre 'autounattend.xml'.\n\n¿Deseas guardar una copia en tu PC ahora mismo?",
     "xml_filter": "Archivo Autounattend (*.xml)|*.xml",
@@ -4084,6 +4086,7 @@
     "unattend": {
       "chkInteractiveUser": "Omite crear una cuenta fija en XML y permite crear el usuario manualmente en OOBE.",
       "chkPassExpire": "Configura la contraseña del usuario creado para que nunca caduque.",
+      "chkCopyProfile": "Agrega <CopyProfile>true</CopyProfile> en la fase specialize (Microsoft-Windows-Shell-Setup) para copiar el perfil del Administrador personalizado en Modo Auditoría/Sysprep al perfil Default. Déjalo desmarcado en imágenes limpias que no provienen de Sysprep.",
       "chkInteractiveLang": "Omite la selección automática de idioma/teclado para elegirla durante OOBE.",
       "cmbSetupLang": "Idioma predeterminado usado por Windows Setup y la pantalla inicial de OOBE.",
       "cmbSysLang": "Idioma principal del sistema, interfaz y formato regional.",
@@ -4105,7 +4108,8 @@
       "btnGen": "Genera el archivo XML con estas opciones y lo inyecta en Windows\\Panther\\unattend.xml.",
       "btnBrowse": "Selecciona un archivo unattend.xml o autounattend.xml personalizado desde tu equipo.",
       "btnWiOS": "Descarga o abre el asistente/plantilla para perfiles preconfigurados externos.",
-      "btnInjectImp": "Valida e inyecta el archivo XML importado en Windows\\Panther\\unattend.xml de la imagen."
+      "btnInjectImp": "Valida e inyecta el archivo XML importado en Windows\\Panther\\unattend.xml de la imagen.",
+      "chkImpCopyProfile": "Detecta si el XML importado ya incluye <CopyProfile>true</CopyProfile> en la fase specialize y permite agregarlo o quitarlo antes de inyectar. Si no cambias esta casilla, el XML importado se inyecta sin modificar."
     }
   },
   "pickers": {

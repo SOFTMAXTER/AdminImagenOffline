@@ -37,6 +37,159 @@
 # Please contact softmaxter@hotmail.com for commercial licensing inquiries.
 # ==============================================================================
 
+function Test-AIOUnattendHasCopyProfile {
+    <#
+    .SYNOPSIS
+        Comprueba si un documento unattend.xml ya incluye CopyProfile=true en specialize.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Xml.XmlDocument]$XmlDocument
+    )
+
+    if ($null -eq $XmlDocument -or $null -eq $XmlDocument.DocumentElement) { return $false }
+    $nsUri = if ($XmlDocument.DocumentElement.NamespaceURI) { $XmlDocument.DocumentElement.NamespaceURI } else { 'urn:schemas-microsoft-com:unattend' }
+    $ns = New-Object System.Xml.XmlNamespaceManager($XmlDocument.NameTable)
+    $ns.AddNamespace('u', $nsUri)
+    $nodes = $XmlDocument.SelectNodes("/u:unattend/u:settings[@pass='specialize']/u:component[@name='Microsoft-Windows-Shell-Setup']/u:CopyProfile", $ns)
+    if ($null -eq $nodes) { return $false }
+    foreach ($n in $nodes) {
+        if ($n.InnerText.Trim().Equals('true', [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Set-AIOUnattendCopyProfile {
+    <#
+    .SYNOPSIS
+        Agrega o elimina CopyProfile=true en specialize (Microsoft-Windows-Shell-Setup) preservando UTF-8.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$XmlContent,
+        [Parameter(Mandatory = $true)]
+        [bool]$Enable,
+        [string]$DefaultArchitecture = 'amd64'
+    )
+
+    $xmlSettings = New-Object System.Xml.XmlReaderSettings
+    $xmlSettings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+    $xmlSettings.XmlResolver   = $null
+    $sr = New-Object System.IO.StringReader($XmlContent)
+    $xr = $null
+    $doc = New-Object System.Xml.XmlDocument
+    $doc.XmlResolver = $null
+    try {
+        $xr = [System.Xml.XmlReader]::Create($sr, $xmlSettings)
+        $doc.Load($xr)
+    } finally {
+        if ($null -ne $xr) { $xr.Dispose() }
+        if ($null -ne $sr) { $sr.Dispose() }
+    }
+
+    if ($null -eq $doc.DocumentElement -or $doc.DocumentElement.LocalName -ne 'unattend') {
+        $errMsg = if (Get-Command -Name 'Get-AIOString' -ErrorAction SilentlyContinue) { Get-AIOString 'errors.e530' } else { 'Invalid unattend XML.' }
+        throw $errMsg
+    }
+
+    $nsUri = if ($doc.DocumentElement.NamespaceURI) { $doc.DocumentElement.NamespaceURI } else { 'urn:schemas-microsoft-com:unattend' }
+    $ns = New-Object System.Xml.XmlNamespaceManager($doc.NameTable)
+    $ns.AddNamespace('u', $nsUri)
+
+    $specNode = $doc.SelectSingleNode("/u:unattend/u:settings[@pass='specialize']", $ns)
+    if ($Enable) {
+        if ($null -eq $specNode) {
+            $specNode = $doc.CreateElement('settings', $nsUri)
+            $passAttr = $doc.CreateAttribute('pass')
+            $passAttr.Value = 'specialize'
+            [void]$specNode.Attributes.Append($passAttr)
+            $oobeNode = $doc.SelectSingleNode("/u:unattend/u:settings[@pass='oobeSystem']", $ns)
+            if ($null -ne $oobeNode) {
+                [void]$doc.DocumentElement.InsertBefore($specNode, $oobeNode)
+            } else {
+                [void]$doc.DocumentElement.AppendChild($specNode)
+            }
+        }
+
+        $shellNodes = $specNode.SelectNodes("u:component[@name='Microsoft-Windows-Shell-Setup']", $ns)
+        if ($null -eq $shellNodes -or $shellNodes.Count -eq 0) {
+            $archList = @()
+            $existingComps = $doc.SelectNodes("//u:component[@processorArchitecture]", $ns)
+            if ($null -ne $existingComps) {
+                $archList = @($existingComps | ForEach-Object { $_.GetAttribute('processorArchitecture') } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+            }
+            if ($archList.Count -eq 0) {
+                $archList = @(if (-not [string]::IsNullOrWhiteSpace($DefaultArchitecture)) { $DefaultArchitecture } else { 'amd64' })
+            }
+            foreach ($arch in $archList) {
+                $compEl = $doc.CreateElement('component', $nsUri)
+                foreach ($attrPair in @(
+                    @('name', 'Microsoft-Windows-Shell-Setup'),
+                    @('processorArchitecture', $arch),
+                    @('publicKeyToken', '31bf3856ad364e35'),
+                    @('language', 'neutral'),
+                    @('versionScope', 'nonSxS')
+                )) {
+                    $at = $doc.CreateAttribute($attrPair[0])
+                    $at.Value = $attrPair[1]
+                    [void]$compEl.Attributes.Append($at)
+                }
+                [void]$specNode.AppendChild($compEl)
+            }
+            $shellNodes = $specNode.SelectNodes("u:component[@name='Microsoft-Windows-Shell-Setup']", $ns)
+        }
+
+        foreach ($shellNode in $shellNodes) {
+            $existingCp = $shellNode.SelectSingleNode("u:CopyProfile", $ns)
+            if ($null -ne $existingCp) {
+                $existingCp.InnerText = 'true'
+            } else {
+                $cpEl = $doc.CreateElement('CopyProfile', $nsUri)
+                $cpEl.InnerText = 'true'
+                $compNameNode = $shellNode.SelectSingleNode("u:ComputerName", $ns)
+                if ($null -ne $compNameNode) {
+                    [void]$shellNode.InsertAfter($cpEl, $compNameNode)
+                } else {
+                    [void]$shellNode.PrependChild($cpEl)
+                }
+            }
+        }
+    } else {
+        if ($null -ne $specNode) {
+            $cpNodes = $specNode.SelectNodes("u:component[@name='Microsoft-Windows-Shell-Setup']/u:CopyProfile", $ns)
+            if ($null -ne $cpNodes) {
+                foreach ($n in @($cpNodes)) {
+                    [void]$n.ParentNode.RemoveChild($n)
+                }
+            }
+        }
+    }
+
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $ms = New-Object System.IO.MemoryStream
+    $ws = New-Object System.Xml.XmlWriterSettings
+    $ws.Encoding = $utf8NoBom
+    $ws.Indent = $true
+    $ws.IndentChars = '    '
+    $ws.NewLineChars = "`r`n"
+    $ws.OmitXmlDeclaration = $false
+    $xw = $null
+    try {
+        $xw = [System.Xml.XmlWriter]::Create($ms, $ws)
+        $doc.Save($xw)
+        $xw.Flush()
+    } finally {
+        if ($null -ne $xw) { $xw.Dispose() }
+    }
+    $result = $utf8NoBom.GetString($ms.ToArray())
+    $ms.Dispose()
+    return $result
+}
+
 function Show-Unattend-GUI {
     param()
 
@@ -103,7 +256,7 @@ function Show-Unattend-GUI {
     $grpUser           = New-Object System.Windows.Forms.GroupBox
     $grpUser.Text      = Get-AIOString 'unattend.grp_user'
     $grpUser.Location  = "20, 15"
-    $grpUser.Size      = "440, 175"
+    $grpUser.Size      = "440, 200"
     $grpUser.ForeColor = [System.Drawing.Color]::White
     $tabBasic.Controls.Add($grpUser)
 
@@ -171,6 +324,14 @@ function Show-Unattend-GUI {
     $chkPassExpire.Enabled  = -not $chkInteractiveUser.Checked
     $grpUser.Controls.Add($chkPassExpire)
 
+    $chkCopyProfile           = New-Object System.Windows.Forms.CheckBox
+    $chkCopyProfile.Text      = Get-AIOString 'unattend.chk_copy_profile'
+    $chkCopyProfile.Location  = "20, 165"
+    $chkCopyProfile.AutoSize  = $true
+    $chkCopyProfile.Checked   = $false
+    $chkCopyProfile.ForeColor = [System.Drawing.Color]::LightGreen
+    $grpUser.Controls.Add($chkCopyProfile)
+
     $chkInteractiveUser.Add_CheckedChanged({
         $enabled = -not $chkInteractiveUser.Checked
         $txtUser.Enabled = $enabled
@@ -181,7 +342,7 @@ function Show-Unattend-GUI {
     # ── Grupo: Preferencias de idioma y teclado ───────────────────────
     $grpLang           = New-Object System.Windows.Forms.GroupBox
     $grpLang.Text      = Get-AIOString 'unattend.grp_lang'
-    $grpLang.Location  = "20, 200"
+    $grpLang.Location  = "20, 225"
     $grpLang.Size      = "440, 275"
     $grpLang.ForeColor = [System.Drawing.Color]::PaleGoldenrod
     $tabBasic.Controls.Add($grpLang)
@@ -416,26 +577,26 @@ function Show-Unattend-GUI {
 
     $grpImport           = New-Object System.Windows.Forms.GroupBox
     $grpImport.Text      = Get-AIOString 'unattend.grp_import'
-    $grpImport.Size      = "700, 300"
-    $grpImport.Location  = "115, 80"
+    $grpImport.Size      = "700, 340"
+    $grpImport.Location  = "115, 65"
     $grpImport.ForeColor = [System.Drawing.Color]::Cyan
     $tabImport.Controls.Add($grpImport)
 
     $lblImp           = New-Object System.Windows.Forms.Label
     $lblImp.Text      = Get-AIOString 'unattend.lbl_imp'
-    $lblImp.Location  = "40, 50"
+    $lblImp.Location  = "40, 45"
     $lblImp.AutoSize  = $true
     $lblImp.ForeColor = [System.Drawing.Color]::White
     $grpImport.Controls.Add($lblImp)
 
     $txtImpPath          = New-Object System.Windows.Forms.TextBox
-    $txtImpPath.Location = "40, 80"
+    $txtImpPath.Location = "40, 75"
     $txtImpPath.Size     = "560, 23"
     $grpImport.Controls.Add($txtImpPath)
 
     $btnBrowse           = New-Object System.Windows.Forms.Button
     $btnBrowse.Text      = "..."
-    $btnBrowse.Location  = "610, 78"
+    $btnBrowse.Location  = "610, 73"
     $btnBrowse.Size      = "45, 25"
     $btnBrowse.BackColor = [System.Drawing.Color]::Gray
     $btnBrowse.ForeColor = [System.Drawing.Color]::White
@@ -444,14 +605,14 @@ function Show-Unattend-GUI {
 
     $lnkWeb           = New-Object System.Windows.Forms.LinkLabel
     $lnkWeb.Text      = Get-AIOString 'unattend.lnk_web'
-    $lnkWeb.Location  = "40, 115"
+    $lnkWeb.Location  = "40, 110"
     $lnkWeb.AutoSize  = $true
     $lnkWeb.LinkColor = [System.Drawing.Color]::Yellow
     $grpImport.Controls.Add($lnkWeb)
 
     $btnWiOS           = New-Object System.Windows.Forms.Button
     $btnWiOS.Text      = Get-AIOString 'unattend.btn_wios'
-    $btnWiOS.Location  = "395, 108"
+    $btnWiOS.Location  = "395, 103"
     $btnWiOS.Size      = "260, 32"
     $btnWiOS.BackColor = [System.Drawing.Color]::SteelBlue
     $btnWiOS.ForeColor = [System.Drawing.Color]::White
@@ -460,14 +621,23 @@ function Show-Unattend-GUI {
 
     $lblValid           = New-Object System.Windows.Forms.Label
     $lblValid.Text      = Get-AIOString 'unattend.lbl_valid_wait'
-    $lblValid.Location  = "40, 160"
+    $lblValid.Location  = "40, 152"
     $lblValid.AutoSize  = $true
     $lblValid.ForeColor = [System.Drawing.Color]::Silver
     $grpImport.Controls.Add($lblValid)
 
+    $chkImpCopyProfile           = New-Object System.Windows.Forms.CheckBox
+    $chkImpCopyProfile.Text      = Get-AIOString 'unattend.chk_copy_profile'
+    $chkImpCopyProfile.Location  = "40, 184"
+    $chkImpCopyProfile.AutoSize  = $true
+    $chkImpCopyProfile.Checked   = $false
+    $chkImpCopyProfile.Enabled   = $false
+    $chkImpCopyProfile.ForeColor = [System.Drawing.Color]::LightGreen
+    $grpImport.Controls.Add($chkImpCopyProfile)
+
     $btnInjectImp           = New-Object System.Windows.Forms.Button
     $btnInjectImp.Text      = Get-AIOString 'unattend.btn_inject_imp'
-    $btnInjectImp.Location  = "200, 210"
+    $btnInjectImp.Location  = "200, 235"
     $btnInjectImp.Size      = "300, 45"
     $btnInjectImp.BackColor = [System.Drawing.Color]::Orange
     $btnInjectImp.ForeColor = [System.Drawing.Color]::Black
@@ -613,10 +783,11 @@ $wpeSetupBlock
         </component>
 "@
         }
+        $copyProfileLine = if ($chkCopyProfile.Checked) { "`n            <CopyProfile>true</CopyProfile>" } else { "" }
         $specializeBlock = @"
     <settings pass="specialize">
         <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="$detectedArch" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-            $computerNameBlock
+            $computerNameBlock$copyProfileLine
         </component>
 $specializeDeployBlock
     </settings>
@@ -815,14 +986,22 @@ $specializeDeployBlock
     </settings>
 </unattend>
 "@
+        if (Get-Command -Name 'Write-Log' -ErrorAction SilentlyContinue) {
+            Write-Log -LogLevel INFO -Message "Unattend-GUI: Generando unattend.xml (Arch=$detectedArch | Interactive=$isInteractive | CopyProfile=$($chkCopyProfile.Checked))."
+        }
         & $InjectXmlLogic -Content $xmlContent -Desc "XML Generado Localmente"
     })
 
     # ==================================================================
     # EVENTOS DE LA PESTANA IMPORTAR
     # ==================================================================
+    $impState = @{ OriginalCopyProfile = $false }
+
     $txtImpPath.Add_TextChanged({
         $btnInjectImp.Enabled = $false
+        $chkImpCopyProfile.Enabled = $false
+        $chkImpCopyProfile.Checked = $false
+        $impState.OriginalCopyProfile = $false
         $lblValid.Text        = Get-AIOString 'unattend.lbl_valid_wait'
         $lblValid.ForeColor   = [System.Drawing.Color]::Silver
     })
@@ -866,11 +1045,18 @@ $specializeDeployBlock
                 }
 
                 if ($check.DocumentElement -and $check.DocumentElement.LocalName -eq 'unattend') {
-                    $lblValid.Text        = Get-AIOString 'unattend.xml_valid'
+                    $hasCopyProfile = Test-AIOUnattendHasCopyProfile -XmlDocument $check
+                    $impState.OriginalCopyProfile = $hasCopyProfile
+                    $chkImpCopyProfile.Checked = $hasCopyProfile
+                    $chkImpCopyProfile.Enabled = $true
+                    $lblValid.Text        = if ($hasCopyProfile) { Get-AIOString 'unattend.xml_valid_copyprofile' } else { Get-AIOString 'unattend.xml_valid' }
                     $lblValid.ForeColor   = [System.Drawing.Color]::LightGreen
                     $btnInjectImp.Enabled = $true
                 } else { throw (Get-AIOString 'errors.e530') }
             } catch {
+                $impState.OriginalCopyProfile = $false
+                $chkImpCopyProfile.Checked = $false
+                $chkImpCopyProfile.Enabled = $false
                 $lblValid.Text        = Get-AIOString 'unattend.xml_invalid'
                 $lblValid.ForeColor   = [System.Drawing.Color]::Salmon
                 $btnInjectImp.Enabled = $false
@@ -881,7 +1067,17 @@ $specializeDeployBlock
     $btnInjectImp.Add_Click({
         $impPath = $txtImpPath.Text
         if (-not [string]::IsNullOrWhiteSpace($impPath) -and (Test-Path -LiteralPath $impPath -PathType Leaf)) {
-            & $InjectXmlLogic -Content ([System.IO.File]::ReadAllText($impPath, [System.Text.Encoding]::UTF8)) -Desc "XML Importado"
+            $rawContent = [System.IO.File]::ReadAllText($impPath, [System.Text.Encoding]::UTF8)
+            $finalContent = if ($chkImpCopyProfile.Checked -ne $impState.OriginalCopyProfile) {
+                $updated = Set-AIOUnattendCopyProfile -XmlContent $rawContent -Enable:$chkImpCopyProfile.Checked -DefaultArchitecture $detectedArch
+                if (Get-Command -Name 'Write-Log' -ErrorAction SilentlyContinue) {
+                    Write-Log -LogLevel INFO -Message "Unattend-GUI: XML importado ajustado con CopyProfile=$($chkImpCopyProfile.Checked)."
+                }
+                $updated
+            } else {
+                $rawContent
+            }
+            & $InjectXmlLogic -Content $finalContent -Desc "XML Importado"
         }
     })
 
@@ -902,6 +1098,7 @@ $specializeDeployBlock
     $toolTip = if (Get-Command -Name 'New-AIOToolTip' -ErrorAction SilentlyContinue) { New-AIOToolTip } else { New-Object System.Windows.Forms.ToolTip }
     $toolTip.SetToolTip($chkInteractiveUser, (Get-AIOString 'tips.unattend.chkInteractiveUser'))
     $toolTip.SetToolTip($chkPassExpire, (Get-AIOString 'tips.unattend.chkPassExpire'))
+    $toolTip.SetToolTip($chkCopyProfile, (Get-AIOString 'tips.unattend.chkCopyProfile'))
     $toolTip.SetToolTip($chkInteractiveLang, (Get-AIOString 'tips.unattend.chkInteractiveLang'))
     $toolTip.SetToolTip($cmbSetupLang, (Get-AIOString 'tips.unattend.cmbSetupLang'))
     $toolTip.SetToolTip($cmbSysLang, (Get-AIOString 'tips.unattend.cmbSysLang'))
@@ -923,6 +1120,7 @@ $specializeDeployBlock
     $toolTip.SetToolTip($btnGen, (Get-AIOString 'tips.unattend.btnGen'))
     $toolTip.SetToolTip($btnBrowse, (Get-AIOString 'tips.unattend.btnBrowse'))
     $toolTip.SetToolTip($btnWiOS, (Get-AIOString 'tips.unattend.btnWiOS'))
+    $toolTip.SetToolTip($chkImpCopyProfile, (Get-AIOString 'tips.unattend.chkImpCopyProfile'))
     $toolTip.SetToolTip($btnInjectImp, (Get-AIOString 'tips.unattend.btnInjectImp'))
     if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $toolTip }
 

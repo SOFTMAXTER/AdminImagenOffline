@@ -1540,6 +1540,7 @@ const I18N = {
     pw64:'Ofuscar contraseñas (Base64)', pw64Desc:'No es cifrado: cualquiera que lea el XML puede revertirlo.',
     accInfo:'Durante OOBE podrás iniciar sesión con una cuenta Microsoft o crear una cuenta local en cada equipo. No se crea ningún usuario ni se inicia sesión automáticamente, y las pantallas de cuenta y Wi-Fi se mantienen visibles. Para crear una cuenta local sin red, activa BypassNRO más abajo.',
     noexp:'Contraseñas sin caducidad', noexpDesc:'Se aplica a todas las cuentas locales. Desactivado por defecto.',
+    copyProfile:'Copiar perfil de Sysprep', copyProfileDesc:'Agrega &lt;CopyProfile&gt;true&lt;/CopyProfile&gt; en specialize (Microsoft-Windows-Shell-Setup) para copiar el perfil personalizado en Modo Auditoría al perfil Default. Desactivado por defecto; úsalo solo en imágenes capturadas con Sysprep.',
     subOobe:'Experiencia inicial', eula:'Aceptar licencia', eulaDesc:'AcceptEula en Windows PE.',
     hideOobe:'Reducir pantallas de OOBE', hideOobeUn:'Oculta EULA, registro OEM, cuentas en línea y Wi-Fi.', hideOobeInt:'En modo interactivo solo oculta EULA y registro OEM; se conservan las pantallas de cuenta y Wi-Fi.',
     nro:'BypassNRO (specialize)', nroDesc:'Permite crear cuenta local sin red en ciertas compilaciones.',
@@ -1610,6 +1611,7 @@ const I18N = {
     pw64:'Obfuscate passwords (Base64)', pw64Desc:'Not encryption: anyone reading the XML can decode it.',
     accInfo:'During OOBE you can sign in with a Microsoft account or create a local account on each PC. No user is created or signed in automatically, and account/Wi-Fi screens remain visible. To create a local account offline, enable BypassNRO below.',
     noexp:'Passwords never expire', noexpDesc:'Applies to all local accounts. Disabled by default.',
+    copyProfile:'Copy Sysprep profile', copyProfileDesc:'Adds &lt;CopyProfile&gt;true&lt;/CopyProfile&gt; to specialize (Microsoft-Windows-Shell-Setup) to copy the Audit Mode profile to Default. Disabled by default; use only on Sysprep-captured images.',
     subOobe:'Out-of-Box Experience (OOBE)', eula:'Accept EULA', eulaDesc:'AcceptEula in Windows PE.',
     hideOobe:'Minimize OOBE screens', hideOobeUn:'Hides EULA, OEM registration, online accounts, and Wi-Fi setup.', hideOobeInt:'In interactive mode hides only EULA and OEM registration; account and Wi-Fi screens stay visible.',
     nro:'BypassNRO (specialize)', nroDesc:'Allows creating a local account without internet on supported builds.',
@@ -1710,7 +1712,7 @@ const BL = [['Clipchamp','Clipchamp.Clipchamp'],['Copilot','Microsoft.Copilot'],
 const RK = {low:'bajo',medium:'medio',high:'alto'};
 const OSL = {both:'Win 10 / 11',windows10:'Windows 10',windows11:'Windows 11'};
 const LIMIT = {reg:2*1024*1024,repo:8*1024*1024,items:300,script:1024*1024};
-const DEF = {arch:'amd64',os:'both',ui:'es-ES',loc:'es-ES',kbd:'080a:0000080a',geo:'Ecuador',tz:'SA Pacific Standard Time',edition:'Pro',key:'',needsKey:false,img:'',disk:'ask',nro:false,hide:false,eula:true,comp:'',pw64:true,noexp:false,autologon:false,hidePS:false,langMode:'interactive',edMode:'interactive',accMode:'interactive',acc:[{n:'',d:'',p:'',g:'Administrators',blank:false},{n:'',d:'',p:'',g:'Users',blank:false},{n:'',d:'',p:'',g:'Users',blank:false}],sel:{},bloat:{},ps:'',fl:'',mine:[]};
+const DEF = {arch:'amd64',os:'both',ui:'es-ES',loc:'es-ES',kbd:'080a:0000080a',geo:'Ecuador',tz:'SA Pacific Standard Time',edition:'Pro',key:'',needsKey:false,img:'',disk:'ask',nro:false,hide:false,eula:true,comp:'',pw64:true,noexp:false,copyProfile:false,autologon:false,hidePS:false,langMode:'interactive',edMode:'interactive',accMode:'interactive',acc:[{n:'',d:'',p:'',g:'Administrators',blank:false},{n:'',d:'',p:'',g:'Users',blank:false},{n:'',d:'',p:'',g:'Users',blank:false}],sel:{},bloat:{},ps:'',fl:'',mine:[]};
 const freshState = () => JSON.parse(JSON.stringify(DEF));
 /* Modos: cada bloque puede ser 'interactive' (lo pregunta Windows) o 'unattended' (valores del generador). */
 const unLang=()=>S.langMode==='unattended',unEd=()=>S.edMode==='unattended',unAcc=()=>S.accMode==='unattended';
@@ -1869,7 +1871,7 @@ function loadState() {
     const choices={arch:['amd64','x86','arm64','amd64,x86,arm64'],os:Object.keys(OSL),ui:LANGS,loc:LANGS,kbd:Object.values(KBD),geo:Object.keys(GEO),tz:TZ,edition:[...Object.keys(KEYS),'Ninguna'],disk:['ask','wipe']};
     for(const [k,options] of Object.entries(choices))if(options.includes(old[k]))next[k]=old[k];
     for(const k of ['langMode','edMode','accMode'])if(['interactive','unattended'].includes(old[k]))next[k]=old[k];
-    for(const k of ['nro','hide','eula','pw64','noexp','autologon','hidePS'])if(typeof old[k]==='boolean')next[k]=old[k];
+    for(const k of ['nro','hide','eula','pw64','noexp','copyProfile','autologon','hidePS'])if(typeof old[k]==='boolean')next[k]=old[k];
     for(const k of ['img','comp','ps','fl'])if(typeof old[k]==='string'&&byteLength(old[k])<=LIMIT.script)next[k]=old[k];
     next.needsKey=old.needsKey===true||(typeof old.key==='string'&&!!old.key.trim());
     if(Array.isArray(old.acc))next.acc=DEF.acc.map((base,i)=>{const a=old.acc[i];return a&&typeof a==='object'?{n:typeof a.n==='string'?a.n.slice(0,256):'',d:typeof a.d==='string'?a.d.slice(0,256):'',p:'',g:['Administrators','Users'].includes(a.g)?a.g:base.g,blank:a.blank===true&&!a.p}:{...base};});
@@ -1979,7 +1981,7 @@ function gen() {
   const oobe=s.hide?'<OOBE><HideEULAPage>'+s.eula+'</HideEULAPage><HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>'+(unAcc()?'<HideOnlineAccountScreens>true</HideOnlineAccountScreens><HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>':'')+'</OOBE>':'';
   let xml='<?xml version="1.0" encoding="utf-8"?>\n<unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n<!-- WiOS Autounattend Generator '+VERSION+' -->\n'+
     P('windowsPE',a=>C('Microsoft-Windows-International-Core-WinPE',a,(unLang()?`<SetupUILanguage><UILanguage>${E(s.ui)}</UILanguage></SetupUILanguage>`+intl:''))+C('Microsoft-Windows-Setup',a,disk+rs(pe.map(p=>'reg.exe add "HKLM\\SYSTEM\\Setup\\LabConfig" /v '+p.regValue+' /t REG_DWORD /d 1 /f'),pe.map(p=>p.name))+`<UserData>${key?'<ProductKey><Key>'+E(key)+'</Key></ProductKey>':''}<AcceptEula>${s.eula}</AcceptEula></UserData>`))+
-    P('specialize',a=>C('Microsoft-Windows-International-Core',a,(unLang()?intl+`<GeoID>${GEO[s.geo]}</GeoID>`:''))+C('Microsoft-Windows-Shell-Setup',a,`<ComputerName>${E(s.comp.trim()||'*')}</ComputerName>${unLang()?'<TimeZone>'+E(s.tz)+'</TimeZone>':''}`+(key?'<ProductKey>'+E(key)+'</ProductKey>':''))+C('Microsoft-Windows-Deployment',a,rs(sp)))+
+    P('specialize',a=>C('Microsoft-Windows-International-Core',a,(unLang()?intl+`<GeoID>${GEO[s.geo]}</GeoID>`:''))+C('Microsoft-Windows-Shell-Setup',a,`<ComputerName>${E(s.comp.trim()||'*')}</ComputerName>${s.copyProfile?'<CopyProfile>true</CopyProfile>':''}${unLang()?'<TimeZone>'+E(s.tz)+'</TimeZone>':''}`+(key?'<ProductKey>'+E(key)+'</ProductKey>':''))+C('Microsoft-Windows-Deployment',a,rs(sp)))+
     P('oobeSystem',a=>C('Microsoft-Windows-International-Core',a,intl)+C('Microsoft-Windows-Shell-Setup',a,oobe+accountXML));
   if(F.length)xml+='<Extensions xmlns="https://wios.local/unattend-extensions"><ExtractScript>'+E(crlf(EXTRACT_SCRIPT))+'</ExtractScript>'+F.map(([name,content])=>'<File path="%WINDIR%\\Setup\\Scripts\\'+E(name)+'">'+E(content)+'</File>').join('')+'</Extensions>';
   xml+='</unattend>\n';
@@ -1999,7 +2001,7 @@ ${unLang()?`<div class="formgrid">${fld('ui',T('uiLang'),'sel',LANGS,T('uiLangHi
 ${unEd()?`<div class="formgrid">${fld('edition',T('genKey'),'sel',[...Object.keys(KEYS),'Ninguna'])}${fld('key',T('ownKey'),'text')}${fld('img',T('imgName'),'text',0,T('imgHint'))}${fld('disk',T('disk'),'sel',{[T('diskAsk')]:'ask',[T('diskWipe')]:'wipe'})}</div>
 <div class="riskline">${E(T('wipeRisk'))}</div>`:info(T('edInfo'))}
 <div class="subhead">${E(T('subAcc'))}</div>${seg('accMode',T('subAcc'),T('accSub'))}
-${unAcc()?`<p class="footnote">${E(T('accNote'))}</p><div class="formgrid">${S.acc.map((a,i)=>`<div class="field"><label>${E(T('account'))} ${i+1}</label><input class="control" aria-label="${E(T('account'))} ${i+1}" data-a="${i}.n" placeholder="${E(T('phUser'))}" maxlength="20" autocomplete="off"><input class="control" aria-label="${E(T('phDisplay'))} ${i+1}" data-a="${i}.d" placeholder="${E(T('phDisplay'))}" maxlength="256" style="margin-top:4px"><input class="control" type="password" aria-label="${E(T('phPass'))} ${i+1}" data-a="${i}.p" placeholder="${E(T('phPass'))}" autocomplete="new-password" maxlength="127" style="margin-top:4px"><label class="account-blank"><input type="checkbox" data-a="${i}.blank"> ${E(T('allowBlank'))}</label><select class="control" aria-label="Group ${i+1}" data-a="${i}.g" style="margin-top:4px"><option>Administrators</option><option>Users</option></select></div>`).join('')}</div>${chk('autologon',T('autologon'),T('autologonDesc'))}${chk('pw64',T('pw64'),T('pw64Desc'))}`:info(T('accInfo'))}${chk('noexp',T('noexp'),T('noexpDesc'))}
+${unAcc()?`<p class="footnote">${E(T('accNote'))}</p><div class="formgrid">${S.acc.map((a,i)=>`<div class="field"><label>${E(T('account'))} ${i+1}</label><input class="control" aria-label="${E(T('account'))} ${i+1}" data-a="${i}.n" placeholder="${E(T('phUser'))}" maxlength="20" autocomplete="off"><input class="control" aria-label="${E(T('phDisplay'))} ${i+1}" data-a="${i}.d" placeholder="${E(T('phDisplay'))}" maxlength="256" style="margin-top:4px"><input class="control" type="password" aria-label="${E(T('phPass'))} ${i+1}" data-a="${i}.p" placeholder="${E(T('phPass'))}" autocomplete="new-password" maxlength="127" style="margin-top:4px"><label class="account-blank"><input type="checkbox" data-a="${i}.blank"> ${E(T('allowBlank'))}</label><select class="control" aria-label="Group ${i+1}" data-a="${i}.g" style="margin-top:4px"><option>Administrators</option><option>Users</option></select></div>`).join('')}</div>${chk('autologon',T('autologon'),T('autologonDesc'))}${chk('pw64',T('pw64'),T('pw64Desc'))}`:info(T('accInfo'))}${chk('noexp',T('noexp'),T('noexpDesc'))}${chk('copyProfile',T('copyProfile'),T('copyProfileDesc'))}
 <div class="subhead">${E(T('subOobe'))}</div>${chk('eula',T('eula'),T('eulaDesc'))}${chk('hide',T('hideOobe'),unAcc()?T('hideOobeUn'):T('hideOobeInt'))}${chk('nro',T('nro'),T('nroDesc'))}${chk('hidePS',T('hidePS'),T('hidePSDesc'))}
 <div class="subhead">${E(T('subHw'))}</div><div class="riskline">${E(T('hwRisk'))}</div><div class="formgrid">${pe.map(x=>`<label class="checkrow" style="margin:0"><input type="checkbox" data-s="${x.id}"><div><b>${E(TNAME(x))}</b><span>${E(TRISK(x))}</span></div></label>`).join('')}</div>
 <div class="subhead">${E(T('subBloat'))}</div><div class="formgrid">${BL.map(([l,p])=>`<label class="checkrow" style="margin:0"><input type="checkbox" data-b="${p}"><div><b>${E(TBL(l))}</b></div></label>`).join('')}</div>
@@ -2102,6 +2104,7 @@ function validate(g=gen()) {
   if(unAcc()&&!accounts.length)w.push('No hay cuentas locales configuradas.');
   if(accounts.some(a=>a.p))w.push(S.pw64?'Base64 es reversible. Protege y retira el XML y el USB una vez terminado el despliegue.':'Las contraseñas se exportarán en texto claro. Protege el XML y el USB.');
   if(S.noexp)w.push('Se desactivará la caducidad de contraseñas para todas las cuentas locales.');
+  if(S.copyProfile)w.push('CopyProfile=true está activado: úsalo solo en imágenes capturadas tras Modo Auditoría/Sysprep.');
   if(g.firstLogon&&!autoLogon())w.push('Las tareas del primer inicio requieren iniciar sesión con una cuenta administradora.');
   if(S.ps.trim()||S.fl.trim())w.push('Los scripts propios se ejecutan con permisos elevados. Usa exit 1 (PowerShell) o exit /b 1 (CMD) si detectan un fallo; la salida se guarda en WiOS.log.');
   if(S.hidePS&&(S.ps.trim()||Object.values(S.bloat).some(Boolean)))w.push('PowerShell se ejecutará oculto. Los scripts no deben solicitar datos ni mostrar diálogos.');
@@ -2129,6 +2132,7 @@ function validate(g=gen()) {
     .replace('Base64 es reversible. Protege y retira el XML y el USB una vez terminado el despliegue.','Base64 is reversible. Protect and remove the XML and USB once deployment finishes.')
     .replace('Las contraseñas se exportarán en texto claro. Protege el XML y el USB.','Passwords will be exported in plain text. Protect the XML and USB.')
     .replace('Se desactivará la caducidad de contraseñas para todas las cuentas locales.','Password expiration will be disabled for all local accounts.')
+    .replace('CopyProfile=true está activado: úsalo solo en imágenes capturadas tras Modo Auditoría/Sysprep.','CopyProfile=true is enabled: use only on images captured after Audit Mode/Sysprep.')
     .replace('Las tareas del primer inicio requieren iniciar sesión con una cuenta administradora.','First-logon tasks require signing in with an administrator account.')
     .replace('BypassNRO depende de la compilación de Windows; no garantiza una instalación sin conexión.','BypassNRO depends on the Windows build; offline setup is not guaranteed.')
     .replace('La licencia requerirá aceptación durante la instalación.','The license agreement will require acceptance during Setup.')
