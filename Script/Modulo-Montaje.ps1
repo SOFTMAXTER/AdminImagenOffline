@@ -528,20 +528,101 @@ function Get-AIOOutputSnapshot {
 }
 
 function Publish-AIOVerifiedFile {
-    param([string]$Pending,[string]$Destination,$Previous)
+    param(
+        [string]$Pending,
+        [string]$Destination,
+        $Previous,
+        [int]$MaxAttempts = 6,
+        [int]$BaseDelayMs = 400
+    )
+    $MaxAttempts = [Math]::Max(1, $MaxAttempts)
+    $BaseDelayMs = [Math]::Max(50, $BaseDelayMs)
+
+    $classifyLockError = {
+        param($Exception)
+        $inner = $Exception
+        while ($inner -is [System.Management.Automation.MethodInvocationException] -and $inner.InnerException) {
+            $inner = $inner.InnerException
+        }
+        $isSharingLock = ($inner -is [System.IO.IOException]) -and (
+            $inner.HResult -eq -2147024864 -or
+            $inner.HResult -eq -2147024863 -or
+            $inner.Message -match 'being used by another process|siendo utilizado en otro proceso|sharing violation|infracci[oó]n de uso compartido'
+        )
+        $isTransientAccess = ($inner -is [System.UnauthorizedAccessException])
+        return [pscustomobject]@{
+            Inner             = $inner
+            IsSharingLock     = $isSharingLock
+            IsTransientAccess = $isTransientAccess
+        }
+    }
+
     if ($null -eq $Previous) {
-        [IO.File]::Move($Pending,$Destination)
+        for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+            try {
+                [IO.File]::Move($Pending, $Destination)
+                return
+            } catch {
+                $errInfo = & $classifyLockError $_.Exception
+                if (($errInfo.IsSharingLock -or $errInfo.IsTransientAccess) -and $attempt -lt $MaxAttempts) {
+                    [GC]::Collect()
+                    [GC]::WaitForPendingFinalizers()
+                    Start-Sleep -Milliseconds ($BaseDelayMs * $attempt)
+                    continue
+                }
+                if ($errInfo.IsSharingLock) {
+                    throw (Get-AIOString 'montaje.err_publish_in_use' -FormatArgs @($Destination))
+                }
+                throw $errInfo.Inner
+            }
+        }
         return
     }
-    $current = Get-AIOOutputSnapshot $Destination
-    if (-not $current -or $current.Id -ne $Previous.Id -or $current.Size -ne $Previous.Size -or $current.Written -ne $Previous.Written) {
-        throw (Get-AIOString 'errors.e115' -FormatArgs @($Destination))
-    }
+
     # Todos los archivos estan en el mismo volumen. Conservar el respaldo hasta completar Replace.
     $backup = "$Pending.anterior"
-    [IO.File]::Replace($Pending,$Destination,$backup)
-    try { Remove-Item -LiteralPath $backup -Force -ErrorAction Stop }
-    catch { Write-AIOWrappedWarning (Get-AIOString 'montaje.backup_kept' $backup) }
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        $current = Get-AIOOutputSnapshot $Destination
+        if (-not $current -or $current.Id -ne $Previous.Id -or $current.Size -ne $Previous.Size -or $current.Written -ne $Previous.Written) {
+            throw (Get-AIOString 'errors.e115' -FormatArgs @($Destination))
+        }
+        try {
+            [IO.File]::Replace($Pending, $Destination, $backup)
+            break
+        } catch {
+            $errInfo = & $classifyLockError $_.Exception
+            if (($errInfo.IsSharingLock -or $errInfo.IsTransientAccess) -and $attempt -lt $MaxAttempts) {
+                [GC]::Collect()
+                [GC]::WaitForPendingFinalizers()
+                Start-Sleep -Milliseconds ($BaseDelayMs * $attempt)
+                continue
+            }
+            if ($errInfo.IsSharingLock) {
+                throw (Get-AIOString 'montaje.err_publish_in_use' -FormatArgs @($Destination))
+            }
+            throw $errInfo.Inner
+        }
+    }
+
+    $backupRemoved = $false
+    for ($rmAttempt = 1; $rmAttempt -le 3; $rmAttempt++) {
+        try {
+            if (-not (Test-Path -LiteralPath $backup)) {
+                $backupRemoved = $true
+                break
+            }
+            Remove-Item -LiteralPath $backup -Force -ErrorAction Stop
+            $backupRemoved = $true
+            break
+        } catch {
+            if ($rmAttempt -lt 3) {
+                Start-Sleep -Milliseconds (300 * $rmAttempt)
+            }
+        }
+    }
+    if (-not $backupRemoved) {
+        Write-AIOWrappedWarning (Get-AIOString 'montaje.backup_kept' $backup)
+    }
 }
 
 function Get-AIOVerifiedVhdDisk {
@@ -574,6 +655,17 @@ function Restore-AIOVhdSession {
     if (-not (Test-Path -LiteralPath $record -PathType Leaf)) { return }
     try {
         $saved = Get-Content -LiteralPath $record -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $saved -or [string]::IsNullOrWhiteSpace([string]$saved.Path) -or -not (Test-Path -LiteralPath $saved.Path -PathType Leaf)) {
+            Remove-Item -LiteralPath $record -Force -ErrorAction SilentlyContinue
+            Write-Log -LogLevel INFO -Message "Sesion VHD previa descartada (archivo VHD ausente): $($saved.Path)."
+            return
+        }
+        $vhdProbe = Get-VHD -Path $saved.Path -ErrorAction Stop
+        if (-not $vhdProbe.Attached) {
+            Remove-Item -LiteralPath $record -Force -ErrorAction SilentlyContinue
+            Write-Log -LogLevel INFO -Message "Sesion VHD previa descartada (VHD ya desconectado): $($saved.Path)."
+            return
+        }
         $disk = Get-AIOVerifiedVhdDisk $saved.Path
         $part = Get-AIOVerifiedVhdPartition $disk $saved.Partition
         if ($saved.FileId -ne (Get-AIOFileIdentity $saved.Path).Id -or $saved.DiskId -ne $disk.UniqueId -or
@@ -585,7 +677,11 @@ function Restore-AIOVhdSession {
         $Script:MOUNT_DIR = "$($part.DriveLetter):\"
         $Script:IMAGE_MOUNTED = 2
         Write-Log -LogLevel INFO -Message "Sesion VHD verificada: $($saved.Path) en $Script:MOUNT_DIR."
-    } catch { Write-AIOWrappedWarning (Get-AIOString 'montaje.vhd_session_unrecovered' $_.Exception.Message) }
+    } catch {
+        $warnMsg = Get-AIOString 'montaje.vhd_session_unrecovered' $_.Exception.Message
+        Write-Log -LogLevel WARN -Message $warnMsg
+        Write-AIOWrappedWarning $warnMsg
+    }
 }
 
 function Select-WindowsMediaSource {

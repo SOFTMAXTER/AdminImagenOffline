@@ -205,13 +205,90 @@ function Assert-AIODeployNotCancelled {
     }
 }
 
+function Assert-AIODeployVhdTargetWritable {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+
+    if (Get-Command 'Get-VHD' -ErrorAction SilentlyContinue) {
+        try {
+            $existingVhd = Get-VHD -Path $Path -ErrorAction SilentlyContinue
+            if ($existingVhd -and $existingVhd.Attached) {
+                throw (Get-AIOString 'deployvhd.err_vhd_attached' -FormatArgs @($Path))
+            }
+        } catch {
+            if ($_.Exception.Message -eq (Get-AIOString 'deployvhd.err_vhd_attached' -FormatArgs @($Path))) {
+                throw
+            }
+        }
+    }
+
+    $stream = $null
+    try {
+        $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    } catch {
+        $inner = $_.Exception
+        while ($inner -is [System.Management.Automation.MethodInvocationException] -and $inner.InnerException) {
+            $inner = $inner.InnerException
+        }
+        $isSharingLock = ($inner -is [System.IO.IOException]) -and (
+            $inner.HResult -eq -2147024864 -or
+            $inner.HResult -eq -2147024863 -or
+            $inner.Message -match 'being used by another process|siendo utilizado en otro proceso|sharing violation|infracci[oó]n de uso compartido'
+        )
+        if ($isSharingLock) {
+            throw (Get-AIOString 'deployvhd.err_vhd_in_use' -FormatArgs @($Path))
+        }
+        if ($inner -is [System.UnauthorizedAccessException]) {
+            throw (Get-AIOString 'deployvhd.err_vhd_access_denied' -FormatArgs @($Path, $inner.Message))
+        }
+        throw $inner
+    } finally {
+        if ($stream) { $stream.Dispose() }
+    }
+}
+
+function Wait-AIODeployVhdReleased {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [int]$TimeoutSeconds = 10
+    )
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $hasGetVhd = [bool](Get-Command 'Get-VHD' -ErrorAction SilentlyContinue)
+    $deadline = [DateTime]::UtcNow.AddSeconds([Math]::Max(1, $TimeoutSeconds))
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $stillAttached = $false
+        if ($hasGetVhd) {
+            try {
+                $vhdInfo = Get-VHD -Path $Path -ErrorAction SilentlyContinue
+                if ($vhdInfo -and $vhdInfo.Attached) { $stillAttached = $true }
+            } catch { }
+        }
+        if (-not $stillAttached) {
+            $probe = $null
+            try {
+                $probe = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+                return
+            } catch {
+            } finally {
+                if ($probe) { $probe.Dispose() }
+            }
+        }
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
+        Start-Sleep -Milliseconds 400
+    }
+}
+
 function Remove-AIODeployPartialVhd {
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return }
     $vhd = Get-VHD -Path $Path -ErrorAction Stop
     if ($vhd.Attached) {
         Dismount-VHD -Path $Path -ErrorAction Stop
+        Wait-AIODeployVhdReleased -Path $Path -TimeoutSeconds 6
         $vhd = Get-VHD -Path $Path -ErrorAction Stop
+    } else {
+        Wait-AIODeployVhdReleased -Path $Path -TimeoutSeconds 3
     }
     if ($vhd.Attached) { throw (Get-AIOString 'errors.e085' -FormatArgs @($Path)) }
     Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
@@ -944,11 +1021,17 @@ public sealed class AIODeployNativeReader : IDisposable {
                 if ($extension -notin @('.vhd','.vhdx')) { throw (Get-AIOString 'errors.e113') }
                 $previousVhd = Get-AIOOutputSnapshot $finalVhd
                 if ($previousVhd) {
+                    Assert-AIODeployVhdTargetWritable -Path $finalVhd
+                    $previousVhd = Get-AIOOutputSnapshot $finalVhd
                     if ([System.Windows.Forms.MessageBox]::Show((Get-AIOString 'deployvhd.confirm_replace_vhd' $finalVhd),
                         (Get-AIOString 'deployvhd.title_confirm_replace'),'YesNo','Warning') -ne 'Yes') { return }
                 }
                 $vhdStagingPath = Join-Path ([IO.Path]::GetDirectoryName($finalVhd)) ('.despliegue-' + [Guid]::NewGuid().ToString('N'))
-            } catch { [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,(Get-AIOString 'deployvhd.title_vhd_dest')); return }
+            } catch {
+                Write-Log -LogLevel WARN -Message "DEPLOY: Destino VHD no valido o bloqueado: $($_.Exception.Message)"
+                [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message,(Get-AIOString 'deployvhd.title_vhd_dest'))
+                return
+            }
         } else {
             try {
                 $selectedDisk = $cmbDisks.Tag[$cmbDisks.SelectedIndex]
@@ -1317,7 +1400,9 @@ public sealed class AIODeployNativeReader : IDisposable {
                 $lblStatus.Text = Get-AIOString 'deployvhd.status_dismount_vhd'
                 $form.Refresh()
                 Dismount-VHD -Path $vhdPath -ErrorAction Stop
+                Wait-AIODeployVhdReleased -Path $vhdPath -TimeoutSeconds 10
                 if (-not (Test-VHD -Path $vhdPath -ErrorAction Stop)) { throw (Get-AIOString 'errors.e173') }
+                Wait-AIODeployVhdReleased -Path $vhdPath -TimeoutSeconds 6
                 & $CheckDeployCancellation
                 $btnCancel.Enabled = $false
                 Publish-AIOVerifiedFile $vhdPath $finalVhd $previousVhd

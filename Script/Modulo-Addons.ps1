@@ -274,15 +274,169 @@ function Get-AIODeltaTree {
     }
 }
 
+function Grant-AIODeltaScratchAccess {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.IO.FileSystemInfo]$Item
+    )
+
+    if (-not $Item.Exists) { return }
+    if ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return }
+
+    if (Get-Command -Name 'Enable-Privileges' -ErrorAction SilentlyContinue) {
+        try { Enable-Privileges } catch {}
+    }
+
+    $isDir = ($Item -is [System.IO.DirectoryInfo])
+    $useAclExtensions = [bool]('System.IO.FileSystemAclExtensions' -as [type])
+    $adminSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null)
+    $currentSid = ([System.Security.Principal.WindowsIdentity]::GetCurrent()).User
+
+    foreach ($ownerSid in @($adminSid, $currentSid)) {
+        if ($null -eq $ownerSid) { continue }
+        try {
+            $ownerSec = if ($isDir) { New-Object System.Security.AccessControl.DirectorySecurity } else { New-Object System.Security.AccessControl.FileSecurity }
+            $ownerSec.SetOwner($ownerSid)
+            if ($useAclExtensions) {
+                if ($isDir) { [System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.DirectoryInfo]$Item, $ownerSec) }
+                else        { [System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.FileInfo]$Item, $ownerSec) }
+            } else {
+                $Item.SetAccessControl($ownerSec)
+            }
+            break
+        } catch {}
+    }
+
+    try {
+        $acl = if ($useAclExtensions) {
+            if ($isDir) { [System.IO.FileSystemAclExtensions]::GetAccessControl([System.IO.DirectoryInfo]$Item, [System.Security.AccessControl.AccessControlSections]::Access) }
+            else        { [System.IO.FileSystemAclExtensions]::GetAccessControl([System.IO.FileInfo]$Item, [System.Security.AccessControl.AccessControlSections]::Access) }
+        } else {
+            $Item.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
+        }
+        foreach ($rule in @($acl.GetAccessRules($true, $false, [System.Security.Principal.SecurityIdentifier]))) {
+            if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Deny) {
+                [void]$acl.RemoveAccessRuleSpecific($rule)
+            }
+        }
+        $targetSids = if ($null -ne $currentSid -and $currentSid -ne $adminSid) { @($adminSid, $currentSid) } else { @($adminSid) }
+        foreach ($allowSid in $targetSids) {
+            $allowRule = if ($isDir) {
+                New-Object System.Security.AccessControl.FileSystemAccessRule(
+                    $allowSid,
+                    [System.Security.AccessControl.FileSystemRights]::FullControl,
+                    [System.Security.AccessControl.InheritanceFlags]::None,
+                    [System.Security.AccessControl.PropagationFlags]::None,
+                    [System.Security.AccessControl.AccessControlType]::Allow
+                )
+            } else {
+                New-Object System.Security.AccessControl.FileSystemAccessRule(
+                    $allowSid,
+                    [System.Security.AccessControl.FileSystemRights]::FullControl,
+                    [System.Security.AccessControl.AccessControlType]::Allow
+                )
+            }
+            $acl.AddAccessRule($allowRule)
+        }
+        if ($useAclExtensions) {
+            if ($isDir) { [System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.DirectoryInfo]$Item, $acl) }
+            else        { [System.IO.FileSystemAclExtensions]::SetAccessControl([System.IO.FileInfo]$Item, $acl) }
+        } else {
+            $Item.SetAccessControl($acl)
+        }
+    } catch {
+        # Best-effort: el llamador intentara la eliminacion y reportara si persiste el bloqueo.
+    }
+}
+
 function Remove-AIODeltaScratch {
     param([IO.DirectoryInfo]$Directory)
     # No seguir enlaces, incluso al retirar una extraccion fallida bajo Windows PowerShell 5.1.
-    foreach ($item in $Directory.GetFileSystemInfos()) {
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { $item.Delete(); continue }
-        if ($item -is [IO.DirectoryInfo]) { Remove-AIODeltaScratch $item }
-        else { $item.IsReadOnly = $false; $item.Delete() }
+    if ($null -eq $Directory -or -not $Directory.Exists) { return }
+    if ($Directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        try {
+            $Directory.Delete()
+        } catch {
+            $cleanLinkAttrs = $Directory.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+            if ($cleanLinkAttrs -ne $Directory.Attributes) { $Directory.Attributes = $cleanLinkAttrs }
+            $Directory.Delete()
+        }
+        return
     }
-    $Directory.Delete()
+
+    $isRetryableEx = {
+        param($ExceptionObject)
+        $ex = $ExceptionObject
+        while ($null -ne $ex) {
+            if ($ex -is [System.UnauthorizedAccessException] -or $ex -is [System.IO.IOException]) { return $true }
+            $ex = $ex.InnerException
+        }
+        return $false
+    }
+
+    try {
+        $children = @($Directory.GetFileSystemInfos())
+    } catch {
+        if (& $isRetryableEx $_.Exception) {
+            Grant-AIODeltaScratchAccess -Item $Directory
+            $children = @($Directory.GetFileSystemInfos())
+        } else {
+            throw
+        }
+    }
+
+    foreach ($item in $children) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            try {
+                $item.Delete()
+            } catch {
+                try {
+                    $cleanAttrs = $item.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+                    if ($cleanAttrs -ne $item.Attributes) { $item.Attributes = $cleanAttrs }
+                } catch {}
+                $item.Delete()
+            }
+            continue
+        }
+        if ($item -is [IO.DirectoryInfo]) {
+            Remove-AIODeltaScratch $item
+        } else {
+            try {
+                [IO.File]::SetAttributes($item.FullName, [IO.FileAttributes]::Normal)
+                $item.Delete()
+            } catch {
+                if (& $isRetryableEx $_.Exception) {
+                    Grant-AIODeltaScratchAccess -Item $item
+                    try { [IO.File]::SetAttributes($item.FullName, [IO.FileAttributes]::Normal) } catch {}
+                    Start-Sleep -Milliseconds 200
+                    $item.Delete()
+                } else {
+                    throw
+                }
+            }
+        }
+    }
+
+    $dirClearMask = -bnot ([IO.FileAttributes]::ReadOnly -bor [IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System)
+    try {
+        $cleanDirAttrs = $Directory.Attributes -band $dirClearMask
+        if ($cleanDirAttrs -ne $Directory.Attributes) { $Directory.Attributes = $cleanDirAttrs }
+        $Directory.Delete()
+    } catch {
+        if (& $isRetryableEx $_.Exception) {
+            Grant-AIODeltaScratchAccess -Item $Directory
+            try {
+                $Directory.Refresh()
+                $cleanDirAttrs = $Directory.Attributes -band $dirClearMask
+                if ($cleanDirAttrs -ne $Directory.Attributes) { $Directory.Attributes = $cleanDirAttrs }
+            } catch {}
+            Start-Sleep -Milliseconds 200
+            $Directory.Delete()
+        } else {
+            throw
+        }
+    }
 }
 
 function Assert-AIODeltaChecksums {
@@ -510,9 +664,12 @@ function Install-DeltaPackPackage {
         }
         if ($actions) { Invoke-DeltaPackActions -Actions $actions -Phase 'afterRegistry' }
     } finally {
-        if ($stage) {
+        if ($stage -and (Test-Path -LiteralPath $stage)) {
             try { Remove-AIODeltaScratch ([IO.DirectoryInfo]::new($stage)) }
-            catch { Write-Warning (Get-AIOString 'addons.warn_temp_extract' $stage $_.Exception.Message) }
+            catch {
+                Write-Log -LogLevel WARN -Message "DeltaPack: No se pudo limpiar temporal '$stage': $($_.Exception.Message)"
+                Write-Warning (Get-AIOString 'addons.warn_temp_extract' $stage $_.Exception.Message)
+            }
         }
     }
     $applied = @(
