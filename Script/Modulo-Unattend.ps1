@@ -321,7 +321,6 @@ function Show-Unattend-GUI {
     $chkPassExpire.AutoSize = $true
     $chkPassExpire.Checked  = $true
     $chkPassExpire.ForeColor = [System.Drawing.Color]::Cyan
-    $chkPassExpire.Enabled  = -not $chkInteractiveUser.Checked
     $grpUser.Controls.Add($chkPassExpire)
 
     $chkCopyProfile           = New-Object System.Windows.Forms.CheckBox
@@ -336,7 +335,6 @@ function Show-Unattend-GUI {
         $enabled = -not $chkInteractiveUser.Checked
         $txtUser.Enabled = $enabled
         $txtPass.Enabled = $enabled
-        $chkPassExpire.Enabled = $enabled
     })
 
     # ── Grupo: Preferencias de idioma y teclado ───────────────────────
@@ -690,7 +688,6 @@ function Show-Unattend-GUI {
         # --- FIX DE SEGURIDAD: Escapar caracteres especiales para XML y PowerShell ---
         $rawUser    = $txtUser.Text.Trim()
         $safeUser   = [System.Security.SecurityElement]::Escape($rawUser)
-        $safePsUser = [System.Security.SecurityElement]::Escape(($rawUser -replace "'", "''"))
         $safePass   = [System.Security.SecurityElement]::Escape($txtPass.Text)
         $rawPCName = $txtPCName.Text.Trim()
         if (-not [string]::IsNullOrWhiteSpace($rawPCName) -and $rawPCName -ne '*') {
@@ -901,11 +898,11 @@ $specializeDeployBlock
         $cmds.Add("<SynchronousCommand wcm:action=""add""><Order>$order</Order><CommandLine>cmd.exe /c reagentc /enable</CommandLine></SynchronousCommand>")
         $order++
 
-        # Deshabilitar caducidad de contraseña (Doble capa: Global + Usuario específico)
-        if (-not $isInteractive -and $chkPassExpire.Checked) {
-            $cmds.Add("<SynchronousCommand wcm:action=""add""><Order>$order</Order><CommandLine>net accounts /maxpwage:unlimited</CommandLine></SynchronousCommand>")
+        # Deshabilitar caducidad de contraseña (Doble capa: Directiva global + Todas las cuentas locales)
+        if ($chkPassExpire.Checked) {
+            $cmds.Add("<SynchronousCommand wcm:action=""add""><Order>$order</Order><CommandLine>net.exe accounts /maxpwage:unlimited</CommandLine></SynchronousCommand>")
             $order++
-            $cmds.Add("<SynchronousCommand wcm:action=""add""><Order>$order</Order><CommandLine>$psPrefix `"Set-LocalUser -Name '$safePsUser' -PasswordNeverExpires `$true`"</CommandLine></SynchronousCommand>")
+            $cmds.Add("<SynchronousCommand wcm:action=""add""><Order>$order</Order><CommandLine>$psPrefix `"Get-LocalUser | ForEach-Object { try { `$_ | Set-LocalUser -PasswordNeverExpires `$true -ErrorAction Stop } catch {} }`"</CommandLine></SynchronousCommand>")
             $order++
         }
 
@@ -987,7 +984,7 @@ $specializeDeployBlock
 </unattend>
 "@
         if (Get-Command -Name 'Write-Log' -ErrorAction SilentlyContinue) {
-            Write-Log -LogLevel INFO -Message "Unattend-GUI: Generando unattend.xml (Arch=$detectedArch | Interactive=$isInteractive | CopyProfile=$($chkCopyProfile.Checked))."
+            Write-Log -LogLevel INFO -Message "Unattend-GUI: Generando unattend.xml (Arch=$detectedArch | Interactive=$isInteractive | PassNeverExpires=$($chkPassExpire.Checked) | CopyProfile=$($chkCopyProfile.Checked))."
         }
         & $InjectXmlLogic -Content $xmlContent -Desc "XML Generado Localmente"
     })

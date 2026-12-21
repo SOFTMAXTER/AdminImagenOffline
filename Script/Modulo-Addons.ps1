@@ -236,6 +236,125 @@ function Get-DeltaPackManifest {
     return $manifest
 }
 
+function Initialize-AIOReparseTagNative {
+    if ('AIOReparseTagNative' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class AIOReparseTagNative {
+    public const uint IO_REPARSE_TAG_WOF = 0x80000017u;
+    private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010u;
+    private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400u;
+    private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct FILETIME {
+        public uint dwLowDateTime;
+        public uint dwHighDateTime;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WIN32_FIND_DATAW {
+        public uint dwFileAttributes;
+        public FILETIME ftCreationTime;
+        public FILETIME ftLastAccessTime;
+        public FILETIME ftLastWriteTime;
+        public uint nFileSizeHigh;
+        public uint nFileSizeLow;
+        public uint dwReserved0;
+        public uint dwReserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string cFileName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)]
+        public string cAlternateFileName;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "FindFirstFileW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    private static extern IntPtr FindFirstFileW(string lpFileName, out WIN32_FIND_DATAW lpFindFileData);
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    private static extern bool FindClose(IntPtr hFindFile);
+
+    public static bool TryGetFileReparseInfo(string path, out bool isDirectory, out bool isReparsePoint, out uint reparseTag) {
+        isDirectory = false;
+        isReparsePoint = false;
+        reparseTag = 0u;
+        if (string.IsNullOrWhiteSpace(path)) return false;
+
+        string queryPath = path.TrimEnd('\\', '/');
+        if (string.IsNullOrEmpty(queryPath)) return false;
+
+        if (queryPath.StartsWith(@"\\?\", StringComparison.Ordinal)) {
+            if (queryPath.IndexOf('*', 4) >= 0 || queryPath.IndexOf('?', 4) >= 0) return false;
+        } else {
+            if (queryPath.IndexOf('*') >= 0 || queryPath.IndexOf('?') >= 0) return false;
+            if (queryPath.Length >= 240) {
+                string normalized = queryPath.Replace('/', '\\');
+                if (normalized.Length >= 3 && normalized[1] == ':' && normalized[2] == '\\') {
+                    queryPath = @"\\?\" + normalized;
+                } else if (normalized.StartsWith(@"\\", StringComparison.Ordinal)) {
+                    queryPath = @"\\?\UNC\" + normalized.Substring(2);
+                }
+            }
+        }
+
+        WIN32_FIND_DATAW data;
+        IntPtr handle = FindFirstFileW(queryPath, out data);
+        if (handle == INVALID_HANDLE_VALUE) return false;
+        try {
+            isDirectory = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u;
+            isReparsePoint = (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u;
+            reparseTag = isReparsePoint ? data.dwReserved0 : 0u;
+            return true;
+        } finally {
+            FindClose(handle);
+        }
+    }
+
+    public static bool IsNonWofReparseTag(bool isDirectory, bool isReparsePoint, uint reparseTag) {
+        if (!isReparsePoint) return false;
+        if (isDirectory) return true;
+        return reparseTag != IO_REPARSE_TAG_WOF;
+    }
+}
+'@ -ErrorAction Stop
+}
+
+function Test-AIOIsNonWofReparsePoint {
+    param(
+        [Parameter(Mandatory=$true)][string]$Path,
+        [System.Nullable[System.IO.FileAttributes]]$Attributes = $null
+    )
+
+    if ($null -ne $Attributes) {
+        if (-not ($Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
+        if ($Attributes -band [System.IO.FileAttributes]::Directory) { return $true }
+    }
+
+    try {
+        Initialize-AIOReparseTagNative
+        [bool]$isDir = $false
+        [bool]$isReparse = $false
+        [uint32]$reparseTag = 0
+        if ([AIOReparseTagNative]::TryGetFileReparseInfo($Path, [ref]$isDir, [ref]$isReparse, [ref]$reparseTag)) {
+            if (-not $isReparse) {
+                # Si el llamador ya observo ReparsePoint, fallar cerrado ante desajuste TOCTOU.
+                return ($null -ne $Attributes)
+            }
+            return [AIOReparseTagNative]::IsNonWofReparseTag($isDir, $isReparse, $reparseTag)
+        }
+        if ($null -eq $Attributes) {
+            # Fallback para raices de unidad (ej. 'C:\') donde FindFirstFileW no consulta la raiz.
+            $fallbackAttrs = [System.IO.File]::GetAttributes($Path)
+            if (-not ($fallbackAttrs -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
+        }
+    } catch {
+        # Fail-closed: si no se puede leer el tag de reanalisis, bloquear por seguridad.
+    }
+    return $true
+}
+
 function Resolve-AIODeltaChild {
     param([string]$Root,[string]$Relative)
     if ([string]::IsNullOrWhiteSpace($Relative) -or $Relative -match '^[\\/]|[:*?"<>|\x00-\x1f]') {
@@ -256,7 +375,9 @@ function Resolve-AIODeltaChild {
         try { $attributes = [IO.File]::GetAttributes($current) }
         catch [System.IO.FileNotFoundException] { continue }
         catch [System.IO.DirectoryNotFoundException] { continue }
-        if ($attributes -band [IO.FileAttributes]::ReparsePoint) { throw (Get-AIOString 'errors.e563' -FormatArgs @($current)) }
+        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -and (Test-AIOIsNonWofReparsePoint -Path $current -Attributes $attributes)) {
+            throw (Get-AIOString 'errors.e563' -FormatArgs @($current))
+        }
     }
     return $current
 }
@@ -267,7 +388,9 @@ function Get-AIODeltaTree {
     $stack.Push([IO.DirectoryInfo]::new($Root))
     while ($stack.Count) {
         foreach ($entry in $stack.Pop().GetFileSystemInfos()) {
-            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw (Get-AIOString 'errors.e542' -FormatArgs @(($entry.FullName))) }
+            if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Test-AIOIsNonWofReparsePoint -Path $entry.FullName -Attributes $entry.Attributes)) {
+                throw (Get-AIOString 'errors.e542' -FormatArgs @(($entry.FullName)))
+            }
             $entry
             if ($entry -is [IO.DirectoryInfo]) { $stack.Push($entry) }
         }
@@ -492,6 +615,212 @@ function Invoke-DeltaPackDeletions {
     }
 }
 
+function Get-AIOValidatedEnvironmentPathAppend {
+    param(
+        [Parameter(Mandatory=$false)]$PhaseAfterRegistry
+    )
+
+    if ($null -eq $PhaseAfterRegistry) { return }
+
+    $hasProp = $false
+    $rawValue = $null
+    if ($PhaseAfterRegistry -is [System.Collections.IDictionary]) {
+        if ($PhaseAfterRegistry.Contains('environmentPathAppend')) {
+            $hasProp = $true
+            $rawValue = $PhaseAfterRegistry['environmentPathAppend']
+        }
+    } else {
+        $prop = $PhaseAfterRegistry.PSObject.Properties['environmentPathAppend']
+        if ($null -ne $prop) {
+            $hasProp = $true
+            $rawValue = $prop.Value
+        }
+    }
+    if (-not $hasProp) { return }
+
+    if ($null -eq $rawValue -or ($rawValue -is [string]) -or -not ($rawValue -is [System.Array] -or $rawValue -is [System.Collections.IList])) {
+        $typeName = if ($null -eq $rawValue) { 'null' } else { $rawValue.GetType().Name }
+        throw (Get-AIOString 'addons.dp_path_append_invalid' "array expected, got $typeName")
+    }
+
+    $validated = New-Object 'System.Collections.Generic.List[string]'
+    $idx = 0
+    foreach ($item in $rawValue) {
+        if ($null -eq $item -or -not ($item -is [string])) {
+            $itemType = if ($null -eq $item) { 'null' } else { $item.GetType().Name }
+            throw (Get-AIOString 'addons.dp_path_append_invalid' "index[$idx] (string expected, got $itemType)")
+        }
+        if ([string]::IsNullOrWhiteSpace($item)) {
+            throw (Get-AIOString 'addons.dp_path_append_invalid' "index[$idx] (empty)")
+        }
+        if ($item.IndexOf(';') -ge 0) {
+            throw (Get-AIOString 'addons.dp_path_append_invalid' "index[$idx] (contains ';')")
+        }
+        if ($item -match '[\x00-\x1f\x7f\p{Cc}]') {
+            throw (Get-AIOString 'addons.dp_path_append_invalid' "index[$idx] (control character)")
+        }
+        [void]$validated.Add($item.Trim())
+        $idx++
+    }
+
+    return $validated.ToArray()
+}
+
+function Get-DeltaPackActions {
+    param(
+        [Parameter(Mandatory=$true)][string]$ActionsPath
+    )
+
+    $actions = Get-Content -LiteralPath $ActionsPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    if (-not $actions.phases) { throw (Get-AIOString 'errors.e540') }
+
+    $afterWim = $null
+    if ($actions.phases.PSObject.Properties['afterWimBeforeRegistry']) {
+        $afterWim = $actions.phases.afterWimBeforeRegistry
+    }
+    if ($null -ne $afterWim -and $afterWim.PSObject.Properties['driverPackages']) {
+        $drivers = @($afterWim.driverPackages | Where-Object { $null -ne $_ })
+        foreach ($driver in $drivers) { $null = Resolve-AIODeltaChild $Script:MOUNT_DIR $driver.infPath }
+    }
+
+    $afterReg = $null
+    if ($actions.phases.PSObject.Properties['afterRegistry']) {
+        $afterReg = $actions.phases.afterRegistry
+    }
+    $null = @(Get-AIOValidatedEnvironmentPathAppend -PhaseAfterRegistry $afterReg)
+
+    return $actions
+}
+
+function Invoke-AIOOfflineEnvironmentPathAppend {
+    param(
+        [Parameter(Mandatory=$true)][AllowEmptyCollection()][object[]]$Entries,
+        [string]$EnvironmentKeyPath = '',
+        [Microsoft.Win32.RegistryKey]$BaseKey = $null,
+        [switch]$PassThru
+    )
+
+    # Validar entradas antes de tocar cualquier clave de registro.
+    $validatedEntries = @(Get-AIOValidatedEnvironmentPathAppend -PhaseAfterRegistry @{ environmentPathAppend = $Entries })
+    if ($validatedEntries.Count -eq 0) {
+        if ($PassThru) {
+            return [pscustomobject]@{ AddedCount = 0; AlreadyPresentCount = 0; Added = @(); Path = $null }
+        }
+        return
+    }
+
+    $isLocalMachine = ($null -eq $BaseKey)
+    $hive = if ($isLocalMachine) { [Microsoft.Win32.Registry]::LocalMachine } else { $BaseKey }
+
+    $subKeyPath = $EnvironmentKeyPath
+    if ([string]::IsNullOrWhiteSpace($subKeyPath)) {
+        $controlSet = Get-OfflineControlSet
+        $subKeyPath = "OfflineSystem\$controlSet\Control\Session Manager\Environment"
+    } else {
+        $subKeyPath = $subKeyPath -replace '^(HKEY_LOCAL_MACHINE|HKLM|Registry::HKEY_LOCAL_MACHINE|Registry::HKLM)[:\\]*', ''
+    }
+
+    $envKey = $null
+    try {
+        if ($isLocalMachine -and $subKeyPath -match '^(?i)OfflineSystem\\') {
+            $hiveCheck = $null
+            try {
+                $hiveCheck = $hive.OpenSubKey('OfflineSystem', $false)
+                if ($null -eq $hiveCheck) {
+                    throw "OfflineSystem hive is not mounted."
+                }
+            } finally {
+                if ($null -ne $hiveCheck) { $hiveCheck.Dispose() }
+            }
+        }
+
+        $rwRights = [System.Security.AccessControl.RegistryRights]::ReadKey -bor [System.Security.AccessControl.RegistryRights]::WriteKey
+        try {
+            $envKey = $hive.OpenSubKey($subKeyPath, $true)
+        } catch [System.UnauthorizedAccessException], [System.Security.SecurityException] {
+            if (-not $isLocalMachine) { throw }
+            Unlock-OfflineKey -KeyPath "HKLM:\$subKeyPath" -RequiredRights $rwRights
+            $envKey = $hive.OpenSubKey($subKeyPath, $true)
+        }
+
+        if ($null -eq $envKey) {
+            try {
+                $envKey = $hive.CreateSubKey($subKeyPath, $true)
+            } catch [System.UnauthorizedAccessException], [System.Security.SecurityException] {
+                if (-not $isLocalMachine) { throw }
+                Unlock-OfflineKey -KeyPath "HKLM:\$subKeyPath" -RequiredRights $rwRights
+                $envKey = $hive.CreateSubKey($subKeyPath, $true)
+            }
+        }
+
+        if ($null -eq $envKey) {
+            throw "Unable to open or create registry key '$subKeyPath'."
+        }
+
+        $rawExisting = $envKey.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $existingPath = if ($null -eq $rawExisting) {
+            ''
+        } elseif ($rawExisting -is [string[]]) {
+            ($rawExisting -join ';')
+        } else {
+            [string]$rawExisting
+        }
+
+        $existingSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        $preservedSegments = New-Object 'System.Collections.Generic.List[string]'
+
+        if (-not [string]::IsNullOrWhiteSpace($existingPath)) {
+            foreach ($rawSeg in ($existingPath -split ';')) {
+                $trimmed = $rawSeg.Trim()
+                if ([string]::IsNullOrEmpty($trimmed)) { continue }
+                [void]$preservedSegments.Add($trimmed)
+                $norm = $trimmed.TrimEnd('\', '/')
+                $cmpKey = if ([string]::IsNullOrEmpty($norm)) { $trimmed } else { $norm }
+                [void]$existingSet.Add($cmpKey)
+            }
+        }
+
+        $added = New-Object 'System.Collections.Generic.List[string]'
+        $alreadyPresent = 0
+        foreach ($segment in $validatedEntries) {
+            $norm = $segment.TrimEnd('\', '/')
+            $cmpKey = if ([string]::IsNullOrEmpty($norm)) { $segment } else { $norm }
+            if ($existingSet.Add($cmpKey)) {
+                [void]$added.Add($segment)
+            } else {
+                $alreadyPresent++
+            }
+        }
+
+        $finalPath = $existingPath
+        if ($added.Count -gt 0) {
+            $allSegments = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($seg in $preservedSegments) { [void]$allSegments.Add($seg) }
+            foreach ($seg in $added) { [void]$allSegments.Add($seg) }
+            $finalPath = ($allSegments.ToArray() -join ';')
+            $envKey.SetValue('Path', $finalPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
+            Write-Log -LogLevel ACTION -Message (Get-AIOString 'addons.dp_path_append_applied' $added.Count $alreadyPresent ($added.ToArray() -join '; '))
+        } else {
+            Write-Log -LogLevel INFO -Message (Get-AIOString 'addons.dp_path_append_unchanged' $alreadyPresent)
+        }
+
+        if ($PassThru) {
+            return [pscustomobject]@{
+                AddedCount          = $added.Count
+                AlreadyPresentCount = $alreadyPresent
+                Added               = @($added.ToArray())
+                Path                = $finalPath
+            }
+        }
+    } catch {
+        $errMsg = Get-AIOString 'addons.dp_path_append_failed' $_.Exception.Message
+        Write-Log -LogLevel ERROR -Message $errMsg
+        throw $errMsg
+    } finally {
+        if ($null -ne $envKey) { $envKey.Dispose() }
+    }
+}
+
 function Invoke-DeltaPackActions {
     param(
         [Parameter(Mandatory=$true)]$Actions,
@@ -545,6 +874,10 @@ function Invoke-DeltaPackActions {
         }
     }
     else {
+        $pathEntries = @(Get-AIOValidatedEnvironmentPathAppend -PhaseAfterRegistry $phaseData)
+        if ($pathEntries.Count -gt 0) {
+            Invoke-AIOOfflineEnvironmentPathAppend -Entries $pathEntries
+        }
         foreach ($task in $phaseData.scheduledTasks) {
             Write-Log -LogLevel INFO -Message "DeltaPackActions: Tarea programada pendiente de validacion post-arranque: $($task.taskFile)"
         }
@@ -582,6 +915,16 @@ function Install-DeltaPackPackage {
         Write-Log -LogLevel WARN -Message "DeltaPack [$fullName]: Build de captura ($($manifest.compatibility.buildNumber)) difiere del build de la imagen montada ($($regData.CurrentBuildNumber)). Continuando (politica declarada: '$($manifest.compatibility.policy)')."
     }
 
+    # --- Deteccion informativa de perfil 'runtime' y archivo auxiliar COMPONENTS ($SHIELDED intacto) ---
+    $captureProfileProp = $manifest.PSObject.Properties['captureProfile']
+    if ($null -ne $captureProfileProp -and ([string]$captureProfileProp.Value) -ieq 'runtime') {
+        Write-Log -LogLevel INFO -Message (Get-AIOString 'addons.dp_runtime_profile_info' $fullName)
+    }
+    $componentsProp = $manifest.outputs.PSObject.Properties['componentsRegFile']
+    if ($null -ne $componentsProp -and -not [string]::IsNullOrWhiteSpace([string]$componentsProp.Value)) {
+        Write-Log -LogLevel INFO -Message (Get-AIOString 'addons.dp_components_aux_note' $fullName ([string]$componentsProp.Value).Trim())
+    }
+
     $outputs = @{}
     foreach ($key in @('wimFile','regFile','actionsFile','deletionsFile','checksumsFile','artifactChecksumsFile')) {
         $relative = $manifest.outputs.$key
@@ -606,10 +949,11 @@ function Install-DeltaPackPackage {
     $actions = $null
     $drivers = @()
     if ($outputs.actionsFile) {
-        $actions = Get-Content -LiteralPath $outputs.actionsFile -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-        if (-not $actions.phases) { throw (Get-AIOString 'errors.e540') }
-        $drivers = @($actions.phases.afterWimBeforeRegistry.driverPackages | Where-Object { $null -ne $_ })
-        foreach ($driver in $drivers) { $null = Resolve-AIODeltaChild $Script:MOUNT_DIR $driver.infPath }
+        $actions = Get-DeltaPackActions -ActionsPath $outputs.actionsFile
+        if ($actions.phases.PSObject.Properties['afterWimBeforeRegistry'] -and $null -ne $actions.phases.afterWimBeforeRegistry -and
+            $actions.phases.afterWimBeforeRegistry.PSObject.Properties['driverPackages']) {
+            $drivers = @($actions.phases.afterWimBeforeRegistry.driverPackages | Where-Object { $null -ne $_ })
+        }
     }
     if (-not ($outputs.wimFile -or $outputs.regFile -or $outputs.actionsFile -or $outputs.deletionsFile)) {
         throw (Get-AIOString 'errors.e183')
@@ -720,7 +1064,7 @@ function Show-Addons-GUI {
         # Botón de Información / Ayuda
         $btnHelp = New-Object System.Windows.Forms.Button
         $btnHelp.Text = "?"
-        $btnHelp.Location = "630, 12"
+        $btnHelp.Location = "456, 12"
         $btnHelp.Size = "30, 30"
         $btnHelp.BackColor = [System.Drawing.Color]::DarkOrange
         $btnHelp.FlatStyle = "Flat"
@@ -729,11 +1073,19 @@ function Show-Addons-GUI {
 
         $btnAddFiles = New-Object System.Windows.Forms.Button
         $btnAddFiles.Text = Get-AIOString 'addons.btn_add'
-        $btnAddFiles.Location = "670, 12"
-        $btnAddFiles.Size = "240, 30"
+        $btnAddFiles.Location = "494, 12"
+        $btnAddFiles.Size = "200, 30"
         $btnAddFiles.BackColor = [System.Drawing.Color]::RoyalBlue
         $btnAddFiles.FlatStyle = "Flat"
         $form.Controls.Add($btnAddFiles)
+
+        $btnAddDeltaPack = New-Object System.Windows.Forms.Button
+        $btnAddDeltaPack.Text = Get-AIOString 'addons.btn_add_deltapack'
+        $btnAddDeltaPack.Location = "702, 12"
+        $btnAddDeltaPack.Size = "208, 30"
+        $btnAddDeltaPack.BackColor = [System.Drawing.Color]::Teal
+        $btnAddDeltaPack.FlatStyle = "Flat"
+        $form.Controls.Add($btnAddDeltaPack)
 
         # Label de advertencia de nomenclatura (Texto Rápido)
         $lblNomenclatura = New-Object System.Windows.Forms.Label
@@ -868,51 +1220,81 @@ function Show-Addons-GUI {
         })
 
         # --- EVENTOS ---
+        $addDeltaPackFolder = {
+            param([string]$PackageFolder)
+            try {
+                $dpManifest = Get-DeltaPackManifest -PackagePath $PackageFolder
+            } catch {
+                [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'addons.deltapack_invalid' $PackageFolder $_.Exception.Message), (Get-AIOString 'addons.deltapack_invalid_title'), 'OK', 'Error') | Out-Null
+                return 'Invalid'
+            }
+
+            $normFolder = $dpManifest._PackagePath.TrimEnd('\')
+            $yaAgregado = $lv.Items | Where-Object {
+                $_.Tag -is [pscustomobject] -and
+                $_.Tag.Kind -eq 'DeltaPack' -and
+                $_.Tag.Path.TrimEnd('\') -ieq $normFolder
+            }
+            if ($yaAgregado) { return 'Duplicate' }
+
+            $displayName = if ($dpManifest.outputs.wimFile) { $dpManifest.outputs.wimFile } else { "$($dpManifest.package.fullName).wim" }
+
+            $item = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'addons.state_pending')); $item.Name = 'PENDING'
+            $item.SubItems.Add($displayName) | Out-Null
+            $item.SubItems.Add("DELTAPACK") | Out-Null
+            $item.SubItems.Add($normFolder) | Out-Null
+            $item.ForeColor = $ColorEspera
+            $item.Tag = [pscustomobject]@{ Kind = 'DeltaPack'; Path = $normFolder }
+            $lv.Items.Add($item) | Out-Null
+            return 'Added'
+        }
+
         $btnAddFiles.Add_Click({
             $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'addons.filter_addons') -Multiselect -Owner $form
             if ($dlgRes.Accepted) {
                 $lv.BeginUpdate()
                 try {
                     foreach ($file in $dlgRes.Paths) {
-
-                            # --- Paquete DeltaPack Dual-Engine: se agrega seleccionando su manifest_*.json ---
-                            if ([System.IO.Path]::GetFileName($file) -match '^(?i)manifest_.*\.json$') {
-                                $packageFolder = Split-Path -LiteralPath $file -Parent
-                                try {
-                                    $dpManifest = Get-DeltaPackManifest -PackagePath $packageFolder
-                                } catch {
-                                    [System.Windows.Forms.MessageBox]::Show((Get-AIOString 'addons.deltapack_invalid' $packageFolder $_.Exception.Message), (Get-AIOString 'addons.deltapack_invalid_title'), 'OK', 'Error')
-                                    continue
-                                }
-
-                                $yaAgregado = $lv.Items | Where-Object { $_.Tag -is [pscustomobject] -and $_.Tag.Kind -eq 'DeltaPack' -and $_.Tag.Path -eq $packageFolder }
-                                if ($yaAgregado) { continue }
-
-                                $displayName = if ($dpManifest.outputs.wimFile) { $dpManifest.outputs.wimFile } else { "$($dpManifest.package.fullName).wim" }
-
-                                $item = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'addons.state_pending')); $item.Name = 'PENDING'
-                                $item.SubItems.Add($displayName) | Out-Null
-                                $item.SubItems.Add("DELTAPACK") | Out-Null
-                                $item.SubItems.Add($packageFolder) | Out-Null
-                                $item.ForeColor = $ColorEspera
-                                $item.Tag = [pscustomobject]@{ Kind = 'DeltaPack'; Path = $packageFolder }
-                                $lv.Items.Add($item) | Out-Null
-                                continue
-                            }
-
-                            # --- Addon suelto (.wim / .tpk / .bpk / .reg) ---
-                            $item = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'addons.state_pending')); $item.Name = 'PENDING'
-                            $item.SubItems.Add([System.IO.Path]::GetFileName($file)) | Out-Null
-                            $item.SubItems.Add([System.IO.Path]::GetExtension($file).ToUpper()) | Out-Null
-                            $item.SubItems.Add($file) | Out-Null
-                            $item.ForeColor = $ColorEspera
-                            $item.Tag = $file
-                            $lv.Items.Add($item) | Out-Null
-                        }
-                    } finally {
-                        $lv.EndUpdate()
+                        # --- Addon suelto (.wim / .tpk / .bpk / .reg) ---
+                        $item = New-Object System.Windows.Forms.ListViewItem((Get-AIOString 'addons.state_pending')); $item.Name = 'PENDING'
+                        $item.SubItems.Add([System.IO.Path]::GetFileName($file)) | Out-Null
+                        $item.SubItems.Add([System.IO.Path]::GetExtension($file).ToUpper()) | Out-Null
+                        $item.SubItems.Add($file) | Out-Null
+                        $item.ForeColor = $ColorEspera
+                        $item.Tag = $file
+                        $lv.Items.Add($item) | Out-Null
                     }
+                } finally {
+                    $lv.EndUpdate()
                 }
+            }
+        })
+
+        $btnAddDeltaPack.Add_Click({
+            $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'addons.filter_deltapack') -Multiselect -Owner $form
+            if (-not $dlgRes.Accepted) { return }
+
+            $addedCount = 0
+            $dupCount = 0
+            $lv.BeginUpdate()
+            try {
+                foreach ($file in $dlgRes.Paths) {
+                    $packageFolder = [System.IO.Path]::GetDirectoryName($file)
+                    $res = & $addDeltaPackFolder $packageFolder
+                    if ($res -eq 'Added') { $addedCount++ }
+                    elseif ($res -eq 'Duplicate') { $dupCount++ }
+                }
+            } finally {
+                $lv.EndUpdate()
+            }
+
+            if ($addedCount -gt 0) {
+                $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
+                $lblStatus.Text = Get-AIOString 'addons.deltapack_added_status' $addedCount
+            } elseif ($dupCount -gt 0) {
+                $lblStatus.ForeColor = [System.Drawing.Color]::Cyan
+                $lblStatus.Text = Get-AIOString 'addons.deltapack_already_queued_status'
+            }
         })
 
         $btnRemoveItem.Add_Click({
@@ -948,6 +1330,7 @@ function Show-Addons-GUI {
             $btnInstall.Enabled          = $false
             $btnRemoveItem.Enabled       = $false
             $btnAddFiles.Enabled         = $false
+            $btnAddDeltaPack.Enabled     = $false
             $btnCancel.Enabled           = $true
             $lblStatus.ForeColor         = [System.Drawing.Color]::Cyan
             $form.Cursor                 = [System.Windows.Forms.Cursors]::WaitCursor
@@ -1130,6 +1513,7 @@ function Show-Addons-GUI {
                 $btnInstall.Enabled          = $true
                 $btnRemoveItem.Enabled       = $true
                 $btnAddFiles.Enabled         = $true
+                $btnAddDeltaPack.Enabled     = $true
                 $btnCancel.Enabled           = $false
                 $lblStatus.ForeColor         = if ($cancelled) { [System.Drawing.Color]::Gold } else { [System.Drawing.Color]::Cyan }
                 $lblStatus.Text              = if ($cancelled) { Get-AIOString 'addons.status_cancelled' } else { Get-AIOString 'addons.status_done' }
@@ -1171,6 +1555,7 @@ function Show-Addons-GUI {
         $toolTip = if (Get-Command -Name 'New-AIOToolTip' -ErrorAction SilentlyContinue) { New-AIOToolTip } else { New-Object System.Windows.Forms.ToolTip }
         $toolTip.SetToolTip($btnHelp, (Get-AIOString 'tips.addons.btnHelp'))
         $toolTip.SetToolTip($btnAddFiles, (Get-AIOString 'tips.addons.btnAddFiles'))
+        $toolTip.SetToolTip($btnAddDeltaPack, (Get-AIOString 'tips.addons.btnAddDeltaPack'))
         $toolTip.SetToolTip($radX86, (Get-AIOString 'tips.addons.radArch'))
         $toolTip.SetToolTip($radX64, (Get-AIOString 'tips.addons.radArch'))
         $toolTip.SetToolTip($radArm64, (Get-AIOString 'tips.addons.radArch'))
