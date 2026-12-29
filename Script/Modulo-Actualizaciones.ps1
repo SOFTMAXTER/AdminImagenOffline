@@ -140,6 +140,11 @@ $script:AIOUpdateEmbeddedSsuPackages = @()
 $script:AIOUpdateWimlibPath = $null
 $script:AIOUpdateServicingBuildRelations = @{}
 $script:AIOUpdatePreflightContext = $null
+$script:AIOUpdatePreflightBackupSkipped = $false
+$script:AIOUpdatePreflightMediaRoot = $null
+$script:AIOUpdatePreflightIncludeSetupSurface = $false
+$script:AIOUpdateNonInteractive = $false
+$script:AIOUpdateSilentConsole = $false
 $script:AIOUpdateDependencyPlans = New-Object System.Collections.ArrayList
 $script:AIOUpdateExecutionPositionByContext = @{}
 $script:AIOUpdateLastDiagnosticPath = $null
@@ -664,49 +669,60 @@ function Get-AIOUpdateAdkInfo {
 
 function Initialize-AIOUpdateServicingEnvironment {
     [CmdletBinding()]
-    param()
+    param(
+        [switch]$SilentConsole
+    )
 
-    $adkInfo = Get-AIOUpdateAdkInfo
-    $systemVersion = Get-AIOUpdateExecutableVersion -Path $script:AIOUpdateSystemDismPath
-    $selectedPath = $script:AIOUpdateSystemDismPath
-    $selectedVersion = $systemVersion
-    $selectedSource = Get-AIOString 'actualizaciones.dism_source_system'
-
-    if ($adkInfo.DismPath) {
-        $preferAdk = -not (Test-Path -LiteralPath $selectedPath -PathType Leaf)
-        if (-not $preferAdk) {
-            if ($adkInfo.DismVersion -and $systemVersion) { $preferAdk = ($adkInfo.DismVersion -gt $systemVersion) }
-            elseif ($adkInfo.DismVersion -and -not $systemVersion) { $preferAdk = $true }
-        }
-        if ($preferAdk) {
-            $selectedPath = $adkInfo.DismPath
-            $selectedVersion = $adkInfo.DismVersion
-            $selectedSource = 'ADK'
-        }
+    $previousSilentConsole = [bool]$script:AIOUpdateSilentConsole
+    if ($SilentConsole) {
+        $script:AIOUpdateSilentConsole = $true
     }
+    try {
+        $adkInfo = Get-AIOUpdateAdkInfo
+        $systemVersion = Get-AIOUpdateExecutableVersion -Path $script:AIOUpdateSystemDismPath
+        $selectedPath = $script:AIOUpdateSystemDismPath
+        $selectedVersion = $systemVersion
+        $selectedSource = Get-AIOString 'actualizaciones.dism_source_system'
 
-    if (-not (Test-Path -LiteralPath $selectedPath -PathType Leaf)) {
-        throw (Get-AIOString 'errors.e448')
+        if ($adkInfo.DismPath) {
+            $preferAdk = -not (Test-Path -LiteralPath $selectedPath -PathType Leaf)
+            if (-not $preferAdk) {
+                if ($adkInfo.DismVersion -and $systemVersion) { $preferAdk = ($adkInfo.DismVersion -gt $systemVersion) }
+                elseif ($adkInfo.DismVersion -and -not $systemVersion) { $preferAdk = $true }
+            }
+            if ($preferAdk) {
+                $selectedPath = $adkInfo.DismPath
+                $selectedVersion = $adkInfo.DismVersion
+                $selectedSource = 'ADK'
+            }
+        }
+
+        if (-not (Test-Path -LiteralPath $selectedPath -PathType Leaf)) {
+            throw (Get-AIOString 'errors.e448')
+        }
+
+        $script:AIOUpdateDismPath = $selectedPath
+        $script:AIOUpdateDismSource = $selectedSource
+        $adkInfo.ActiveDismPath = $selectedPath
+        $adkInfo.ActiveDismVersion = $selectedVersion
+        $adkInfo.ActiveDismSource = $selectedSource
+        $script:AIOUpdateAdkInfo = $adkInfo
+
+        # /English no es compatible con /?. Una consulta de montajes es de solo
+        # lectura y devuelve la version nativa sin depender del idioma del host.
+        $probe = Invoke-AIOUpdateDism -Arguments @('/Get-MountedImageInfo') -Context 'Comprobar DISM activo' -SuccessCodes @(0) -Quiet
+        $nativeVersion = $null
+        foreach ($line in $probe.Output) { if ([string]$line -match '^Version:\s*(\d+\.\d+\.\d+\.\d+)') { $nativeVersion = [version]$Matches[1]; break } }
+        if (-not $nativeVersion) { throw (Get-AIOString 'errors.e479' -FormatArgs @(($probe.LogPath))) }
+        $adkInfo | Add-Member -NotePropertyName ExecutableFileVersion -NotePropertyValue $selectedVersion -Force
+        $adkInfo.ActiveDismVersion = $nativeVersion
+        $selectedVersion = $nativeVersion
+        Write-AIOUpdateLog -Level INFO -Message ("ADK detectado={0}; DISM activo={1} {2}; Ruta={3}." -f $adkInfo.Detected, $selectedSource, $selectedVersion, $selectedPath)
+        return $adkInfo
     }
-
-    $script:AIOUpdateDismPath = $selectedPath
-    $script:AIOUpdateDismSource = $selectedSource
-    $adkInfo.ActiveDismPath = $selectedPath
-    $adkInfo.ActiveDismVersion = $selectedVersion
-    $adkInfo.ActiveDismSource = $selectedSource
-    $script:AIOUpdateAdkInfo = $adkInfo
-
-    # /English no es compatible con /?. Una consulta de montajes es de solo
-    # lectura y devuelve la version nativa sin depender del idioma del host.
-    $probe = Invoke-AIOUpdateDism -Arguments @('/Get-MountedImageInfo') -Context 'Comprobar DISM activo' -SuccessCodes @(0) -Quiet
-    $nativeVersion = $null
-    foreach ($line in $probe.Output) { if ([string]$line -match '^Version:\s*(\d+\.\d+\.\d+\.\d+)') { $nativeVersion = [version]$Matches[1]; break } }
-    if (-not $nativeVersion) { throw (Get-AIOString 'errors.e479' -FormatArgs @(($probe.LogPath))) }
-    $adkInfo | Add-Member -NotePropertyName ExecutableFileVersion -NotePropertyValue $selectedVersion -Force
-    $adkInfo.ActiveDismVersion = $nativeVersion
-    $selectedVersion = $nativeVersion
-    Write-AIOUpdateLog -Level INFO -Message ("ADK detectado={0}; DISM activo={1} {2}; Ruta={3}." -f $adkInfo.Detected, $selectedSource, $selectedVersion, $selectedPath)
-    return $adkInfo
+    finally {
+        $script:AIOUpdateSilentConsole = $previousSilentConsole
+    }
 }
 
 function Show-AIOUpdateAdkStatus {
@@ -777,6 +793,8 @@ function Write-AIOUpdateWrappedHost {
         [switch]$NoAutoHang
     )
 
+    if ($script:AIOUpdateSilentConsole) { return }
+
     if (Get-Command -Name Write-AIOWrappedHost -ErrorAction SilentlyContinue) {
         Write-AIOWrappedHost @PSBoundParameters
         return
@@ -803,6 +821,8 @@ function Write-AIOUpdateWrappedWarning {
         [int]$MaxWidth = 0
     )
 
+    if ($script:AIOUpdateSilentConsole) { return }
+
     if (Get-Command -Name Write-AIOWrappedWarning -ErrorAction SilentlyContinue) {
         Write-AIOWrappedWarning @PSBoundParameters
         return
@@ -816,6 +836,7 @@ function Wait-AIOUpdateUser {
     param(
         [string]$Message = ''
     )
+    if ($script:AIOUpdateNonInteractive) { return }
     if ([string]::IsNullOrWhiteSpace($Message)) { $Message = Get-AIOString 'actualizaciones.press_enter_main' }
 
     try {
@@ -1290,7 +1311,8 @@ function Assert-AIOUpdateWorkspaceCapacity {
         [Parameter(Mandatory = $true)] [string]$MediaRoot,
         [Parameter(Mandatory = $true)] [string]$SessionRoot,
         [Parameter(Mandatory = $true)] [object[]]$Inventory,
-        [switch]$IncludeBootWim
+        [switch]$IncludeBootWim,
+        [switch]$SkipPreflightBackup
     )
 
     $spaceInsufficient = $false
@@ -1330,9 +1352,10 @@ function Assert-AIOUpdateWorkspaceCapacity {
 
         $drive = New-Object -TypeName System.IO.DriveInfo -ArgumentList $driveRoot
         $available = [int64]$drive.AvailableFreeSpace
+        $preflightSpaceNote = if ($SkipPreflightBackup) { ' Preflight=Skipped.' } else { '' }
         Write-AIOUpdateLog -Level INFO -Message (
-            "Preflight de espacio: requerido aprox. {0:N2} GB; disponible {1:N2} GB en {2}. WIM={3:N2} GB, paquetes={4:N2} GB." -f
-            ($required / 1GB), ($available / 1GB), $driveRoot, ($wimBytes / 1GB), ($packageBytes / 1GB)
+            "Preflight de espacio: requerido aprox. {0:N2} GB; disponible {1:N2} GB en {2}. WIM={3:N2} GB, paquetes={4:N2} GB.{5}" -f
+            ($required / 1GB), ($available / 1GB), $driveRoot, ($wimBytes / 1GB), ($packageBytes / 1GB), $preflightSpaceNote
         )
 
         if ($available -lt $required) {
@@ -1362,9 +1385,11 @@ function New-AIOUpdatePreflightBackup {
     $manifestPath = Join-Path $preflightRoot 'manifest.json'
     $incompletePath = Join-Path $preflightRoot 'BACKUP_INCOMPLETO.txt'
 
-    Write-Host "`n=======================================================" -ForegroundColor DarkCyan
-    Write-Host (Get-AIOString 'actualizaciones.preflight_title') -ForegroundColor Cyan
-    Write-Host "=======================================================" -ForegroundColor DarkCyan
+    if (-not $script:AIOUpdateSilentConsole) {
+        Write-Host "`n=======================================================" -ForegroundColor DarkCyan
+        Write-Host (Get-AIOString 'actualizaciones.preflight_title') -ForegroundColor Cyan
+        Write-Host "=======================================================" -ForegroundColor DarkCyan
+    }
 
     Initialize-AIOUpdateDirectory -Path $preflightRoot -Empty
     Initialize-AIOUpdateDirectory -Path $mirrorRoot
@@ -1409,7 +1434,9 @@ function New-AIOUpdatePreflightBackup {
     $criticalNames = @('sources\install.wim', 'sources\boot.wim')
     $position = 0
     $progPreflightAct = Get-AIOString 'actualizaciones.prog_preflight_act'
-    Write-Progress -Activity $progPreflightAct -Status (Get-AIOString 'actualizaciones.prog_preflight_status' 0 $files.Count 0) -PercentComplete 0
+    if (-not $script:AIOUpdateSilentConsole) {
+        Write-Progress -Activity $progPreflightAct -Status (Get-AIOString 'actualizaciones.prog_preflight_status' 0 $files.Count 0) -PercentComplete 0
+    }
 
     try {
         foreach ($file in $files) {
@@ -1418,18 +1445,20 @@ function New-AIOUpdatePreflightBackup {
             $destination = Join-Path $mirrorRoot $relative
             Initialize-AIOUpdateDirectory -Path (Split-Path -Parent $destination)
 
-            if ($relative -in $criticalNames) {
+            if ($relative -in $criticalNames -and -not $script:AIOUpdateSilentConsole) {
                 Write-Host (Get-AIOString 'actualizaciones.preflight_copying' $position $files.Count $relative) -ForegroundColor Gray
             }
 
             $copyResult = Copy-AIOUpdateFileVerified -Source $file.FullName -Destination $destination
             $sourceHash = [string]$copyResult.SHA256
-            if ($relative -in $criticalNames) {
+            if ($relative -in $criticalNames -and -not $script:AIOUpdateSilentConsole) {
                 Write-Host (Get-AIOString 'actualizaciones.preflight_sha_ok') -ForegroundColor DarkGray
             }
 
             $percent = if ($files.Count -gt 0) { [math]::Min(100, [math]::Floor(($position * 100.0) / $files.Count)) } else { 100 }
-            Write-Progress -Activity $progPreflightAct -Status (Get-AIOString 'actualizaciones.prog_preflight_status' $position $files.Count $percent) -PercentComplete $percent
+            if (-not $script:AIOUpdateSilentConsole) {
+                Write-Progress -Activity $progPreflightAct -Status (Get-AIOString 'actualizaciones.prog_preflight_status' $position $files.Count $percent) -PercentComplete $percent
+            }
 
             [void]$records.Add([pscustomobject]@{
                 RelativePath     = $relative
@@ -1440,7 +1469,9 @@ function New-AIOUpdatePreflightBackup {
         }
     }
     finally {
-        Write-Progress -Activity $progPreflightAct -Completed
+        if (-not $script:AIOUpdateSilentConsole) {
+            Write-Progress -Activity $progPreflightAct -Completed
+        }
     }
 
     $filesIndexSha256 = Get-AIOUpdateFilesIndexSha256 -Records ([object[]]$records.ToArray())
@@ -1612,6 +1643,165 @@ function Initialize-AIOUpdatePreflightRuntimeIndex {
     }
 }
 
+function Initialize-AIOUpdateMediaRuntimeIndex {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [string]$MediaRoot,
+        [switch]$IncludeSetupSurface
+    )
+
+    $script:AIOUpdatePreflightPathIndex = @{}
+    $script:AIOUpdatePreflightLocalesBySurface = @{
+        Sources = @{}
+        Boot    = @{}
+        EfiBoot = @{}
+    }
+    $script:AIOUpdateSessionCreatedPathIndex = @{}
+    $script:AIOUpdateSessionCreatedPathEvents = New-Object System.Collections.ArrayList
+    $script:AIOUpdateTrustedLocales = @{}
+
+    try {
+        $media = (Resolve-Path -LiteralPath $MediaRoot -ErrorAction Stop).Path.TrimEnd('\')
+        $files = @(Get-AIOUpdatePreflightBackupFiles -MediaRoot $media -IncludeSetupSurface:$IncludeSetupSurface)
+        foreach ($file in $files) {
+            $relative = $file.FullName.Substring($media.Length).TrimStart('\')
+            if ([string]::IsNullOrWhiteSpace($relative)) { continue }
+            $key = $relative.Replace('/', '\').TrimStart('\').ToLowerInvariant()
+            $script:AIOUpdatePreflightPathIndex[$key] = $true
+        }
+
+        $langIniPath = Join-Path $media 'sources\lang.ini'
+        $trustedLocales = @(
+            Get-AIOUpdateLocalesFromLangIniPath -Path $langIniPath |
+                ForEach-Object { ([string]$_).ToLowerInvariant() } |
+                Where-Object { $_ } |
+                Sort-Object -Unique
+        )
+        foreach ($locale in $trustedLocales) {
+            $script:AIOUpdateTrustedLocales[$locale] = $true
+        }
+
+        if ($trustedLocales.Count -gt 0) {
+            foreach ($surfaceName in @('Sources', 'Boot', 'EfiBoot')) {
+                $script:AIOUpdatePreflightLocalesBySurface[$surfaceName] = @{}
+                foreach ($locale in $trustedLocales) {
+                    $script:AIOUpdatePreflightLocalesBySurface[$surfaceName][$locale] = $true
+                }
+            }
+            Write-AIOUpdateLog -Level INFO -Message "Politica de idiomas confiable leida directamente de sources\lang.ini (sin respaldo Preflight): $($trustedLocales -join ', ')."
+        }
+        else {
+            foreach ($surface in @(
+                @{ Name = 'Sources'; Relative = 'sources' },
+                @{ Name = 'Boot';    Relative = 'boot' },
+                @{ Name = 'EfiBoot'; Relative = 'efi\microsoft\boot' }
+            )) {
+                $surfaceRoot = Join-Path $media $surface.Relative
+                if (-not (Test-Path -LiteralPath $surfaceRoot -PathType Container)) { continue }
+                foreach ($dir in @(Get-ChildItem -LiteralPath $surfaceRoot -Directory -Force -ErrorAction SilentlyContinue)) {
+                    if (Test-AIOUpdateValidLocaleDirectoryName -Name $dir.Name) {
+                        $localeKey = $dir.Name.ToLowerInvariant()
+                        $script:AIOUpdatePreflightLocalesBySurface[$surface.Name][$localeKey] = $true
+                        $script:AIOUpdateTrustedLocales[$localeKey] = $true
+                    }
+                }
+            }
+            if ($IncludeSetupSurface -and $script:AIOUpdateTrustedLocales.Count -eq 0) {
+                Write-AIOUpdateLog -Level WARN -Message "No se encontraron idiomas en sources\lang.ini ni en las superficies del medio '$media' en modo -SkipPreflightBackup."
+            }
+            elseif ($script:AIOUpdateTrustedLocales.Count -gt 0) {
+                Write-AIOUpdateLog -Level INFO -Message "Idiomas permitidos detectados directamente de las superficies del medio (sin respaldo Preflight): $(@($script:AIOUpdateTrustedLocales.Keys | Sort-Object) -join ', ')."
+            }
+        }
+    }
+    catch {
+        $script:AIOUpdatePreflightPathIndex = @{}
+        $script:AIOUpdatePreflightLocalesBySurface = @{}
+        $script:AIOUpdateSessionCreatedPathIndex = @{}
+        $script:AIOUpdateSessionCreatedPathEvents = New-Object System.Collections.ArrayList
+        $script:AIOUpdateTrustedLocales = @{}
+        Write-AIOUpdateLog -Level ERROR -Message "No se pudo inicializar el indice runtime directo del medio: $($_.Exception.Message)"
+        throw
+    }
+}
+
+$script:AIOUpdateProgressState = $null
+
+function Invoke-AIOUpdateProgressCallback {
+    [CmdletBinding()]
+    param(
+        [AllowNull()] [scriptblock]$Callback,
+        [Parameter(Mandatory = $true)] [string]$Phase,
+        [Parameter(Mandatory = $true)] [double]$Percent,
+        [Parameter(Mandatory = $true)] [string]$Message
+    )
+
+    if ($null -eq $Callback) { return }
+    $clamped = [math]::Round([math]::Max(0.0, [math]::Min(100.0, $Percent)), 1)
+    if ($null -ne $script:AIOUpdateProgressState -and $Callback -eq $script:AIOUpdateProgressState.Callback) {
+        if ($clamped -gt $script:AIOUpdateProgressState.LastPercent) {
+            $script:AIOUpdateProgressState.LastPercent = $clamped
+        }
+        else {
+            $clamped = $script:AIOUpdateProgressState.LastPercent
+        }
+    }
+    $payload = [pscustomobject]@{
+        Phase   = $Phase
+        Percent = $clamped
+        Message = $Message
+    }
+    try {
+        & $Callback $payload
+    }
+    catch {
+        Write-AIOUpdateLog -Level WARN -Message ("Error al invocar ProgressCallback (Phase='{0}', Percent={1}): {2}" -f $Phase, $clamped, $_.Exception.Message)
+    }
+}
+
+function Set-AIOUpdateProgressWindow {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] [string]$Phase,
+        [Parameter(Mandatory = $true)] [double]$StartPct,
+        [Parameter(Mandatory = $true)] [double]$EndPct,
+        [Parameter(Mandatory = $true)] [string]$Message,
+        [string]$PhaseTag = '',
+        [int]$SubStepTotal = 1
+    )
+
+    if ($null -eq $script:AIOUpdateProgressState -or $null -eq $script:AIOUpdateProgressState.Callback) { return }
+    $sPct = [math]::Max(0.0, [math]::Min(100.0, $StartPct))
+    $ePct = [math]::Max($sPct, [math]::Min(100.0, $EndPct))
+    $script:AIOUpdateProgressState.Phase = $Phase
+    $script:AIOUpdateProgressState.PhaseStartPct = $sPct
+    $script:AIOUpdateProgressState.PhaseEndPct = $ePct
+    $script:AIOUpdateProgressState.PhaseTag = $PhaseTag
+    $script:AIOUpdateProgressState.SubStepIndex = 0
+    $script:AIOUpdateProgressState.SubStepTotal = [math]::Max(1, $SubStepTotal)
+    $emitPct = [math]::Max($script:AIOUpdateProgressState.LastPercent, $sPct)
+    $script:AIOUpdateProgressState.LastPercent = $emitPct
+    Invoke-AIOUpdateProgressCallback -Callback $script:AIOUpdateProgressState.Callback -Phase $Phase -Percent $emitPct -Message $Message
+}
+
+function ConvertFrom-AIOUpdateDismPercentLine {
+    [CmdletBinding()]
+    param([AllowEmptyString()][string]$Line)
+
+    if ([string]::IsNullOrWhiteSpace($Line)) { return -1.0 }
+    $m = [regex]::Match(
+        $Line,
+        '^\s*\[[=\s]*(\d{1,3}(?:\.\d+)?)%[=\s]*\]\s*$',
+        [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+    )
+    if (-not $m.Success) { return -1.0 }
+    [double]$val = -1.0
+    if ([double]::TryParse($m.Groups[1].Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$val)) {
+        return [math]::Max(0.0, [math]::Min(100.0, $val))
+    }
+    return -1.0
+}
+
 function Get-AIOUpdatePreflightAllowedLocales {
     [CmdletBinding()]
     param(
@@ -1627,11 +1817,17 @@ function Get-AIOUpdateMediaRelativePath {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)] [string]$Path)
 
+    $effectiveMediaRoot = $null
     $context = $script:AIOUpdatePreflightContext
-    if ($null -eq $context -or -not $context.Success -or
-        [string]::IsNullOrWhiteSpace([string]$context.MediaRoot)) { return $null }
+    if ($null -ne $context -and $context.Success -and -not [string]::IsNullOrWhiteSpace([string]$context.MediaRoot)) {
+        $effectiveMediaRoot = [string]$context.MediaRoot
+    }
+    elseif ($script:AIOUpdatePreflightBackupSkipped -and -not [string]::IsNullOrWhiteSpace([string]$script:AIOUpdatePreflightMediaRoot)) {
+        $effectiveMediaRoot = [string]$script:AIOUpdatePreflightMediaRoot
+    }
+    if ([string]::IsNullOrWhiteSpace($effectiveMediaRoot)) { return $null }
 
-    $mediaRoot = [System.IO.Path]::GetFullPath([string]$context.MediaRoot).TrimEnd('\')
+    $mediaRoot = [System.IO.Path]::GetFullPath($effectiveMediaRoot).TrimEnd('\')
     $candidate = [System.IO.Path]::GetFullPath($Path)
     $prefix = $mediaRoot + '\'
     if (-not $candidate.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) { return $null }
@@ -1690,8 +1886,9 @@ function Get-AIOUpdatePreflightPathState {
     )
 
     $context = $script:AIOUpdatePreflightContext
-    if ($null -eq $context -or -not $context.Success -or
-        [string]::IsNullOrWhiteSpace([string]$context.MediaRoot)) {
+    $hasContext = ($null -ne $context -and $context.Success -and -not [string]::IsNullOrWhiteSpace([string]$context.MediaRoot))
+    $hasSkippedMedia = ($script:AIOUpdatePreflightBackupSkipped -and -not [string]::IsNullOrWhiteSpace([string]$script:AIOUpdatePreflightMediaRoot))
+    if (-not $hasContext -and -not $hasSkippedMedia) {
         return [pscustomobject]@{ InsideMedia = $false; RelativePath = ''; Tracked = $false; CoveredSurface = $false; KnownNew = $false }
     }
 
@@ -1703,7 +1900,8 @@ function Get-AIOUpdatePreflightPathState {
         $key = $relative.ToLowerInvariant()
         $tracked = $script:AIOUpdatePreflightPathIndex.ContainsKey($key)
         $criticalWim = $relative -match '^(?i)sources[\\/](install|boot)\.wim$'
-        $setupSurface = [bool]$context.IncludeSetupSurface -and (
+        $includeSetupSurface = if ($hasContext) { [bool]$context.IncludeSetupSurface } else { [bool]$script:AIOUpdatePreflightIncludeSetupSurface }
+        $setupSurface = $includeSetupSurface -and (
             $relative -match '^(?i)(sources|boot|efi)[\\/]' -or
             $relative -match '^(?i)(setup\.exe|bootmgr|bootmgr\.efi|autorun\.inf)$'
         )
@@ -2190,9 +2388,11 @@ function Restore-AIOUpdatePreflightBackup {
         $expected[[string]$record.RelativePath.ToLowerInvariant()] = $true
     }
 
-    Write-Host "`n=======================================================" -ForegroundColor DarkCyan
-    Write-Host (Get-AIOString 'actualizaciones.restore_title') -ForegroundColor Cyan
-    Write-Host "=======================================================" -ForegroundColor DarkCyan
+    if (-not $script:AIOUpdateSilentConsole) {
+        Write-Host "`n=======================================================" -ForegroundColor DarkCyan
+        Write-Host (Get-AIOString 'actualizaciones.restore_title') -ForegroundColor Cyan
+        Write-Host "=======================================================" -ForegroundColor DarkCyan
+    }
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.restore_src' $validation.Root) -ForegroundColor White
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.restore_dst' $target) -ForegroundColor White
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.restore_scope' $Scope) -ForegroundColor White
@@ -2200,7 +2400,9 @@ function Restore-AIOUpdatePreflightBackup {
 
     $position = 0
     $progRestoreAct = Get-AIOString 'actualizaciones.prog_restore_act'
-    Write-Progress -Activity $progRestoreAct -Status (Get-AIOString 'actualizaciones.prog_restore_status' 0 $records.Count 0) -PercentComplete 0
+    if (-not $script:AIOUpdateSilentConsole) {
+        Write-Progress -Activity $progRestoreAct -Status (Get-AIOString 'actualizaciones.prog_restore_status' 0 $records.Count 0) -PercentComplete 0
+    }
 
     try {
         foreach ($record in $records) {
@@ -2211,7 +2413,7 @@ function Restore-AIOUpdatePreflightBackup {
             $expectedLength = [int64]$record.Length
             $expectedHash = [string]$record.SHA256
 
-            if ($relative -match '(?i)^sources[\\/](install|boot)\.wim$') {
+            if ($relative -match '(?i)^sources[\\/](install|boot)\.wim$' -and -not $script:AIOUpdateSilentConsole) {
                 Write-Host (Get-AIOString 'actualizaciones.restore_copying' $position $records.Count $relative) -ForegroundColor Gray
             }
 
@@ -2243,10 +2445,14 @@ function Restore-AIOUpdatePreflightBackup {
             })
             
             $percent = if ($records.Count -gt 0) { [math]::Min(100, [math]::Floor(($position * 100.0) / $records.Count)) } else { 100 }
-            Write-Progress -Activity $progRestoreAct -Status (Get-AIOString 'actualizaciones.prog_restore_status' $position $records.Count $percent) -PercentComplete $percent
+            if (-not $script:AIOUpdateSilentConsole) {
+                Write-Progress -Activity $progRestoreAct -Status (Get-AIOString 'actualizaciones.prog_restore_status' $position $records.Count $percent) -PercentComplete $percent
+            }
         }
     } finally {
-        Write-Progress -Activity $progRestoreAct -Completed
+        if (-not $script:AIOUpdateSilentConsole) {
+            Write-Progress -Activity $progRestoreAct -Completed
+        }
     }
 
     $removedExtras = New-Object System.Collections.Generic.List[string]
@@ -2454,7 +2660,8 @@ function Invoke-AIOUpdateDism {
     Write-AIOUpdateLog -Level ACTION -Message "$Context | dism.exe $($effectiveArguments -join ' ')"
     Add-AIOUpdateDismTranscriptLine -Line ("INICIO | {0} | dism.exe {1}" -f $Context, ($effectiveArguments -join ' '))
 
-    if (-not $Quiet) {
+    $silentConsole = [bool]$script:AIOUpdateSilentConsole
+    if (-not $Quiet -and -not $silentConsole) {
         Write-Host "`n>> $Context" -ForegroundColor Cyan
     }
 
@@ -2491,7 +2698,37 @@ function Invoke-AIOUpdateDism {
         $startInfo.CreateNoWindow = $false
 
         $rewritePackageIdentity = (-not $Quiet -and -not [string]::IsNullOrWhiteSpace($DisplayIdentity))
-        if ($Quiet -or $rewritePackageIdentity) {
+        $progState = $script:AIOUpdateProgressState
+        $streamLiveProgress = (-not $Quiet -and $null -ne $progState -and $null -ne $progState.Callback)
+        $streamDismOutput = ($rewritePackageIdentity -or $streamLiveProgress -or (-not $Quiet -and $silentConsole))
+        $dismPhasePrefix = ''
+        $dismStepStart = 0.0
+        $dismStepEnd = 0.0
+        $dismProgressSw = $null
+        $lastDismReportMs = -200L
+
+        if ($streamLiveProgress) {
+            $progState.SubStepIndex = [int]$progState.SubStepIndex + 1
+            $pStart = [double]$progState.PhaseStartPct
+            $pEnd = [double]$progState.PhaseEndPct
+            $pTotal = [math]::Max(1, [int]$progState.SubStepTotal)
+            if ($progState.SubStepIndex -le $pTotal) {
+                $span = ($pEnd - $pStart) / [double]$pTotal
+                $dismStepStart = $pStart + (($progState.SubStepIndex - 1) * $span)
+                $dismStepEnd = $pStart + ($progState.SubStepIndex * $span)
+            }
+            else {
+                $dismStepStart = [double]$progState.LastPercent
+                $dismStepEnd = [math]::Max($dismStepStart, $pEnd)
+            }
+            if ($dismStepStart -lt [double]$progState.LastPercent) { $dismStepStart = [double]$progState.LastPercent }
+            if ($dismStepEnd -lt $dismStepStart) { $dismStepEnd = $dismStepStart }
+            $dismPhasePrefix = if (-not [string]::IsNullOrWhiteSpace([string]$progState.PhaseTag)) { "[$($progState.PhaseTag)] " } else { '' }
+            $dismProgressSw = [System.Diagnostics.Stopwatch]::StartNew()
+            Invoke-AIOUpdateProgressCallback -Callback $progState.Callback -Phase ([string]$progState.Phase) -Percent $dismStepStart -Message ("{0}{1} (0%)" -f $dismPhasePrefix, $Context)
+        }
+
+        if ($Quiet -or $streamDismOutput) {
             $startInfo.RedirectStandardOutput = $true
             $startInfo.RedirectStandardError = $true
             $startInfo.CreateNoWindow = $true
@@ -2513,7 +2750,7 @@ function Invoke-AIOUpdateDism {
             $stdoutTask = $process.StandardOutput.ReadToEndAsync()
             $stderrTask = $process.StandardError.ReadToEndAsync()
         }
-        elseif ($rewritePackageIdentity) {
+        elseif ($streamDismOutput) {
             # Para MSU modernos DISM puede mostrar "Processing ... - Expand"
             # o dejar vacia la etiqueta mientras procesa el contenedor. El mantenimiento real no cambia:
             # solo se sustituye esa etiqueta visual por la identidad CBS que ya
@@ -2532,21 +2769,31 @@ function Invoke-AIOUpdateDism {
                 [void]$captured.Add($rawLine)
                 Add-AIOUpdateDismTranscriptLine -Line $rawLine
 
-                $displayLine = ConvertTo-AIOUpdateDismDisplayLine -Line $rawLine -DisplayIdentity $DisplayIdentity
+                $displayLine = if ($rewritePackageIdentity) {
+                    ConvertTo-AIOUpdateDismDisplayLine -Line $rawLine -DisplayIdentity $DisplayIdentity
+                }
+                else {
+                    $rawLine
+                }
 
                 # Barra nativa de DISM: [=====      12.3%      ]
                 # Se redibuja sobre la misma linea y se omiten refrescos
                 # consecutivos identicos solo en la consola.
-                $isProgressLine = [regex]::IsMatch(
-                    $displayLine,
-                    '^\s*\[[=\s]*\d{1,3}(?:\.\d+)?%[=\s]*\]\s*$',
-                    [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
-                )
+                $dismPct = ConvertFrom-AIOUpdateDismPercentLine -Line $displayLine
+                $isProgressLine = ($dismPct -ge 0.0)
 
                 if ($isProgressLine) {
-                    if ($displayLine -ne $lastProgressLine) {
+                    if (-not $silentConsole -and $displayLine -ne $lastProgressLine) {
                         Write-Host ("`r" + $displayLine) -NoNewline
                         $lastProgressLine = $displayLine
+                    }
+                    if ($streamLiveProgress -and $null -ne $dismProgressSw) {
+                        $nowMs = $dismProgressSw.ElapsedMilliseconds
+                        if (($nowMs - $lastDismReportMs) -ge 150 -or $dismPct -ge 100.0) {
+                            $lastDismReportMs = $nowMs
+                            $overallPct = [math]::Max([double]$progState.LastPercent, ($dismStepStart + (($dismPct / 100.0) * ($dismStepEnd - $dismStepStart))))
+                            Invoke-AIOUpdateProgressCallback -Callback $progState.Callback -Phase ([string]$progState.Phase) -Percent $overallPct -Message ("{0}{1} ({2:F1}%)" -f $dismPhasePrefix, $Context, $dismPct)
+                        }
                     }
                     $progressActive = $true
                     continue
@@ -2563,15 +2810,19 @@ function Invoke-AIOUpdateDism {
 
                 if ($progressActive) {
                     # Solo una linea real posterior al porcentaje cierra la barra.
-                    Write-Host ''
+                    if (-not $silentConsole) {
+                        Write-Host ''
+                    }
                     $progressActive = $false
                     $lastProgressLine = $null
                 }
 
-                Write-Host $displayLine
+                if (-not $silentConsole) {
+                    Write-Host $displayLine
+                }
             }
 
-            if ($progressActive) {
+            if ($progressActive -and -not $silentConsole) {
                 Write-Host ''
             }
         }
@@ -2593,14 +2844,16 @@ function Invoke-AIOUpdateDism {
                 }
             }
         }
-        elseif ($rewritePackageIdentity -and $stderrTask) {
+        elseif ($streamDismOutput -and $stderrTask) {
             $stderrBlock = [string]$stderrTask.GetAwaiter().GetResult()
             if (-not [string]::IsNullOrWhiteSpace($stderrBlock)) {
                 foreach ($line in @($stderrBlock -split "\r?\n")) {
                     if ([string]::IsNullOrWhiteSpace($line)) { continue }
                     [void]$captured.Add([string]$line)
                     Add-AIOUpdateDismTranscriptLine -Line ([string]$line)
-                    Write-Host ([string]$line) -ForegroundColor DarkYellow
+                    if (-not $silentConsole) {
+                        Write-Host ([string]$line) -ForegroundColor DarkYellow
+                    }
                 }
             }
         }
@@ -2674,6 +2927,9 @@ function Invoke-AIOUpdateDism {
         if ($process) {
             try { $process.Dispose() } catch {}
         }
+        if ($dismProgressSw) {
+            try { $dismProgressSw.Stop() } catch {}
+        }
     }
 
     $unsigned = Convert-AIOUpdateExitCodeToUInt32 -ExitCode $exitCode
@@ -2683,6 +2939,10 @@ function Invoke-AIOUpdateDism {
 
     if ($success) {
         $dismSucceeded = $true
+        if ($streamLiveProgress -and $null -ne $progState) {
+            $donePct = [math]::Max([double]$progState.LastPercent, $dismStepEnd)
+            Invoke-AIOUpdateProgressCallback -Callback $progState.Callback -Phase ([string]$progState.Phase) -Percent $donePct -Message ("{0}{1} (100%)" -f $dismPhasePrefix, $Context)
+        }
         $state = if ($notApplicable) { 'NotApplicable' } else { 'Success' }
         $level = if ($notApplicable) { 'WARN' } else { 'INFO' }
         Write-AIOUpdateLog -Level $level -Message "$Context finalizo con codigo $exitCode (0x$('{0:X8}' -f $unsigned))."
@@ -5236,7 +5496,9 @@ function Remove-AIOUpdateWinPERejuv {
 
     $results = New-Object System.Collections.Generic.List[object]
     foreach ($packageName in $packages) {
-        Write-Host (Get-AIOString 'actualizaciones.winpe_removing' $packageName) -ForegroundColor DarkYellow
+        if (-not $script:AIOUpdateSilentConsole) {
+            Write-Host (Get-AIOString 'actualizaciones.winpe_removing' $packageName) -ForegroundColor DarkYellow
+        }
         $result = Invoke-AIOUpdateDism -Arguments @(
             "/Image:$MountPath",
             '/Remove-Package',
@@ -5472,7 +5734,7 @@ function Rebuild-AIOUpdateWim {
     }
 
     $preflightPath = Get-AIOUpdatePreflightBackupPath -Destination $WimPath
-    if (-not $preflightPath) {
+    if (-not $preflightPath -and -not $script:AIOUpdatePreflightBackupSkipped) {
         throw (Get-AIOString 'errors.e440' -FormatArgs @($leaf))
     }
 
@@ -5486,13 +5748,14 @@ function Rebuild-AIOUpdateWim {
     }.GetNewClosure()
 
     [void](Invoke-AIOUpdateAtomicReplacement -Source $temp -Destination $WimPath -Context "Reemplazando $leaf reconstruido" -MoveSource -Verifier $verifier)
-    Write-AIOUpdateLog -Level INFO -Message "$leaf reconstruido y optimizado. Restauracion maestra: $preflightPath"
+    $backupLogNote = if ($preflightPath) { "Restauracion maestra: $preflightPath" } else { 'Respaldo Preflight omitido (-SkipPreflightBackup).' }
+    Write-AIOUpdateLog -Level INFO -Message "$leaf reconstruido y optimizado. $backupLogNote"
 
     return [pscustomobject]@{
         Applied       = $true
         WimPath       = $WimPath
         BackupPath    = $preflightPath
-        BackupType    = 'Preflight'
+        BackupType    = if ($preflightPath) { 'Preflight' } else { 'Skipped' }
         ImageCount    = $rebuilt.Count
         DuplicateCopy = $false
     }
@@ -5568,117 +5831,135 @@ function Get-AIOUpdatePackageInventory {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)] [string]$RepositoryRoot,
-        [Parameter(Mandatory = $true)] [string]$ScratchRoot
+        [Parameter(Mandatory = $true)] [string]$ScratchRoot,
+        [switch]$SilentConsole
     )
 
-    Write-Host (Get-AIOString 'actualizaciones.reading_repo') -ForegroundColor DarkCyan
-    $resolvedRoot = (Resolve-Path -LiteralPath $RepositoryRoot -ErrorAction Stop).Path
-    $files = @(Get-AIOUpdateRepositoryPackageFiles -RepositoryRoot $resolvedRoot)
-    $signatureLines = New-Object System.Collections.Generic.List[string]
-    foreach ($file in $files) { [void]$signatureLines.Add(('{0}|{1}|{2}' -f $file.FullName.ToLowerInvariant(), [int64]$file.Length, [int64]$file.LastWriteTimeUtc.Ticks)) }
-    $inventoryCacheKey = Get-AIOUpdateTextSha256 -Text (($signatureLines -join "`n") + "`n")
-    if ($script:AIOUpdateRepositoryInventoryCache.ContainsKey($inventoryCacheKey)) {
-        $script:AIOUpdateOptimizationStats.RepositoryCacheHits++
-        $cachedInventory = @(
-            foreach ($entry in @($script:AIOUpdateRepositoryInventoryCache[$inventoryCacheKey])) {
-                $entry.PSObject.Copy()
-            }
-        )
-        Set-AIOUpdateLcuTargets -Inventory $cachedInventory
-        Initialize-AIOUpdateServicingBuildRelations -Inventory $cachedInventory
-        return [object[]]$cachedInventory
+    $previousSilentConsole = [bool]$script:AIOUpdateSilentConsole
+    if ($SilentConsole) {
+        $script:AIOUpdateSilentConsole = $true
     }
-
-    $inventory = New-Object System.Collections.Generic.List[object]
-    $position = 0
-    $progClassifyAct = Get-AIOString 'actualizaciones.prog_classify_act'
     try {
-        foreach ($file in $files) {
-            Write-Progress -Activity $progClassifyAct -Status (Get-AIOString 'actualizaciones.prog_classify_cur' $position $files.Count $file.Name) -PercentComplete ([int][math]::Floor(($position * 100.0) / [math]::Max(1, $files.Count)))
-            $metadataTimer = [System.Diagnostics.Stopwatch]::StartNew()
-            Write-AIOUpdateLog -Level INFO -Message "Iniciando lectura de metadatos: $($file.Name)."
-            $classification = Get-AIOUpdatePackageCategory -File $file -RepositoryRoot $resolvedRoot -ScratchRoot $ScratchRoot
-            Write-AIOUpdateLog -Level INFO -Message ("Metadatos leidos: {0}; segundos={1:N2}." -f $file.Name, $metadataTimer.Elapsed.TotalSeconds)
-            $metadata = $classification.Metadata
-            $versionInfo = if ($metadata) {
-                [pscustomobject]@{
-                    Version  = [version]$metadata.Version
-                    Build    = [int]$metadata.VersionBuild
-                    Reliable = [bool]$metadata.VersionReliable
-                    Source   = [string]$metadata.VersionSource
+        if (-not $script:AIOUpdateSilentConsole) {
+            Write-Host (Get-AIOString 'actualizaciones.reading_repo') -ForegroundColor DarkCyan
+        }
+        $resolvedRoot = (Resolve-Path -LiteralPath $RepositoryRoot -ErrorAction Stop).Path
+        $files = @(Get-AIOUpdateRepositoryPackageFiles -RepositoryRoot $resolvedRoot)
+        $signatureLines = New-Object System.Collections.Generic.List[string]
+        foreach ($file in $files) { [void]$signatureLines.Add(('{0}|{1}|{2}' -f $file.FullName.ToLowerInvariant(), [int64]$file.Length, [int64]$file.LastWriteTimeUtc.Ticks)) }
+        $inventoryCacheKey = Get-AIOUpdateTextSha256 -Text (($signatureLines -join "`n") + "`n")
+        if ($script:AIOUpdateRepositoryInventoryCache.ContainsKey($inventoryCacheKey)) {
+            $script:AIOUpdateOptimizationStats.RepositoryCacheHits++
+            $cachedInventory = @(
+                foreach ($entry in @($script:AIOUpdateRepositoryInventoryCache[$inventoryCacheKey])) {
+                    $entry.PSObject.Copy()
+                }
+            )
+            Set-AIOUpdateLcuTargets -Inventory $cachedInventory
+            Initialize-AIOUpdateServicingBuildRelations -Inventory $cachedInventory
+            return [object[]]$cachedInventory
+        }
+
+        $inventory = New-Object System.Collections.Generic.List[object]
+        $position = 0
+        $progClassifyAct = Get-AIOString 'actualizaciones.prog_classify_act'
+        try {
+            foreach ($file in $files) {
+                if (-not $script:AIOUpdateSilentConsole) {
+                    Write-Progress -Activity $progClassifyAct -Status (Get-AIOString 'actualizaciones.prog_classify_cur' $position $files.Count $file.Name) -PercentComplete ([int][math]::Floor(($position * 100.0) / [math]::Max(1, $files.Count)))
+                }
+                $metadataTimer = [System.Diagnostics.Stopwatch]::StartNew()
+                Write-AIOUpdateLog -Level INFO -Message "Iniciando lectura de metadatos: $($file.Name)."
+                $classification = Get-AIOUpdatePackageCategory -File $file -RepositoryRoot $resolvedRoot -ScratchRoot $ScratchRoot
+                Write-AIOUpdateLog -Level INFO -Message ("Metadatos leidos: {0}; segundos={1:N2}." -f $file.Name, $metadataTimer.Elapsed.TotalSeconds)
+                $metadata = $classification.Metadata
+                $versionInfo = if ($metadata) {
+                    [pscustomobject]@{
+                        Version  = [version]$metadata.Version
+                        Build    = [int]$metadata.VersionBuild
+                        Reliable = [bool]$metadata.VersionReliable
+                        Source   = [string]$metadata.VersionSource
+                    }
+                }
+                else {
+                    Get-AIOUpdatePackageVersionInfo -FileName $file.Name -UpdateMumText $null
+                }
+                $version = [version]$versionInfo.Version
+                $isCheckpoint = $false
+                if ($classification.Category -eq 'LCU' -and $file.Extension -ieq '.msu' -and $metadata) {
+                    $checkpointProbe = @(
+                        $metadata.IdentityNames
+                        $metadata.PackageIdentifiers
+                        $metadata.MetadataNames
+                        $metadata.Names
+                        $metadata.Text
+                    ) -join "`n"
+                    $isCheckpoint = (
+                        $metadata.HasBaseline -or
+                        $checkpointProbe -match '(?i)(?:Checkpoint|Baseline)(?:[-_. ]?(?:LCU|Cumulative|Package|Update))?'
+                    )
+                }
+
+                $identityHints = @()
+                if ($metadata) {
+                    $identityHints = @(
+                        $metadata.UpdateMumPackageIdentifiers
+                        $metadata.PackageIdentifiers
+                        $metadata.UpdateMumIdentityNames
+                    ) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Sort-Object -Unique
+                }
+
+                $architectureInfo = Get-AIOUpdatePackageArchitectureInfo -File $file -Metadata $metadata -Category $classification.Category
+                [void]$inventory.Add([pscustomobject]@{
+                    File          = $file
+                    FullName      = $file.FullName
+                    Name          = $file.Name
+                    Extension     = $file.Extension.ToLowerInvariant()
+                    Category      = $classification.Category
+                    Reason        = $classification.Reason
+                    KB            = Get-AIOUpdateKbId -Text $file.Name
+                    Version       = $version
+                    VersionBuild  = [int]$versionInfo.Build
+                    VersionReliable = [bool]$versionInfo.Reliable
+                    VersionSource = [string]$versionInfo.Source
+                    Size          = [long]$file.Length
+                    Auxiliary     = ($classification.Category -eq 'Auxiliary')
+                    Installable   = ($classification.Category -notin @('Auxiliary', 'Unknown'))
+                    IsCheckpoint  = [bool]$isCheckpoint
+                    IsLcuTarget   = $true
+                    IsLcuPrerequisiteCandidate = $false
+                    Metadata      = $metadata
+                    Architectures = [string[]]$architectureInfo.Architectures
+                    ArchitectureSource = [string]$architectureInfo.Source
+                    Editions      = [string[]](Get-AIOUpdatePackageEditionHints -Metadata $metadata)
+                    ExplicitEditions = [string[]](Get-AIOUpdatePackageExplicitEditionHints -Metadata $metadata)
+                    ProductHint   = Get-AIOUpdatePackageProductHint -File $file -Metadata $metadata -Category $classification.Category
+                    IdentityHints = [string[]]$identityHints
+                })
+                $position++
+                if (-not $script:AIOUpdateSilentConsole) {
+                    Write-Progress -Activity $progClassifyAct -Status (Get-AIOString 'actualizaciones.prog_classify_done' $position $files.Count $file.Name) -PercentComplete ([int][math]::Floor(($position * 100.0) / [math]::Max(1, $files.Count)))
                 }
             }
-            else {
-                Get-AIOUpdatePackageVersionInfo -FileName $file.Name -UpdateMumText $null
+        } finally {
+            if (-not $script:AIOUpdateSilentConsole) {
+                Write-Progress -Activity $progClassifyAct -Completed
             }
-            $version = [version]$versionInfo.Version
-			$isCheckpoint = $false
-            if ($classification.Category -eq 'LCU' -and $file.Extension -ieq '.msu' -and $metadata) {
-                $checkpointProbe = @(
-                    $metadata.IdentityNames
-                    $metadata.PackageIdentifiers
-                    $metadata.MetadataNames
-                    $metadata.Names
-                    $metadata.Text
-                ) -join "`n"
-                $isCheckpoint = (
-                    $metadata.HasBaseline -or
-                    $checkpointProbe -match '(?i)(?:Checkpoint|Baseline)(?:[-_. ]?(?:LCU|Cumulative|Package|Update))?'
-                )
-            }
-
-            $identityHints = @()
-            if ($metadata) {
-                $identityHints = @(
-                    $metadata.UpdateMumPackageIdentifiers
-                    $metadata.PackageIdentifiers
-                    $metadata.UpdateMumIdentityNames
-                ) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Sort-Object -Unique
-            }
-
-            $architectureInfo = Get-AIOUpdatePackageArchitectureInfo -File $file -Metadata $metadata -Category $classification.Category
-            [void]$inventory.Add([pscustomobject]@{
-                File          = $file
-                FullName      = $file.FullName
-                Name          = $file.Name
-                Extension     = $file.Extension.ToLowerInvariant()
-                Category      = $classification.Category
-                Reason        = $classification.Reason
-                KB            = Get-AIOUpdateKbId -Text $file.Name
-                Version       = $version
-                VersionBuild  = [int]$versionInfo.Build
-                VersionReliable = [bool]$versionInfo.Reliable
-                VersionSource = [string]$versionInfo.Source
-                Size          = [long]$file.Length
-                Auxiliary     = ($classification.Category -eq 'Auxiliary')
-                Installable   = ($classification.Category -notin @('Auxiliary', 'Unknown'))
-                IsCheckpoint  = [bool]$isCheckpoint
-                IsLcuTarget   = $true
-                IsLcuPrerequisiteCandidate = $false
-                Metadata      = $metadata
-                Architectures = [string[]]$architectureInfo.Architectures
-                ArchitectureSource = [string]$architectureInfo.Source
-                Editions      = [string[]](Get-AIOUpdatePackageEditionHints -Metadata $metadata)
-                ExplicitEditions = [string[]](Get-AIOUpdatePackageExplicitEditionHints -Metadata $metadata)
-                ProductHint   = Get-AIOUpdatePackageProductHint -File $file -Metadata $metadata -Category $classification.Category
-                IdentityHints = [string[]]$identityHints
-            })
-            $position++
-            Write-Progress -Activity $progClassifyAct -Status (Get-AIOString 'actualizaciones.prog_classify_done' $position $files.Count $file.Name) -PercentComplete ([int][math]::Floor(($position * 100.0) / [math]::Max(1, $files.Count)))
         }
-    } finally {
-        Write-Progress -Activity $progClassifyAct -Completed
+
+        $resultInventory = [object[]]($inventory.ToArray())
+        $script:AIOUpdateRepositoryInventoryCache[$inventoryCacheKey] = @(
+            foreach ($entry in $resultInventory) { $entry.PSObject.Copy() }
+        )
+
+        # La misma identidad de familia gobierna la seleccion y el staging.
+        Set-AIOUpdateLcuTargets -Inventory $resultInventory
+        Initialize-AIOUpdateServicingBuildRelations -Inventory $resultInventory
+        return $resultInventory
     }
-
-    $resultInventory = [object[]]($inventory.ToArray())
-    $script:AIOUpdateRepositoryInventoryCache[$inventoryCacheKey] = @(
-        foreach ($entry in $resultInventory) { $entry.PSObject.Copy() }
-    )
-
-    # La misma identidad de familia gobierna la seleccion y el staging.
-    Set-AIOUpdateLcuTargets -Inventory $resultInventory
-    Initialize-AIOUpdateServicingBuildRelations -Inventory $resultInventory
-    return $resultInventory
+    finally {
+        $script:AIOUpdateSilentConsole = $previousSilentConsole
+    }
 }
 
 function Get-AIOUpdatePackages {
@@ -6369,7 +6650,7 @@ function Invoke-AIOUpdateWindows10EsuPreparation {
         [switch]$VerifyOnly
     )
     if (-not (Test-AIOUpdateWindows10EsuImage -Image $Image)) { throw (Get-AIOString 'errors.e069') }
-    if (-not $VerifyOnly -and -not $script:AIOUpdatePreflightContext) { throw (Get-AIOString 'errors.e063') }
+    if (-not $VerifyOnly -and -not $script:AIOUpdatePreflightContext -and -not $script:AIOUpdatePreflightBackupSkipped) { throw (Get-AIOString 'errors.e063') }
     $descriptor = Get-AIOUpdateEsuDescriptor -Architecture $Image.Architecture
     $manifest = Join-Path $MountPath ('Windows\WinSxS\Manifests\' + $descriptor.ManifestName)
     $pattern = '^' + $descriptor.Architecture + '_microsoft-windows-foundation_31bf3856ad364e35_(\d+\.\d+\.\d+\.\d+)_none_([0-9a-f]{16})\.manifest$'
@@ -7188,14 +7469,18 @@ function Add-AIOUpdatePackageList {
     $Packages = @(Get-AIOUpdateUniquePackages -Packages $Packages)
     $results = New-Object System.Collections.Generic.List[object]
     if (@($Packages).Count -eq 0) {
-        Write-Host (Get-AIOString 'actualizaciones.ctx_no_pkgs' $Context) -ForegroundColor DarkGray
+        if (-not $script:AIOUpdateSilentConsole) {
+            Write-Host (Get-AIOString 'actualizaciones.ctx_no_pkgs' $Context) -ForegroundColor DarkGray
+        }
         return @()
     }
 
     $position = 0
     foreach ($package in $Packages) {
         $position++
-        Write-Host ("`n   [{0}/{1}] {2}" -f $position, $Packages.Count, $package.Name) -ForegroundColor Yellow
+        if (-not $script:AIOUpdateSilentConsole) {
+            Write-Host ("`n   [{0}/{1}] {2}" -f $position, $Packages.Count, $package.Name) -ForegroundColor Yellow
+        }
 
         $alreadyPresent = Test-AIOUpdatePackageInstalled -Package $package -InstalledInventory $InstalledInventory
         $reapplyAttempt = $alreadyPresent
@@ -7209,7 +7494,9 @@ function Add-AIOUpdatePackageList {
         $effectiveContext = "$Context - $($package.Name)"
         if ($effectivePath -ne $package.FullName) {
             $mode = Get-AIOString 'actualizaciones.lcu_chain_mode'
-            Write-Host (Get-AIOString 'actualizaciones.staging_mode_line' $mode) -ForegroundColor DarkGray
+            if (-not $script:AIOUpdateSilentConsole) {
+                Write-Host (Get-AIOString 'actualizaciones.staging_mode_line' $mode) -ForegroundColor DarkGray
+            }
             $effectiveContext = "$effectiveContext [$mode]"
         }
 
@@ -7890,7 +8177,9 @@ function Write-AIOUpdateConsolidatedRejuvSummary {
     $uniquePackages = @($entries | Select-Object -ExpandProperty Package -Unique | Sort-Object)
     $uniqueTargets = @($entries | Select-Object -ExpandProperty Target -Unique | Sort-Object)
 
-    Write-Host ''
+    if (-not $script:AIOUpdateSilentConsole) {
+        Write-Host ''
+    }
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.rejuv_consolidated_hdr') -ForegroundColor Yellow
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.rejuv_consolidated_body' $uniquePackages.Count $uniqueTargets.Count) -ForegroundColor DarkGray
     Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.rejuv_targets_line' ($uniqueTargets -join ', ')) -ForegroundColor DarkGray
@@ -7952,7 +8241,7 @@ function Copy-AIOUpdateFileWithBackup {
     $preflightPath = Get-AIOUpdatePreflightBackupPath -Destination $Destination
     $preflightState = Get-AIOUpdatePreflightPathState -Destination $Destination
 
-    if ($destinationExisted -and -not $preflightPath -and -not $preflightState.KnownNew) {
+    if (-not $script:AIOUpdatePreflightBackupSkipped -and $destinationExisted -and -not $preflightPath -and -not $preflightState.KnownNew) {
         throw (Get-AIOString 'errors.e100' -FormatArgs @($Destination))
     }
 
@@ -7970,7 +8259,7 @@ function Copy-AIOUpdateFileWithBackup {
     $registeredAsSessionCreated = $false
     if (-not $destinationExisted -and -not $preflightPath) {
         $registeredAsSessionCreated = Register-AIOUpdateSessionCreatedPath -Path $Destination -Source $Source -Reason 'Creado por Copy-AIOUpdateFileWithBackup'
-        if ($preflightState.CoveredSurface -and -not $registeredAsSessionCreated) {
+        if (-not $script:AIOUpdatePreflightBackupSkipped -and $preflightState.CoveredSurface -and -not $registeredAsSessionCreated) {
             throw (Get-AIOString 'errors.e103' -FormatArgs @($Destination))
         }
     }
@@ -7984,10 +8273,13 @@ function Copy-AIOUpdateFileWithBackup {
         DestinationHash = $destinationHash
         Verified        = $true
         BackupPath      = $preflightPath
-        BackupType      = if ($preflightPath) { 'Preflight' } elseif ($destinationExisted -and $preflightState.KnownNew) { 'SessionCreated' } elseif ($registeredAsSessionCreated) { 'SessionCreated' } else { 'NotRequired' }
+        BackupType      = if ($preflightPath) { 'Preflight' } elseif ($script:AIOUpdatePreflightBackupSkipped) { 'Skipped' } elseif ($destinationExisted -and $preflightState.KnownNew) { 'SessionCreated' } elseif ($registeredAsSessionCreated) { 'SessionCreated' } else { 'NotRequired' }
         DuplicateCopy   = $false
         Reason          = if ($preflightPath) {
             Get-AIOString 'actualizaciones.copy_preflight_ok'
+        }
+        elseif ($script:AIOUpdatePreflightBackupSkipped) {
+            'Respaldo Preflight omitido (-SkipPreflightBackup).'
         }
         elseif ($destinationExisted -and $preflightState.KnownNew) {
             Get-AIOString 'actualizaciones.copy_session_existing'
@@ -8082,7 +8374,9 @@ function Get-AIOUpdateWinREFromInstallWim {
         [Parameter(Mandatory = $true)] [string]$Destination
     )
 
-    Write-Host (Get-AIOString 'actualizaciones.extracting_winre' $Index) -ForegroundColor DarkCyan
+    if (-not $script:AIOUpdateSilentConsole) {
+        Write-Host (Get-AIOString 'actualizaciones.extracting_winre' $Index) -ForegroundColor DarkCyan
+    }
     if (Invoke-AIOUpdateWimExtractPath -WimPath $InstallWim -Index $Index -ImagePath 'Windows\System32\Recovery\winre.wim' -DestinationPath $Destination -TemporaryPath $ScratchPath) {
         if (Test-AIOUpdateWimContainerSignature -Path $Destination) { return $Destination }
         Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
@@ -8411,7 +8705,9 @@ function Test-AIOUpdateInstallPostCommitDirect {
     $bodyFailed = $false
     try {
         if (-not (Test-Path -LiteralPath $InstallWim -PathType Leaf)) { throw (Get-AIOString 'errors.e383' -FormatArgs @($InstallWim)) }
-        Write-Host (Get-AIOString 'actualizaciones.verifying_install_wimlib' $Index) -ForegroundColor DarkCyan
+        if (-not $script:AIOUpdateSilentConsole) {
+            Write-Host (Get-AIOString 'actualizaciones.verifying_install_wimlib' $Index) -ForegroundColor DarkCyan
+        }
         if ($VerifyEsu) {
             $descriptor = Get-AIOUpdateEsuDescriptor -Architecture $Image.Architecture
             $required = @('Windows/System32/config/SOFTWARE', 'Windows/System32/config/COMPONENTS')
@@ -8443,7 +8739,9 @@ function Test-AIOUpdateInstallPostCommitDirect {
             $hash = Get-AIOUpdateWimFileSha256 -WimPath $InstallWim -Index $Index -ImagePath 'Windows/System32/Recovery/winre.wim'
             if ($hash -ne $ServicedWinRE.Hash) { throw (Get-AIOString 'errors.e127' -FormatArgs @($Index)) }
             Add-AIOUpdateMaintenanceRecord -Context $context -State 'EmbeddedWinREHashVerified' -Performed $true -Reason (Get-AIOString 'actualizaciones.postcommit_winre_sha' $hash)
-            Write-Host (Get-AIOString 'actualizaciones.verified_winre_sha') -ForegroundColor Green
+            if (-not $script:AIOUpdateSilentConsole) {
+                Write-Host (Get-AIOString 'actualizaciones.verified_winre_sha') -ForegroundColor Green
+            }
         }
     }
     catch {
@@ -8500,7 +8798,8 @@ function Update-AIOUpdateInstallWim {
         [switch]$ResetBase,
         [switch]$PrepareWindows10Esu,
         [bool]$VerifyPrePostCommit = $true,
-        [Parameter(Mandatory = $true)] [System.Collections.IList]$VerificationReports
+        [Parameter(Mandatory = $true)] [System.Collections.IList]$VerificationReports,
+        [AllowNull()] [scriptblock]$ProgressCallback = $null
     )
 
     $imageMetadata = @(Get-AIOUpdateImageMetadata -ImagePath $InstallWim)
@@ -8520,14 +8819,29 @@ function Update-AIOUpdateInstallWim {
         $architecture = Convert-AIOUpdateArchitectureName -Architecture $image.Architecture
         $build = ([version]$image.Version).Build
         $editionId = if ($image.PSObject.Properties['EditionId']) { [string]$image.EditionId } else { '' }
+        $prePkgCount = 0
+        foreach ($cat in $script:AIOUpdateInstallCategoryOrder) {
+            $prePkgCount += @(Get-AIOUpdateCompatiblePackages -Inventory $Inventory -Category @($cat) -Architecture $architecture -Build $build -ImageName $image.ImageName -EditionId $editionId).Count
+        }
+        $idxStart = if ($Indexes.Count -gt 0) { 22.0 + ((($position - 1) * 50.0) / $Indexes.Count) } else { 22.0 }
+        $idxEnd = if ($Indexes.Count -gt 0) { 22.0 + (($position * 50.0) / $Indexes.Count) } else { 72.0 }
+        $idxSteps = 1 + [math]::Max(1, $prePkgCount) + $(if ($Cleanup) { 1 } else { 0 }) + 1
+        if ($null -ne $script:AIOUpdateProgressState -and $null -ne $script:AIOUpdateProgressState.Callback) {
+            Set-AIOUpdateProgressWindow -Phase 'InstallWim' -StartPct $idxStart -EndPct $idxEnd -Message ("Actualizando install.wim indice {0} ({1}/{2})..." -f $index, $position, $Indexes.Count) -PhaseTag ("install.wim {0}/{1}" -f $position, $Indexes.Count) -SubStepTotal $idxSteps
+        }
+        else {
+            Invoke-AIOUpdateProgressCallback -Callback $ProgressCallback -Phase 'InstallWim' -Percent $idxStart -Message ("Actualizando install.wim indice {0} ({1}/{2})..." -f $index, $position, $Indexes.Count)
+        }
         $mounted = $false
         $esuPrepared = $false
         Assert-AIOUpdateEsuPrerequisites -Inventory $Inventory -Compatibility ([pscustomobject]@{ Images=@($image) }) -PrepareWindows10Esu:$PrepareWindows10Esu
 
         try {
-            Write-Host "`n=======================================================" -ForegroundColor DarkCyan
-            Write-Host (Get-AIOString 'actualizaciones.install_wim_banner' $position $Indexes.Count $index) -ForegroundColor Cyan
-            Write-Host "=======================================================" -ForegroundColor DarkCyan
+            if (-not $script:AIOUpdateSilentConsole) {
+                Write-Host "`n=======================================================" -ForegroundColor DarkCyan
+                Write-Host (Get-AIOString 'actualizaciones.install_wim_banner' $position $Indexes.Count $index) -ForegroundColor Cyan
+                Write-Host "=======================================================" -ForegroundColor DarkCyan
+            }
 
             Mount-AIOUpdateImage -ImagePath $InstallWim -Index $index -MountPath $InstallMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_install_mount' $index)
             $mounted = $true
@@ -8558,8 +8872,10 @@ function Update-AIOUpdateInstallWim {
                 [void]$script:AIOUpdateEsuCompatibilityResults.Add($assessment)
                 Add-AIOUpdateMaintenanceRecord -Context (Get-AIOString 'actualizaciones.maint_ctx_install_esu_profile' $index) -State ('EsuProfile' + $assessment.State) -Reason (Get-AIOString 'actualizaciones.esu_maint_profile_reason' $assessment.ProfileId $assessment.SsuVersions $assessment.LcuVersions $assessment.Reason)
                 Write-AIOUpdateWrappedHost ("   [ESU] " + $assessment.Reason) -ForegroundColor Yellow
-                $backupWim = Get-AIOUpdatePreflightBackupPath -Destination $InstallWim
-                if (-not $backupWim -or -not (Test-Path -LiteralPath $backupWim -PathType Leaf)) { throw (Get-AIOString 'errors.e064') }
+                if (-not $script:AIOUpdatePreflightBackupSkipped) {
+                    $backupWim = Get-AIOUpdatePreflightBackupPath -Destination $InstallWim
+                    if (-not $backupWim -or -not (Test-Path -LiteralPath $backupWim -PathType Leaf)) { throw (Get-AIOString 'errors.e064') }
+                }
             }
             foreach ($package in $orderedInstallPackages) {
                 if ($esuNeeded -and -not $esuPrepared -and (Test-AIOUpdateWindows10EsuEraLcu -Package $package)) {
@@ -8624,7 +8940,9 @@ function Update-AIOUpdateInstallWim {
                     if ($embeddedHash -ne $indexWinRE.Hash) {
                         throw (Get-AIOString 'errors.e127' -FormatArgs @($index))
                     }
-                    Write-Host (Get-AIOString 'actualizaciones.verified_winre_sha') -ForegroundColor Green
+                    if (-not $script:AIOUpdateSilentConsole) {
+                        Write-Host (Get-AIOString 'actualizaciones.verified_winre_sha') -ForegroundColor Green
+                    }
                 }
 
                 [void](Dismount-AIOUpdateImage -MountPath $InstallMount -Mode Discard -Context (Get-AIOString 'actualizaciones.ctx_install_verify_close' $index))
@@ -8653,7 +8971,9 @@ function Export-AIOUpdateSingleInstallIndex {
         Remove-Item -LiteralPath $exportPath -Force -ErrorAction Stop
     }
 
-    Write-Host (Get-AIOString 'actualizaciones.exporting_single_idx' $SourceIndex) -ForegroundColor Cyan
+    if (-not $script:AIOUpdateSilentConsole) {
+        Write-Host (Get-AIOString 'actualizaciones.exporting_single_idx' $SourceIndex) -ForegroundColor Cyan
+    }
     [void](Invoke-AIOUpdateDism -Arguments @(
         '/Export-Image',
         "/SourceImageFile:$InstallWim",
@@ -8670,7 +8990,7 @@ function Export-AIOUpdateSingleInstallIndex {
     }
 
     $preflightPath = Get-AIOUpdatePreflightBackupPath -Destination $InstallWim
-    if (-not $preflightPath) {
+    if (-not $preflightPath -and -not $script:AIOUpdatePreflightBackupSkipped) {
         throw (Get-AIOString 'errors.e441')
     }
 
@@ -8685,7 +9005,8 @@ function Export-AIOUpdateSingleInstallIndex {
     [void](Invoke-AIOUpdateAtomicReplacement -Source $exportPath -Destination $InstallWim -Context 'Reemplazando install.wim por la exportacion de indice unico' -MoveSource -Verifier $verifier)
     $finalImages = @(Get-AIOUpdateImageMetadata -ImagePath $InstallWim)
 
-    Write-AIOUpdateLog -Level INFO -Message "install.wim reducido al indice seleccionado $SourceIndex; indice final 1. Restauracion maestra: $preflightPath"
+    $backupLogNote = if ($preflightPath) { "Restauracion maestra: $preflightPath" } else { 'Respaldo Preflight omitido (-SkipPreflightBackup).' }
+    Write-AIOUpdateLog -Level INFO -Message "install.wim reducido al indice seleccionado $SourceIndex; indice final 1. $backupLogNote"
     return [pscustomobject]@{
         Applied       = $true
         OriginalIndex = $SourceIndex
@@ -8694,7 +9015,7 @@ function Export-AIOUpdateSingleInstallIndex {
         Version       = [string]$finalImages[0].Version
         Architecture  = (Convert-AIOUpdateArchitectureName -Architecture $finalImages[0].Architecture)
         BackupPath    = $preflightPath
-        BackupType    = 'Preflight'
+        BackupType    = if ($preflightPath) { 'Preflight' } else { 'Skipped' }
         DuplicateCopy = $false
     }
 }
@@ -9160,9 +9481,11 @@ function Update-AIOUpdateBootWim {
         $mounted = $false
 
         try {
-            Write-Host "`n=======================================================" -ForegroundColor DarkCyan
-            Write-Host (Get-AIOString 'actualizaciones.boot_wim_banner' $position $Images.Count $index) -ForegroundColor Cyan
-            Write-Host "=======================================================" -ForegroundColor DarkCyan
+            if (-not $script:AIOUpdateSilentConsole) {
+                Write-Host "`n=======================================================" -ForegroundColor DarkCyan
+                Write-Host (Get-AIOString 'actualizaciones.boot_wim_banner' $position $Images.Count $index) -ForegroundColor Cyan
+                Write-Host "=======================================================" -ForegroundColor DarkCyan
+            }
 
             Mount-AIOUpdateImage -ImagePath $BootWim -Index $index -MountPath $BootMount -ScratchPath $ScratchPath -Context (Get-AIOString 'actualizaciones.ctx_boot_mount' $index)
             $mounted = $true
@@ -9479,9 +9802,11 @@ function Apply-AIOUpdateSetupDU {
         return [pscustomobject]@{ Applied = $false; Copied = @(); Verified = $true }
     }
 
-    Write-Host "`n=======================================================" -ForegroundColor DarkCyan
-    Write-Host (Get-AIOString 'actualizaciones.hdr_setup_du') -ForegroundColor Cyan
-    Write-Host "=======================================================" -ForegroundColor DarkCyan
+    if (-not $script:AIOUpdateSilentConsole) {
+        Write-Host "`n=======================================================" -ForegroundColor DarkCyan
+        Write-Host (Get-AIOString 'actualizaciones.hdr_setup_du') -ForegroundColor Cyan
+        Write-Host "=======================================================" -ForegroundColor DarkCyan
+    }
 
     $extractRoot = Join-Path $StagingRoot 'SetupDU_Media'
     Expand-AIOUpdateSetupDU -Packages $Packages -Destination $extractRoot
@@ -10120,6 +10445,20 @@ function Export-AIOUpdateStructuredReport {
         }
     }
 
+    $preflightStatus = if ($PreflightBackup) {
+        'Completed'
+    }
+    elseif (
+        ($Options -and $Options.PSObject.Properties['Preflight'] -and ([string]$Options.Preflight -ieq 'Skipped')) -or
+        ($Options -and $Options.PSObject.Properties['SkipPreflightBackup'] -and [bool]$Options.SkipPreflightBackup) -or
+        $script:AIOUpdatePreflightBackupSkipped
+    ) {
+        'Skipped'
+    }
+    else {
+        'None'
+    }
+
     $report = [pscustomobject]@{
         SchemaVersion      = 3
         OfflineValidationOnly = $true
@@ -10145,6 +10484,7 @@ function Export-AIOUpdateStructuredReport {
             WinPEArchitectures = $(if ($script:AIOUpdateAdkInfo) { [string[]]$script:AIOUpdateAdkInfo.WinPEArchitectures } else { [string[]]@() })
         }
         Options            = $Options
+        Preflight          = $preflightStatus
         PreflightBackup    = $PreflightBackup
         CompletedTargets   = [object[]]@($CompletedTargets)
         Packages           = [object[]]$packages
@@ -10377,7 +10717,15 @@ function Export-AIOUpdateStructuredReport {
     } else { 'es' }
     $statusDisplay = & $formatHtmlStatus $Status
     $statusClass = & $getHtmlStatusClass $Status
-    $backupPathText = if ($PreflightBackup -and -not [string]::IsNullOrWhiteSpace([string]$PreflightBackup.Root)) { [string]$PreflightBackup.Root } else { '-' }
+    $backupPathText = if ($PreflightBackup -and -not [string]::IsNullOrWhiteSpace([string]$PreflightBackup.Root)) {
+        [string]$PreflightBackup.Root
+    }
+    elseif ($preflightStatus -eq 'Skipped') {
+        'Skipped'
+    }
+    else {
+        '-'
+    }
     $durationText = ([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, '{0:0.00} s', $report.DurationSeconds))
 
     $summaryHtml = @"
@@ -10603,10 +10951,25 @@ function New-AIOUpdateDiagnosticBundle {
     $logsRoot = Join-Path $folder 'Logs'
     Initialize-AIOUpdateDirectory -Path $logsRoot
 
+    $preflightDiagStatus = if ($PreflightBackup) {
+        'Completed'
+    }
+    elseif (
+        ($Options -and $Options.PSObject.Properties['Preflight'] -and ([string]$Options.Preflight -ieq 'Skipped')) -or
+        ($Options -and $Options.PSObject.Properties['SkipPreflightBackup'] -and [bool]$Options.SkipPreflightBackup) -or
+        $script:AIOUpdatePreflightBackupSkipped
+    ) {
+        'Skipped'
+    }
+    else {
+        'None'
+    }
+
     $errorText = @(
         "Fecha: $($EndedAt.ToString('o'))"
         "Fase: $Phase"
         "Medio: $MediaRoot"
+        "Preflight: $preflightDiagStatus"
         "Mensaje: $($ErrorRecord.Exception.Message)"
         "Tipo: $($ErrorRecord.Exception.GetType().FullName)"
         "Linea: $($ErrorRecord.InvocationInfo.ScriptLineNumber)"
@@ -10678,6 +11041,7 @@ function New-AIOUpdateDiagnosticBundle {
     return [pscustomobject]@{
         FolderPath = $folder
         ZipPath    = $zipPath
+        Preflight  = $preflightDiagStatus
         Report     = $report
     }
 }
@@ -10699,9 +11063,15 @@ function Invoke-AIOUpdateMediaIntegration {
         [switch]$PrepareWindows10Esu,
         [ValidateSet('Preserve','CA2023','CA2011')] [string]$BootSigningPolicy = 'Preserve',
         [bool]$VerifyPrePostCommit = $true,
-        [bool]$ExportSingleIndex = $true
+        [bool]$ExportSingleIndex = $true,
+        [switch]$SkipPreflightBackup,
+        [switch]$NonInteractive,
+        [switch]$SilentConsole,
+        [AllowNull()] [scriptblock]$ProgressCallback = $null
     )
 
+    $script:AIOUpdateSilentConsole = [bool]$SilentConsole
+    try {
     if (($script:AIOUpdateMountedPaths.Count -gt 0 -or $script:AIOUpdateEsuVerificationPaths.Count -gt 0 -or $script:AIOUpdateEsuLoadedHives.Count -gt 0) -and -not (Clear-AIOUpdateMountedImages)) {
         throw (Get-AIOString 'errors.e281' -FormatArgs @(($script:AIOUpdateMountedPaths -join ', ')))
     }
@@ -10734,24 +11104,28 @@ function Invoke-AIOUpdateMediaIntegration {
         -MediaRoot $media `
         -SessionRoot $baseWork `
         -Inventory $effectiveInventory `
-        -IncludeBootWim:$UpdateBootWim
+        -IncludeBootWim:$UpdateBootWim `
+        -SkipPreflightBackup:$SkipPreflightBackup
 
-    # El respaldo se guarda fuera de la raiz del medio para impedir que una
-    # creacion posterior de ISO incorpore accidentalmente las copias.
-    $mediaNormalized = $media.TrimEnd('\', '/')
-    $mediaParent = Split-Path -Parent $media
-    if ([string]::IsNullOrWhiteSpace($mediaParent)) {
-        $mediaRootDrive = [System.IO.Path]::GetPathRoot($media)
-        $mediaParent = if (-not [string]::IsNullOrWhiteSpace($mediaRootDrive)) { $mediaRootDrive } else { $media }
-        $driveLetter = ($mediaNormalized -replace '[:\\/]+', '')
-        $mediaLeaf = if (-not [string]::IsNullOrWhiteSpace($driveLetter)) { "Drive_$driveLetter" } else { 'MediaWindows' }
+    $backupRoot = $null
+    if (-not $SkipPreflightBackup) {
+        # El respaldo se guarda fuera de la raiz del medio para impedir que una
+        # creacion posterior de ISO incorpore accidentalmente las copias.
+        $mediaNormalized = $media.TrimEnd('\', '/')
+        $mediaParent = Split-Path -Parent $media
+        if ([string]::IsNullOrWhiteSpace($mediaParent)) {
+            $mediaRootDrive = [System.IO.Path]::GetPathRoot($media)
+            $mediaParent = if (-not [string]::IsNullOrWhiteSpace($mediaRootDrive)) { $mediaRootDrive } else { $media }
+            $driveLetter = ($mediaNormalized -replace '[:\\/]+', '')
+            $mediaLeaf = if (-not [string]::IsNullOrWhiteSpace($driveLetter)) { "Drive_$driveLetter" } else { 'MediaWindows' }
+        }
+        else {
+            $mediaLeaf = Split-Path -Leaf $mediaNormalized
+            if ([string]::IsNullOrWhiteSpace($mediaLeaf)) { $mediaLeaf = 'MediaWindows' }
+        }
+        $backupBase = Join-Path $mediaParent 'AdminImagenOffline_Backup'
+        $backupRoot = Join-Path (Join-Path $backupBase $mediaLeaf) (Get-Date -Format 'yyyyMMdd_HHmmss')
     }
-    else {
-        $mediaLeaf = Split-Path -Leaf $mediaNormalized
-        if ([string]::IsNullOrWhiteSpace($mediaLeaf)) { $mediaLeaf = 'MediaWindows' }
-    }
-    $backupBase = Join-Path $mediaParent 'AdminImagenOffline_Backup'
-    $backupRoot = Join-Path (Join-Path $backupBase $mediaLeaf) (Get-Date -Format 'yyyyMMdd_HHmmss')
     $verificationReports = New-Object System.Collections.ArrayList
     $completed = New-Object System.Collections.ArrayList
     $integrationStartedAt = Get-Date
@@ -10773,6 +11147,9 @@ function Invoke-AIOUpdateMediaIntegration {
         ReapplyMode           = 'Automatic'
         SingleIndexExportRequired = ($ExportSingleIndex -and $InstallIndexes.Count -eq 1 -and $initialInstallImages.Count -gt 1)
         BootSigningPolicy     = $BootSigningPolicy
+        SkipPreflightBackup   = [bool]$SkipPreflightBackup
+        Preflight             = $(if ($SkipPreflightBackup) { 'Skipped' } else { 'Enabled' })
+        NonInteractive        = [bool]$NonInteractive
         RecoveryCleanup       = 'WinRE/WinPE: StartComponentCleanup + ResetBase; aplazar solo si hay operaciones pendientes'
         RuntimeValidation     = 'El analisis offline no sustituye pruebas de arranque, Setup y recuperacion' 
     }
@@ -10784,7 +11161,12 @@ function Invoke-AIOUpdateMediaIntegration {
     $script:AIOUpdateLastTerminalState.Status = 'Running'
     $script:AIOUpdateLastTerminalState.Phase = (Get-AIOString 'actualizaciones.phase_init')
     $script:AIOUpdateLastTerminalState.MediaRoot = $media
+    $script:AIOUpdateLastTerminalState.BackupRoot = $null
     $script:AIOUpdateStructuredReport = $null
+    $script:AIOUpdateNonInteractive = [bool]$NonInteractive
+    $script:AIOUpdatePreflightBackupSkipped = [bool]$SkipPreflightBackup
+    $script:AIOUpdatePreflightMediaRoot = $media
+    $script:AIOUpdatePreflightIncludeSetupSurface = [bool]($ApplySetupDU -or $UpdateBootWim)
     Write-AIOUpdateLog -Level WARN -Message 'Reaplicacion automatica habilitada: los paquetes CBS ya presentes se enviaran nuevamente a DISM sin desinstalarlos.'
     $preflightBackup = $null
     $servicedWinREByIndex = @{}
@@ -10796,7 +11178,24 @@ function Invoke-AIOUpdateMediaIntegration {
     $restorationStatus = (Get-AIOString 'actualizaciones.restore_status_none')
     $restorationState = 'None'
 
+    $script:AIOUpdateProgressState = if ($null -ne $ProgressCallback) {
+        @{
+            Callback      = $ProgressCallback
+            Phase         = 'Init'
+            PhaseStartPct = 0.0
+            PhaseEndPct   = 3.0
+            PhaseTag      = ''
+            SubStepIndex  = 0
+            SubStepTotal  = 1
+            LastPercent   = 0.0
+        }
+    }
+    else {
+        $null
+    }
+
     try {
+        Set-AIOUpdateProgressWindow -Phase 'Init' -StartPct 0 -EndPct 3 -Message 'Inicializando sesion de integracion de actualizaciones...' -PhaseTag 'Inicio' -SubStepTotal 1
         $script:AIOUpdateSessionRoot = Join-Path $baseWork ('AIOU_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
         Initialize-AIOUpdateDirectory -Path $script:AIOUpdateSessionRoot -Empty
         $script:AIOUpdateDismTranscript = Join-Path $script:AIOUpdateSessionRoot 'DISM_Consola.log'
@@ -10811,7 +11210,7 @@ function Invoke-AIOUpdateMediaIntegration {
             Initialize-AIOUpdateDirectory -Path $path
         }
         # El respaldo se completa antes de preparar paquetes, montar imagenes o
-        # modificar cualquier archivo del medio.
+        # modificar cualquier archivo del medio (o se omite si -SkipPreflightBackup).
         $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_preflight')
         $script:AIOUpdatePreflightContext = $null
         $script:AIOUpdatePreflightPathIndex = @{}
@@ -10819,14 +11218,25 @@ function Invoke-AIOUpdateMediaIntegration {
         $script:AIOUpdateSessionCreatedPathIndex = @{}
         $script:AIOUpdateSessionCreatedPathEvents = New-Object System.Collections.ArrayList
         $script:AIOUpdateTrustedLocales = @{}
-        $preflightBackup = New-AIOUpdatePreflightBackup `
-            -MediaRoot $media `
-            -BackupRoot $backupRoot `
-            -IncludeSetupSurface:($ApplySetupDU -or $UpdateBootWim)
-        $script:AIOUpdatePreflightContext = $preflightBackup
-        Initialize-AIOUpdatePreflightRuntimeIndex -Context $preflightBackup
-        $script:AIOUpdateLastTerminalState.BackupRoot = $preflightBackup.Root
-        [void]$completed.Add((Get-AIOString 'actualizaciones.comp_preflight' $preflightBackup.FileCount))
+        if ($SkipPreflightBackup) {
+            $preflightBackup = $null
+            $backupRoot = $null
+            $script:AIOUpdatePreflightContext = $null
+            Initialize-AIOUpdateMediaRuntimeIndex -MediaRoot $media -IncludeSetupSurface:($ApplySetupDU -or $UpdateBootWim)
+            $script:AIOUpdateLastTerminalState.BackupRoot = $null
+            Write-AIOUpdateLog -Level INFO -Message 'Respaldo fisico Preflight omitido (-SkipPreflightBackup); indice de idiomas y rutas inicializado directamente desde el medio.'
+            [void]$completed.Add('Respaldo previo (Preflight) omitido (-SkipPreflightBackup)')
+        }
+        else {
+            $preflightBackup = New-AIOUpdatePreflightBackup `
+                -MediaRoot $media `
+                -BackupRoot $backupRoot `
+                -IncludeSetupSurface:($ApplySetupDU -or $UpdateBootWim)
+            $script:AIOUpdatePreflightContext = $preflightBackup
+            Initialize-AIOUpdatePreflightRuntimeIndex -Context $preflightBackup
+            $script:AIOUpdateLastTerminalState.BackupRoot = $preflightBackup.Root
+            [void]$completed.Add((Get-AIOString 'actualizaciones.comp_preflight' $preflightBackup.FileCount))
+        }
 
         if ($UpdateBootWim) {
             $entry = Get-AIOUpdateArchitectureCatalogEntry -Architecture $Compatibility.Architecture
@@ -10835,6 +11245,7 @@ function Invoke-AIOUpdateMediaIntegration {
             Write-AIOUpdateLog -Level INFO -Message "Politica UEFI efectiva: $effectiveBootPolicy. No se infiere la confianza del firmware del destino."
         }
         $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_staging')
+        Set-AIOUpdateProgressWindow -Phase 'Staging' -StartPct 3 -EndPct 8 -Message 'Preparando paquetes de actualizaciones (staging)...' -PhaseTag 'Staging' -SubStepTotal 1
         Initialize-AIOUpdateLcuMsuStaging -Inventory $effectiveInventory -StagingRoot $stagingRoot
         if ($UpdateWinRE -or $UpdateBootWim) {
             [void](Initialize-AIOUpdateEmbeddedSsuStaging -Inventory $effectiveInventory -StagingRoot $stagingRoot)
@@ -10843,8 +11254,14 @@ function Invoke-AIOUpdateMediaIntegration {
         $setupPackages = @(Get-AIOUpdatePackages -Inventory $effectiveInventory -Category @('SetupDU'))
         if ($UpdateWinRE) {
             $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_winre')
+            Set-AIOUpdateProgressWindow -Phase 'WinRE' -StartPct 8 -EndPct 22 -Message 'Actualizando entorno de recuperacion (winre.wim)...' -PhaseTag 'WinRE' -SubStepTotal 1
             $winreCache = @{}
+            $winrePos = 0
             foreach ($winreIndex in $InstallIndexes) {
+                $winrePos++
+                $winreStart = if ($InstallIndexes.Count -gt 0) { 8.0 + ((($winrePos - 1) * 14.0) / $InstallIndexes.Count) } else { 8.0 }
+                $winreEnd = if ($InstallIndexes.Count -gt 0) { 8.0 + (($winrePos * 14.0) / $InstallIndexes.Count) } else { 22.0 }
+                Set-AIOUpdateProgressWindow -Phase 'WinRE' -StartPct $winreStart -EndPct $winreEnd -Message ("Actualizando winre.wim para indice {0} ({1}/{2})..." -f $winreIndex, $winrePos, $InstallIndexes.Count) -PhaseTag ("WinRE {0}/{1}" -f $winrePos, $InstallIndexes.Count) -SubStepTotal 5
                 $sourceWinRE = Join-Path $stagingRoot ("winre.original.{0}.wim" -f $winreIndex)
                 [void](Get-AIOUpdateWinREFromInstallWim -InstallWim $installWim -Index $winreIndex -InstallMount $installMount -ScratchPath $dismScratch -Destination $sourceWinRE)
                 $originalHash = (Get-FileHash -LiteralPath $sourceWinRE -Algorithm SHA256 -ErrorAction Stop).Hash
@@ -10875,7 +11292,8 @@ function Invoke-AIOUpdateMediaIntegration {
         $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_install')
         $mediaMutationStarted = $true
         $script:AIOUpdateLastTerminalState.MediaMutationStarted = $true
-        Update-AIOUpdateInstallWim -InstallWim $installWim -Indexes $InstallIndexes -Inventory $effectiveInventory -InstallMount $installMount -ScratchPath $dismScratch -ServicedWinREByIndex $servicedWinREByIndex -PrepareWindows10Esu:$PrepareWindows10Esu -Cleanup:$Cleanup -ResetBase:$ResetBase -VerifyPrePostCommit $VerifyPrePostCommit -VerificationReports $verificationReports
+        Set-AIOUpdateProgressWindow -Phase 'InstallWim' -StartPct 22 -EndPct 72 -Message ("Integrando actualizaciones en install.wim (indices: {0})..." -f ($InstallIndexes -join ', ')) -PhaseTag 'install.wim' -SubStepTotal 1
+        Update-AIOUpdateInstallWim -InstallWim $installWim -Indexes $InstallIndexes -Inventory $effectiveInventory -InstallMount $installMount -ScratchPath $dismScratch -ServicedWinREByIndex $servicedWinREByIndex -PrepareWindows10Esu:$PrepareWindows10Esu -Cleanup:$Cleanup -ResetBase:$ResetBase -VerifyPrePostCommit $VerifyPrePostCommit -VerificationReports $verificationReports -ProgressCallback $ProgressCallback
         if ($VerifyPrePostCommit) {
             [void]$completed.Add((Get-AIOString 'actualizaciones.comp_install_verified'))
         }
@@ -10891,6 +11309,7 @@ function Invoke-AIOUpdateMediaIntegration {
                 throw (Get-AIOString 'errors.e575')
             }
             $bootImages = @(Get-AIOUpdateImageMetadata -ImagePath $bootWim)
+            Set-AIOUpdateProgressWindow -Phase 'BootWim' -StartPct 72 -EndPct 84 -Message 'Integrando actualizaciones en boot.wim...' -PhaseTag 'boot.wim' -SubStepTotal ([math]::Max(3, $bootImages.Count * 4))
             $captured = Update-AIOUpdateBootWim -BootWim $bootWim -InstallWim $installWim -InstallIndexes $InstallIndexes -Images $bootImages -Inventory $effectiveInventory -BootMount $bootMount -ScratchPath $dismScratch -CaptureRoot $captureRoot -StagingRoot $stagingRoot -SetupDUPackages $setupPackages -IntegrateSetupDU:$ApplySetupDU -VerifyPrePostCommit $VerifyPrePostCommit -VerificationReports $verificationReports
             foreach ($spec in $script:AIOUpdateSetupDependencySpecs) {
                 if ($captured.ContainsKey($spec.Key)) { $setupDependencyFiles[$spec.Key] = $captured[$spec.Key] }
@@ -10911,9 +11330,12 @@ function Invoke-AIOUpdateMediaIntegration {
         if ($ApplySetupDU) {
             $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_setupdu')
             if ($setupPackages.Count -eq 0) {
+                Set-AIOUpdateProgressWindow -Phase 'SetupDU' -StartPct 84 -EndPct 88 -Message 'Sin paquetes SetupDU para aplicar.' -PhaseTag 'SetupDU' -SubStepTotal 1
                 Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.setupdu_omitted') -ForegroundColor DarkGray
             }
             else {
+                $setupNames = @($setupPackages | ForEach-Object { [string]$_.Name }) -join ', '
+                Set-AIOUpdateProgressWindow -Phase 'SetupDU' -StartPct 84 -EndPct 88 -Message ("Aplicando SetupDU ({0}): {1}..." -f $setupPackages.Count, $setupNames) -PhaseTag 'SetupDU' -SubStepTotal ([math]::Max(1, $setupPackages.Count))
                 $setupResult = Apply-AIOUpdateSetupDU -MediaRoot $media -Packages $setupPackages -StagingRoot $stagingRoot -DependencyFiles $setupDependencyFiles
                 if ($setupResult.Applied) {
                     $setupDUWasApplied = $true
@@ -10931,6 +11353,7 @@ function Invoke-AIOUpdateMediaIntegration {
 
         if ($UpdateBootWim) {
             $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_boot_sync')
+            Set-AIOUpdateProgressWindow -Phase 'BootSync' -StartPct 88 -EndPct 91 -Message 'Sincronizando archivos de arranque UEFI/BIOS del medio...' -PhaseTag 'BootSync' -SubStepTotal 1
             $bootSync = @(Sync-AIOUpdateMediaBootFiles -MediaRoot $media -CapturedFiles $captured -Architecture $Compatibility.Architecture -BootSigningPolicy $effectiveBootPolicy)
             if ($bootSync.Count -gt 0) { [void]$completed.Add((Get-AIOString 'actualizaciones.comp_boot_synced')) }
 
@@ -10951,6 +11374,19 @@ function Invoke-AIOUpdateMediaIntegration {
 
         $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_wim_opt')
         $singleIndexExport = $null
+        if (($ExportSingleIndex -and $InstallIndexes.Count -eq 1 -and $initialInstallImages.Count -gt 1) -or $OptimizeWims) {
+            $optSteps = 0
+            if ($ExportSingleIndex -and $InstallIndexes.Count -eq 1 -and $initialInstallImages.Count -gt 1) {
+                $optSteps += 1
+            }
+            elseif ($OptimizeWims) {
+                $optSteps += [math]::Max(1, $initialInstallImages.Count)
+            }
+            if ($UpdateBootWim -and $OptimizeWims) {
+                $optSteps += [math]::Max(1, $initialBootImages.Count)
+            }
+            Set-AIOUpdateProgressWindow -Phase 'Optimize' -StartPct 91 -EndPct 97 -Message 'Optimizando y reconstruyendo imagenes WIM...' -PhaseTag 'Optimizacion' -SubStepTotal ([math]::Max(1, $optSteps))
+        }
         if ($ExportSingleIndex -and $InstallIndexes.Count -eq 1 -and $initialInstallImages.Count -gt 1) {
             # Exportar entrega solo la edicion seleccionada cuando el usuario lo solicita.
             $singleIndexExport = Export-AIOUpdateSingleInstallIndex -InstallWim $installWim -SourceIndex $InstallIndexes[0] -StagingRoot $stagingRoot -ScratchPath $dismScratch
@@ -10967,6 +11403,7 @@ function Invoke-AIOUpdateMediaIntegration {
         }
 
         if ($UpdateWimCreationTime) {
+            Set-AIOUpdateProgressWindow -Phase 'CreationTime' -StartPct 97 -EndPct 99 -Message 'Actualizando marcas de tiempo de creacion WIM...' -PhaseTag 'CREATIONTIME' -SubStepTotal 1
             [void](Set-AIOUpdateWimCreationTime -WimPath $installWim -ScratchRoot $stagingRoot)
             if ($UpdateBootWim) { [void](Set-AIOUpdateWimCreationTime -WimPath $bootWim -ScratchRoot $stagingRoot) }
             [void]$completed.Add((Get-AIOString 'actualizaciones.comp_creationtime'))
@@ -10995,12 +11432,16 @@ function Invoke-AIOUpdateMediaIntegration {
         }
 
         $failed = @($verificationReports | Where-Object { -not $_.Success })
-        Write-Host "`n=======================================================" -ForegroundColor DarkCyan
-        Write-Host (Get-AIOString 'actualizaciones.summary_title') -ForegroundColor Cyan
-        Write-Host "=======================================================" -ForegroundColor DarkCyan
+        if (-not $script:AIOUpdateSilentConsole) {
+            Write-Host "`n=======================================================" -ForegroundColor DarkCyan
+            Write-Host (Get-AIOString 'actualizaciones.summary_title') -ForegroundColor Cyan
+            Write-Host "=======================================================" -ForegroundColor DarkCyan
+        }
         foreach ($report in $verificationReports) { Write-AIOUpdateVerificationReport -Report $report }
         Write-AIOUpdateConsolidatedRejuvSummary -Reports ([object[]]($verificationReports.ToArray()))
-        Write-Host ''
+        if (-not $script:AIOUpdateSilentConsole) {
+            Write-Host ''
+        }
         foreach ($item in $completed) { Write-AIOUpdateWrappedHost " [OK] $item" -ForegroundColor Green }
 
         if ($failed.Count -gt 0) {
@@ -11024,8 +11465,9 @@ function Invoke-AIOUpdateMediaIntegration {
             CompletedTargets      = [object[]]($completed.ToArray())
             VerificationReports   = [object[]]($verificationReports.ToArray())
             DependencyPlans       = [object[]]($script:AIOUpdateDependencyPlans.ToArray())
+            Preflight             = $(if ($SkipPreflightBackup) { 'Skipped' } elseif ($preflightBackup) { 'Completed' } else { 'None' })
             PreflightBackup       = $preflightBackup
-            BackupRoot            = if (Test-Path -LiteralPath $backupRoot) { $backupRoot } else { $null }
+            BackupRoot            = if ($backupRoot -and (Test-Path -LiteralPath $backupRoot)) { $backupRoot } else { $null }
             FinalInstallImages    = [object[]]$finalInstallImages
             FinalBootImages       = [object[]]$finalBootImages
             WorkLog               = $script:AIOUpdateDismTranscript
@@ -11052,6 +11494,7 @@ function Invoke-AIOUpdateMediaIntegration {
         $script:AIOUpdateLastTerminalState.RestorationStatus = (Get-AIOString 'actualizaciones.restore_status_none')
         $script:AIOUpdateLastTerminalState.RestorationState = 'None'
         $script:AIOUpdateLastTerminalState.CompletedTargets = [object[]]($completed.ToArray())
+        Invoke-AIOUpdateProgressCallback -Callback $ProgressCallback -Phase 'Complete' -Percent 100 -Message 'Integracion de actualizaciones completada.'
         return $resultObject
     }
     catch {
@@ -11085,31 +11528,42 @@ function Invoke-AIOUpdateMediaIntegration {
             Write-AIOUpdateLog -Level WARN -Message "Restauracion aplazada. Se conserva el respaldo '$($preflightBackup.Root)' y la sesion '$script:AIOUpdateSessionRoot'."
         }
         elseif ($preflightBackup -and $mediaMutationStarted) {
-            Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.fail_after_mutation') -ForegroundColor Yellow
-            if (Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_auto_restore') -Default $true) {
-                try {
-                    $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_recovery')
-                    [void](Restore-AIOUpdatePreflightBackup -PreflightRoot $preflightBackup.Root -TargetMediaRoot $media -Scope All)
-                    $restorationStatus = Get-AIOString 'actualizaciones.restore_status_restored'
-                    $restorationState = 'Restored'
-                    Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.media_restored_ok') -ForegroundColor Green
-                    Write-AIOUpdateLog -Level INFO -Message "Medio restaurado desde '$($preflightBackup.Root)' despues del error."
-                }
-                catch {
-                    $restorationStatus = Get-AIOString 'actualizaciones.restore_status_failed' $_.Exception.Message
-                    $restorationState = 'Failed'
-                    Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.auto_restore_err' $_.Exception.Message) -ForegroundColor Red
-                    Write-AIOUpdateLog -Level ERROR -Message "Fallo la restauracion automatica: $($_.Exception.Message)"
-                }
+            if ($NonInteractive) {
+                $restorationStatus = Get-AIOString 'actualizaciones.restore_status_declined'
+                $restorationState = 'SkippedNonInteractive'
+                Write-AIOUpdateLog -Level WARN -Message "Modo no interactivo (-NonInteractive): se omite la confirmacion de restauracion automatica. Respaldo conservado en '$($preflightBackup.Root)'."
             }
             else {
-                $restorationStatus = Get-AIOString 'actualizaciones.restore_status_declined'
-                $restorationState = 'Declined'
+                Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.fail_after_mutation') -ForegroundColor Yellow
+                if (Read-AIOUpdateYesNo -Prompt (Get-AIOString 'actualizaciones.yn_auto_restore') -Default $true) {
+                    try {
+                        $script:AIOUpdateCurrentPhase = (Get-AIOString 'actualizaciones.phase_recovery')
+                        [void](Restore-AIOUpdatePreflightBackup -PreflightRoot $preflightBackup.Root -TargetMediaRoot $media -Scope All)
+                        $restorationStatus = Get-AIOString 'actualizaciones.restore_status_restored'
+                        $restorationState = 'Restored'
+                        Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.media_restored_ok') -ForegroundColor Green
+                        Write-AIOUpdateLog -Level INFO -Message "Medio restaurado desde '$($preflightBackup.Root)' despues del error."
+                    }
+                    catch {
+                        $restorationStatus = Get-AIOString 'actualizaciones.restore_status_failed' $_.Exception.Message
+                        $restorationState = 'Failed'
+                        Write-AIOUpdateWrappedHost (Get-AIOString 'actualizaciones.auto_restore_err' $_.Exception.Message) -ForegroundColor Red
+                        Write-AIOUpdateLog -Level ERROR -Message "Fallo la restauracion automatica: $($_.Exception.Message)"
+                    }
+                }
+                else {
+                    $restorationStatus = Get-AIOString 'actualizaciones.restore_status_declined'
+                    $restorationState = 'Declined'
+                }
             }
         }
         elseif ($preflightBackup) {
             $restorationStatus = Get-AIOString 'actualizaciones.restore_status_unmodified'
             $restorationState = 'Unmodified'
+        }
+        elseif ($SkipPreflightBackup) {
+            $restorationStatus = 'Respaldo Preflight omitido (-SkipPreflightBackup).'
+            $restorationState = 'Skipped'
         }
 
         $script:AIOUpdateLastTerminalState.Status = 'Failed'
@@ -11170,6 +11624,10 @@ function Invoke-AIOUpdateMediaIntegration {
         $script:AIOUpdateServicingBuildRelations = @{}
         $script:AIOUpdateExtractedFileCache = @{}
         $script:AIOUpdatePreflightContext = $null
+        $script:AIOUpdatePreflightBackupSkipped = $false
+        $script:AIOUpdatePreflightMediaRoot = $null
+        $script:AIOUpdatePreflightIncludeSetupSurface = $false
+        $script:AIOUpdateNonInteractive = $false
         $script:AIOUpdatePreflightPathIndex = @{}
         $script:AIOUpdatePreflightLocalesBySurface = @{}
         $script:AIOUpdateSessionCreatedPathIndex = @{}
@@ -11177,7 +11635,12 @@ function Invoke-AIOUpdateMediaIntegration {
         $script:AIOUpdateTrustedLocales = @{}
         $script:AIOUpdateDependencyPlans = New-Object System.Collections.ArrayList
         $script:AIOUpdateExecutionPositionByContext = @{}
+        $script:AIOUpdateProgressState = $null
         $script:AIOUpdateCurrentPhase = 'Finalizado'
+    }
+    }
+    finally {
+        $script:AIOUpdateSilentConsole = $false
     }
 }
 
@@ -11187,6 +11650,12 @@ function Read-AIOUpdateYesNo {
         [Parameter(Mandatory = $true)] [string]$Prompt,
         [Nullable[bool]]$Default = $null
     )
+
+    if ($script:AIOUpdateNonInteractive) {
+        Write-AIOUpdateLog -Level WARN -Message "Read-AIOUpdateYesNo invocado en modo -NonInteractive; devolviendo valor seguro sin interaccion."
+        if ($null -ne $Default) { return [bool]$Default }
+        return $false
+    }
 
     # El parametro Default solo comunica la recomendacion visual. Nunca se
     # utiliza como respuesta implicita: ENTER, entrada vacia o cualquier valor

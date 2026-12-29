@@ -4,8 +4,11 @@
 $script:AppLists = @{
 
     # 1. LISTA BLANCA (VERDE): Apps, runtimes y codecs del sistema que NO se deben borrar
-    #    Borrar estos puede romper la calculadora, fotos, bloc de notas, winget o dependencias UI/C++.
+    #    Borrar estos puede romper la calculadora, fotos, bloc de notas, winget, Microsoft Store o dependencias UI/C++.
     Safe = @(
+        "Microsoft.WindowsStore"
+        "Microsoft.StorePurchaseApp"
+        "Microsoft.Services.Store.Engagement"
         "Microsoft.WindowsCalculator"
         "Microsoft.Windows.Photos"
         "Microsoft.WindowsCamera"
@@ -31,11 +34,8 @@ $script:AppLists = @{
 
 
     # 2. LISTA NEGRA (NARANJA): Bloatware recomendado para borrar
-    #    Publicidad, pruebas, Microsoft Store y sus dependencias exclusivas, apps de terceros, etc.
+    #    Publicidad, pruebas, apps de terceros, etc.
     Bloat = @(
-        "Microsoft.WindowsStore"
-        "Microsoft.StorePurchaseApp"
-        "Microsoft.Services.Store.Engagement"
         "Microsoft.Advertising.Xaml"
         "Microsoft.Microsoft3DViewer"
         "Microsoft.3DBuilder"

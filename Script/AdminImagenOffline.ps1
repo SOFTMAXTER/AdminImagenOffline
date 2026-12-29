@@ -8,7 +8,7 @@
 .AUTHOR
     SOFTMAXTER
 .VERSION
-    1.5.22
+    1.5.23
 
 # ==============================================================================
 # Copyright (C) 2026 SOFTMAXTER
@@ -41,7 +41,7 @@
 # =================================================================
 #  Version del Script
 # =================================================================
-$script:Version = "1.5.22"
+$script:Version = "1.5.23"
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -802,6 +802,10 @@ function Load-Config {
                 $Script:Scratch_DIR = $config.ScratchDir
                 Write-Log -LogLevel INFO -Message "Config: Scratch_DIR cargado como '$($Script:Scratch_DIR)'"
             }
+            if ($null -ne $config.PSObject.Properties['IsoDownloadDir'] -and -not [string]::IsNullOrWhiteSpace([string]$config.IsoDownloadDir)) {
+                $Script:ISO_DOWNLOAD_DIR = [string]$config.IsoDownloadDir
+                Write-Log -LogLevel INFO -Message "Config: ISO_DOWNLOAD_DIR cargado como '$($Script:ISO_DOWNLOAD_DIR)'"
+            }
             if ($null -ne $config.PSObject.Properties['Language'] -and -not [string]::IsNullOrWhiteSpace([string]$config.Language)) {
                 $Script:UI_LANGUAGE = [string]$config.Language
                 Write-Log -LogLevel INFO -Message "Config: UI_LANGUAGE cargado como '$($Script:UI_LANGUAGE)'"
@@ -823,10 +827,19 @@ function Load-Config {
 function Save-Config {
     Write-Log -LogLevel INFO -Message "Guardando configuracion..."
     try {
-        $configToSave = @{
-            MountDir   = $Script:MOUNT_DIR
-            ScratchDir = $Script:Scratch_DIR
-            Language   = if ([string]::IsNullOrWhiteSpace($Script:UI_LANGUAGE)) { 'auto' } else { $Script:UI_LANGUAGE }
+        $configParent = if (-not [string]::IsNullOrWhiteSpace($script:configFile)) { Split-Path -Path $script:configFile -Parent } else { '' }
+        $isoDownloadDirToSave = if (-not [string]::IsNullOrWhiteSpace($Script:ISO_DOWNLOAD_DIR)) {
+            $Script:ISO_DOWNLOAD_DIR
+        } elseif (-not [string]::IsNullOrWhiteSpace($configParent)) {
+            Join-Path -Path $configParent -ChildPath 'DescargasISO'
+        } else {
+            'DescargasISO'
+        }
+        $configToSave = [ordered]@{
+            Language       = if ([string]::IsNullOrWhiteSpace($Script:UI_LANGUAGE)) { 'auto' } else { $Script:UI_LANGUAGE }
+            MountDir       = $Script:MOUNT_DIR
+            ScratchDir     = $Script:Scratch_DIR
+            IsoDownloadDir = $isoDownloadDirToSave
         }
         $configToSave | ConvertTo-Json | Set-Content -Path $script:configFile -Encoding utf8
         Write-Host (Get-AIOString 'config.saved_ok') -ForegroundColor Green
@@ -874,7 +887,11 @@ function Ensure-WorkingDirectories {
                 Write-Host (Get-AIOString 'config.select_new_mount') -ForegroundColor Yellow
                 $newPath = Select-PathDialog -DialogType Folder -Title (Get-AIOString 'config.dialog_mount_title')
                 if (-not [string]::IsNullOrWhiteSpace($newPath)) {
-                    if (-not (Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:Scratch_DIR)) {
+                    $validMount = Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:Scratch_DIR
+                    if ($validMount -and -not [string]::IsNullOrWhiteSpace($Script:ISO_DOWNLOAD_DIR)) {
+                        $validMount = Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:ISO_DOWNLOAD_DIR -OverlapMessageKey 'config.invalid_iso_dir_overlap'
+                    }
+                    if (-not $validMount) {
                         Read-Host (Get-AIOString 'core.press_enter_exit'); Release-SingleInstanceMutex; exit
                     }
                     $Script:MOUNT_DIR = $newPath
@@ -925,7 +942,11 @@ function Ensure-WorkingDirectories {
                 Write-Host (Get-AIOString 'config.select_new_scratch') -ForegroundColor Yellow
                 $newPath = Select-PathDialog -DialogType Folder -Title (Get-AIOString 'config.dialog_scratch_title')
                 if (-not [string]::IsNullOrWhiteSpace($newPath)) {
-                    if (-not (Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:MOUNT_DIR)) {
+                    $validScratch = Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:MOUNT_DIR
+                    if ($validScratch -and -not [string]::IsNullOrWhiteSpace($Script:ISO_DOWNLOAD_DIR)) {
+                        $validScratch = Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:ISO_DOWNLOAD_DIR -OverlapMessageKey 'config.invalid_iso_dir_overlap'
+                    }
+                    if (-not $validScratch) {
                         Read-Host (Get-AIOString 'core.press_enter_exit'); Release-SingleInstanceMutex; exit
                     }
                     $Script:Scratch_DIR = $newPath
@@ -1008,7 +1029,7 @@ function Remove-AIODismScratchDir {
     $normalizedTarget = $fullPath.TrimEnd('\', '/')
 
     $protectedRoots = New-Object 'System.Collections.Generic.List[string]'
-    foreach ($candidate in @($Script:Scratch_DIR, $Script:MOUNT_DIR, [System.IO.Path]::GetTempPath(), $env:TEMP, $env:TMP, $env:SystemRoot, $env:SystemDrive)) {
+    foreach ($candidate in @($Script:Scratch_DIR, $Script:MOUNT_DIR, $Script:ISO_DOWNLOAD_DIR, [System.IO.Path]::GetTempPath(), $env:TEMP, $env:TMP, $env:SystemRoot, $env:SystemDrive)) {
         if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
         try {
             $normCandidate = [System.IO.Path]::GetFullPath($candidate).TrimEnd('\', '/')
@@ -1210,11 +1231,13 @@ $defaultScratchDir = "C:\TEMP1"
 # ($scriptRoot se define en la seccion "Registro Inicial")
 $parentDir = Split-Path -Parent $scriptRoot
 $script:configFile = Join-Path $parentDir "config.json"
+$defaultIsoDownloadDir = Join-Path $parentDir "DescargasISO"
 
 # --- Inicializar variables globales con los valores por defecto ---
 $Script:WIM_FILE_PATH = $null
 $Script:MOUNT_DIR = $defaultMountDir
 $Script:Scratch_DIR = $defaultScratchDir
+$Script:ISO_DOWNLOAD_DIR = $defaultIsoDownloadDir
 $Script:UI_LANGUAGE = 'auto'
 $Script:IMAGE_MOUNTED = 0
 $Script:MOUNTED_INDEX = $null
@@ -1283,7 +1306,7 @@ if ($script:ModulosFallidos.Count -gt 0) {
 }
 
 # --- Cargar Configuracion Guardada ---
-# Sobrescribe $Script:MOUNT_DIR y $Script:Scratch_DIR si el archivo config.json existe
+# Sobrescribe $Script:MOUNT_DIR, $Script:Scratch_DIR, $Script:ISO_DOWNLOAD_DIR y $Script:UI_LANGUAGE si el archivo config.json existe
 Load-Config
 
 # =================================================================
@@ -1378,7 +1401,9 @@ function Select-SavePathDialog {
 function Test-AIOConfigDirectorySelection {
     param(
         [Parameter(Mandatory = $true)][string]$CandidatePath,
-        [Parameter(Mandatory = $true)][string]$OtherPath
+        [Parameter(Mandatory = $true)][string]$OtherPath,
+        [string[]]$AdditionalPaths = @(),
+        [string]$OverlapMessageKey = 'config.invalid_dir_overlap'
     )
     $candFull = [System.IO.Path]::GetFullPath($CandidatePath).TrimEnd('\')
     $candRoot = ([System.IO.Path]::GetPathRoot($candFull)).TrimEnd('\')
@@ -1386,12 +1411,16 @@ function Test-AIOConfigDirectorySelection {
         Write-AIOWrappedWarning (Get-AIOString 'config.invalid_dir_root' $CandidatePath)
         return $false
     }
-    $otherFull = [System.IO.Path]::GetFullPath($OtherPath).TrimEnd('\')
-    if ($candFull -ieq $otherFull -or
-        $candFull.StartsWith($otherFull + '\', [System.StringComparison]::OrdinalIgnoreCase) -or
-        $otherFull.StartsWith($candFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
-        Write-AIOWrappedWarning (Get-AIOString 'config.invalid_dir_overlap')
-        return $false
+    $pathsToCheck = @($OtherPath) + @($AdditionalPaths)
+    foreach ($otherItem in $pathsToCheck) {
+        if ([string]::IsNullOrWhiteSpace($otherItem)) { continue }
+        $otherFull = [System.IO.Path]::GetFullPath($otherItem).TrimEnd('\')
+        if ($candFull -ieq $otherFull -or
+            $candFull.StartsWith($otherFull + '\', [System.StringComparison]::OrdinalIgnoreCase) -or
+            $otherFull.StartsWith($candFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+            Write-AIOWrappedWarning (Get-AIOString $OverlapMessageKey)
+            return $false
+        }
     }
     return $true
 }
@@ -1431,6 +1460,16 @@ function Show-ConfigMenu {
             }
             @{
                 Value      = '3'
+                Label      = (Get-AIOString 'config.opt_iso_download_dir')
+                Color      = 'White'
+                Details    = @(
+                    @{ Prefix = (Get-AIOString 'config.current_path'); PrefixColor = 'White'; Text = $Script:ISO_DOWNLOAD_DIR; Color = 'Yellow' }
+                    @{ Text = (Get-AIOString 'config.opt_iso_download_desc'); Color = 'Gray' }
+                )
+                SpaceAfter = $true
+            }
+            @{
+                Value      = '4'
                 Label      = (Get-AIOString 'config.opt_language')
                 Color      = 'White'
                 Details    = @(
@@ -1452,7 +1491,11 @@ function Show-ConfigMenu {
                 Write-Host (Get-AIOString 'config.select_new_mount') -ForegroundColor Yellow
                 $newPath = Select-PathDialog -DialogType Folder -Title (Get-AIOString 'config.dialog_mount_title')
                 if (-not [string]::IsNullOrWhiteSpace($newPath)) {
-                    if (Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:Scratch_DIR) {
+                    $validMount = Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:Scratch_DIR
+                    if ($validMount -and -not [string]::IsNullOrWhiteSpace($Script:ISO_DOWNLOAD_DIR)) {
+                        $validMount = Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:ISO_DOWNLOAD_DIR -OverlapMessageKey 'config.invalid_iso_dir_overlap'
+                    }
+                    if ($validMount) {
                         $Script:MOUNT_DIR = $newPath
                         Write-Log -LogLevel ACTION -Message "CONFIG: MOUNT_DIR cambiado a '$newPath'"
                         Save-Config
@@ -1471,7 +1514,11 @@ function Show-ConfigMenu {
                 Write-Host (Get-AIOString 'config.select_new_scratch') -ForegroundColor Yellow
                 $newPath = Select-PathDialog -DialogType Folder -Title (Get-AIOString 'config.dialog_scratch_title')
                 if (-not [string]::IsNullOrWhiteSpace($newPath)) {
-                    if (Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:MOUNT_DIR) {
+                    $validScratch = Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:MOUNT_DIR
+                    if ($validScratch -and -not [string]::IsNullOrWhiteSpace($Script:ISO_DOWNLOAD_DIR)) {
+                        $validScratch = Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:ISO_DOWNLOAD_DIR -OverlapMessageKey 'config.invalid_iso_dir_overlap'
+                    }
+                    if ($validScratch) {
                         $Script:Scratch_DIR = $newPath
                         Write-Log -LogLevel ACTION -Message "CONFIG: Scratch_DIR cambiado a '$newPath'"
                         Save-Config
@@ -1482,6 +1529,20 @@ function Show-ConfigMenu {
                 Pause
             }
             "3" {
+                Write-Host (Get-AIOString 'config.select_new_iso_download') -ForegroundColor Yellow
+                $newPath = Select-PathDialog -DialogType Folder -Title (Get-AIOString 'config.dialog_iso_download_title')
+                if (-not [string]::IsNullOrWhiteSpace($newPath)) {
+                    if (Test-AIOConfigDirectorySelection -CandidatePath $newPath -OtherPath $Script:MOUNT_DIR -AdditionalPaths @($Script:Scratch_DIR) -OverlapMessageKey 'config.invalid_iso_dir_overlap') {
+                        $Script:ISO_DOWNLOAD_DIR = $newPath
+                        Write-Log -LogLevel ACTION -Message "CONFIG: ISO_DOWNLOAD_DIR cambiado a '$newPath'"
+                        Save-Config
+                    }
+                } else {
+                    Write-Warning (Get-AIOString 'common.operation_cancelled_no_changes')
+                }
+                Pause
+            }
+            "4" {
                 if (Show-AIOLanguageSelector) {
                     Save-Config
                     $Script:AIODashboardCache = $null
@@ -2119,6 +2180,13 @@ function OOBE-Branding-Menu {
                 Details    = @(@{ Text = (Get-AIOString 'menu.oobe.opt2_desc'); Color = 'Gray' })
                 SpaceAfter = $true
             }
+            @{
+                Value      = '3'
+                Label      = (Get-AIOString 'menu.oobe.opt3')
+                Color      = 'Yellow'
+                Details    = @(@{ Text = (Get-AIOString 'menu.oobe.opt3_desc'); Color = 'Gray' })
+                SpaceAfter = $true
+            }
         )
         $opcionOOBE = [string](Show-AIOConsoleMenu -Items $oobeItems -AllowBack -BackValue 'V' -MenuId 'OobeBrandingMenu')
 
@@ -2132,6 +2200,16 @@ function OOBE-Branding-Menu {
         switch ($opcionOOBE.ToUpper()) {
             "1" { Write-Log -LogLevel INFO -Message "MenuOOBEBranding: Accediendo a 'Show-Unattend-GUI'"; Show-Unattend-GUI }
             "2" { Write-Log -LogLevel INFO -Message "MenuOOBEBranding: Accediendo a 'Show-OEMBranding-GUI'"; Show-OEMBranding-GUI }
+            "3" {
+                if (-not (Get-Command -Name 'Show-Cursores-GUI' -ErrorAction SilentlyContinue)) {
+                    Write-AIOWrappedWarning (Get-AIOString 'menu.oobe.cursores_missing')
+                    Write-Log -LogLevel ERROR -Message "MenuOOBEBranding: Modulo-Cursores.ps1 no cargado (Show-Cursores-GUI no disponible)."
+                    Pause
+                } else {
+                    Write-Log -LogLevel INFO -Message "MenuOOBEBranding: Accediendo a 'Show-Cursores-GUI'"
+                    Show-Cursores-GUI
+                }
+            }
             "V" { return }
             default {
                 Write-Warning (Get-AIOString 'common.invalid_option')
@@ -4836,6 +4914,13 @@ function Boot-Tools-Menu {
                 Details    = @(@{ Text = (Get-AIOString 'menu.boot_tools.opt4_desc'); Color = 'Gray' })
                 SpaceAfter = $true
             }
+            @{
+                Value      = '5'
+                Label      = (Get-AIOString 'menu.boot_tools.opt5')
+                Color      = 'White'
+                Details    = @(@{ Text = (Get-AIOString 'menu.boot_tools.opt5_desc'); Color = 'Gray' })
+                SpaceAfter = $true
+            }
         )
         $bootOpt = ([string](Show-AIOConsoleMenu -Items $bootItems -AllowBack -BackValue 'V' -MenuId 'BootToolsMenu')).Trim().ToUpper()
         switch ($bootOpt) {
@@ -4843,6 +4928,16 @@ function Boot-Tools-Menu {
             "2" { Invoke-IfMounted "Manage-WinRE-Menu" { Manage-WinRE-Menu } }
             "3" { Write-Log -LogLevel INFO -Message "MenuBoot: Accediendo a 'Show-IsoMaker-GUI'"; Show-IsoMaker-GUI }
             "4" { Write-Log -LogLevel INFO -Message "MenuBoot: Accediendo a 'Show-Deploy-To-VHD-GUI'"; Show-Deploy-To-VHD-GUI }
+            "5" {
+                if (-not (Get-Command -Name 'Show-DescargaISO-GUI' -ErrorAction SilentlyContinue)) {
+                    Write-AIOWrappedWarning (Get-AIOString 'menu.boot_tools.descarga_iso_missing')
+                    Write-Log -LogLevel ERROR -Message "MenuBoot: Modulo-DescargaISO.ps1 no cargado (Show-DescargaISO-GUI no disponible)."
+                    Pause
+                } else {
+                    Write-Log -LogLevel INFO -Message "MenuBoot: Accediendo a 'Show-DescargaISO-GUI'"
+                    Show-DescargaISO-GUI
+                }
+            }
             "V" { Write-Log -LogLevel INFO -Message "MenuBoot: Volviendo al menu principal"; return }
             default {
                 Write-Log -LogLevel WARN -Message "MenuBoot: Opcion invalida seleccionada ($bootOpt)."

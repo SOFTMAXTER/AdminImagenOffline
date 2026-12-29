@@ -120,6 +120,8 @@ Default repository:
 YourMainFolder\Lenguajes
 ```
 
+> 💡 **Direct UUP download:** you can also download standalone Language Packs (`Client-LanguagePack` `.esd`) and language FODs (`LanguageFeatures-*.cab`) for a specific build from **Boot & Media Tools → Download / Compose Official Image (ESD / UUP)** using the **Download Lang Packs** button.
+
 Recommended layout:
 
 ```text

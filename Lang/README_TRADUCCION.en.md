@@ -6,7 +6,7 @@ AdminImagenOffline automatically detects the host OS language (`[System.Globaliz
 
 ## How detection works
 
-1. **Saved preference (`config.json`):** When `"Language"` is set to `"auto"` (default), the Windows UI language is used. The preference is read early at startup (even before administrator, single-instance, and long-path prompts) and can be switched live under **[C] Settings → [3] Interface Language**, automatically invalidating the Dashboard and edition catalog caches.
+1. **Saved preference (`config.json`):** When `"Language"` is set to `"auto"` (default), the Windows UI language is used. The preference is read early at startup (even before administrator, single-instance, and long-path prompts) and can be switched live under **[C] Settings → [4] Interface Language**, automatically invalidating the Dashboard and edition catalog caches.
 2. **Fallback cascade:** If Windows is set to `pt-BR`, it looks for `Lang\pt-BR.json` first; if missing, `Lang\pt.json`; if still missing, it falls back to `Lang\es.json`.
 3. **Per-key fallback & fault tolerance:** If a translation is missing any newly added key, the string from `Lang\es.json` is shown automatically. If `Script\I18n.ps1` is missing, the orchestrator activates fallback stubs to display `[key]` without cascading errors.
 4. **Technical logs:** Forensic logs (`Logs\Registro.log` and internal logs from `IsoMaker`, `Actualizaciones`, and `Lenguajes`) as well as `DISM /English` parsing intentionally remain in their original technical language to streamline troubleshooting and support.
@@ -25,7 +25,7 @@ AdminImagenOffline automatically detects the host OS language (`[System.Globaliz
    ```
 3. Translate only the **values** (to the right of `:`). Do not change key names or placeholders like `{0}`, `{1}` that inject paths, numbers, or versions.
 4. Save the file as **UTF-8**.
-5. Launch AdminImagenOffline: the new language will appear automatically under **[C] Settings → [3] Interface Language** and auto-activate on Windows hosts using that locale.
+5. Launch AdminImagenOffline: the new language will appear automatically under **[C] Settings → [4] Interface Language** and auto-activate on Windows hosts using that locale.
 
 ## Usage in new PowerShell modules
 

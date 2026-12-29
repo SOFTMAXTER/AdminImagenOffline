@@ -244,6 +244,7 @@ using System.Runtime.InteropServices;
 
 public static class AIOReparseTagNative {
     public const uint IO_REPARSE_TAG_WOF = 0x80000017u;
+    public const uint IO_REPARSE_TAG_WIM = 0x80000008u;
     private const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010u;
     private const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400u;
     private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
@@ -315,7 +316,7 @@ public static class AIOReparseTagNative {
     public static bool IsNonWofReparseTag(bool isDirectory, bool isReparsePoint, uint reparseTag) {
         if (!isReparsePoint) return false;
         if (isDirectory) return true;
-        return reparseTag != IO_REPARSE_TAG_WOF;
+        return reparseTag != IO_REPARSE_TAG_WOF && reparseTag != IO_REPARSE_TAG_WIM;
     }
 }
 '@ -ErrorAction Stop
@@ -327,30 +328,47 @@ function Test-AIOIsNonWofReparsePoint {
         [System.Nullable[System.IO.FileAttributes]]$Attributes = $null
     )
 
+    $attrIsDir = $false
     if ($null -ne $Attributes) {
         if (-not ($Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
-        if ($Attributes -band [System.IO.FileAttributes]::Directory) { return $true }
+        $attrIsDir = [bool]($Attributes -band [System.IO.FileAttributes]::Directory)
     }
 
+    $hasLog = [bool](Get-Command -Name 'Write-Log' -ErrorAction SilentlyContinue)
     try {
         Initialize-AIOReparseTagNative
         [bool]$isDir = $false
         [bool]$isReparse = $false
         [uint32]$reparseTag = 0
         if ([AIOReparseTagNative]::TryGetFileReparseInfo($Path, [ref]$isDir, [ref]$isReparse, [ref]$reparseTag)) {
+            $effectiveIsDir = $isDir -or $attrIsDir
             if (-not $isReparse) {
                 # Si el llamador ya observo ReparsePoint, fallar cerrado ante desajuste TOCTOU.
-                return ($null -ne $Attributes)
+                if ($null -ne $Attributes) {
+                    if ($hasLog) {
+                        Write-Log -LogLevel WARN -Message ("DeltaPack: Ruta bloqueada por desajuste de punto de reanalisis (TOCTOU): '{0}' (Directory={1})." -f $Path, $attrIsDir)
+                    }
+                    return $true
+                }
+                return $false
             }
-            return [AIOReparseTagNative]::IsNonWofReparseTag($isDir, $isReparse, $reparseTag)
+            $blocked = [AIOReparseTagNative]::IsNonWofReparseTag($effectiveIsDir, $isReparse, $reparseTag)
+            if ($blocked -and $hasLog) {
+                Write-Log -LogLevel WARN -Message ("DeltaPack: Punto de reanalisis bloqueado -> '{0}' (Tag=0x{1:X8} | Directory={2})." -f $Path, $reparseTag, $effectiveIsDir)
+            }
+            return $blocked
         }
         if ($null -eq $Attributes) {
             # Fallback para raices de unidad (ej. 'C:\') donde FindFirstFileW no consulta la raiz.
             $fallbackAttrs = [System.IO.File]::GetAttributes($Path)
             if (-not ($fallbackAttrs -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
+            $attrIsDir = [bool]($fallbackAttrs -band [System.IO.FileAttributes]::Directory)
         }
     } catch {
         # Fail-closed: si no se puede leer el tag de reanalisis, bloquear por seguridad.
+    }
+    if ($hasLog) {
+        Write-Log -LogLevel WARN -Message ("DeltaPack: Punto de reanalisis bloqueado (fail-closed, tag no legible) -> '{0}' (Directory={1})." -f $Path, $attrIsDir)
     }
     return $true
 }

@@ -96,7 +96,7 @@ function Get-AIOWimEditionChoices {
     @('Core', 'CoreN', 'CoreK', 'CoreSingleLanguage', 'CoreCountrySpecific',
       'Professional', 'ProfessionalN', 'ProfessionalEducation', 'ProfessionalEducationN',
       'ProfessionalWorkstation', 'ProfessionalWorkstationN', 'ProfessionalCountrySpecific', 'ProfessionalSingleLanguage',
-      'Education', 'EducationN', 'Enterprise', 'EnterpriseN', 'EnterpriseG', 'EnterpriseGN', 'ServerRdsh', 'IoTEnterprise')
+      'Education', 'EducationN', 'Enterprise', 'EnterpriseN', 'EnterpriseG', 'EnterpriseGN', 'ServerRdsh', 'IoTEnterprise', 'PPIPro')
     if ($profile.IsWindows11) { @('IoTEnterpriseK', 'CloudEdition', 'CloudEditionN') }
     else { @('Cloud', 'CloudN') }
 }
@@ -233,5 +233,217 @@ function Show-AIOWimMetadataDraftEditor {
     } finally {
         $dialog.Dispose()
         if ($null -ne $dialogFont) { $dialogFont.Dispose() }
+    }
+}
+
+function ConvertTo-AIOMetadataNativeArg {
+    param([AllowEmptyString()][string]$Value = '')
+    if ($Value.Length -eq 0) { return '""' }
+    if ($Value -notmatch '[\s"]') { return $Value }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"')
+    $backslashes = 0
+    foreach ($ch in $Value.ToCharArray()) {
+        if ($ch -eq '\') {
+            $backslashes++
+        } elseif ($ch -eq '"') {
+            if ($backslashes -gt 0) { [void]$sb.Append(('\' * ($backslashes * 2))) }
+            [void]$sb.Append('\"')
+            $backslashes = 0
+        } else {
+            if ($backslashes -gt 0) { [void]$sb.Append(('\' * $backslashes)) }
+            [void]$sb.Append($ch)
+            $backslashes = 0
+        }
+    }
+    if ($backslashes -gt 0) { [void]$sb.Append(('\' * ($backslashes * 2))) }
+    [void]$sb.Append('"')
+    return $sb.ToString()
+}
+
+function Invoke-AIOWimApplyMetadataTemplates {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$WimPath,
+        [Parameter(Mandatory = $true)][string]$WimlibPath,
+        [string]$TempDir = ''
+    )
+
+    $appliedIndexes = New-Object 'System.Collections.Generic.List[int]'
+    $skippedIndexes = New-Object 'System.Collections.Generic.List[int]'
+    $errors = New-Object 'System.Collections.Generic.List[string]'
+
+    if (-not (Test-Path -LiteralPath $WimPath -PathType Leaf)) {
+        [void]$errors.Add("Image file not found: $WimPath")
+        return [pscustomobject]@{
+            Success        = $false
+            AppliedCount   = 0
+            SkippedCount   = 0
+            AppliedIndexes = [int[]]@()
+            SkippedIndexes = [int[]]@()
+            Errors         = [string[]]$errors.ToArray()
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $WimlibPath -PathType Leaf)) {
+        [void]$errors.Add("wimlib executable not found: $WimlibPath")
+        return [pscustomobject]@{
+            Success        = $false
+            AppliedCount   = 0
+            SkippedCount   = 0
+            AppliedIndexes = [int[]]@()
+            SkippedIndexes = [int[]]@()
+            Errors         = [string[]]$errors.ToArray()
+        }
+    }
+
+    $workTemp = if (-not [string]::IsNullOrWhiteSpace($TempDir)) { $TempDir } else { [System.IO.Path]::GetTempPath() }
+    if (-not (Test-Path -LiteralPath $workTemp -PathType Container)) {
+        New-Item -Path $workTemp -ItemType Directory -Force -ErrorAction Stop | Out-Null
+    }
+    $tmpXml = Join-Path -Path $workTemp -ChildPath ('_aio_meta_' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.xml')
+
+    $runWimlib = {
+        param([string]$Arguments)
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $WimlibPath
+        $psi.Arguments = $Arguments
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        try {
+            if (-not $proc.Start()) {
+                throw 'Failed to start wimlib-imagex process.'
+            }
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $proc.WaitForExit()
+            $stdOut = $outTask.GetAwaiter().GetResult()
+            $stdErr = $errTask.GetAwaiter().GetResult()
+            return [pscustomobject]@{
+                ExitCode = $proc.ExitCode
+                StdOut   = [string]$stdOut
+                StdErr   = [string]$stdErr
+            }
+        } finally {
+            $proc.Dispose()
+        }
+    }
+
+    try {
+        $extractArgs = ('info {0} --extract-xml {1}' -f (ConvertTo-AIOMetadataNativeArg $WimPath), (ConvertTo-AIOMetadataNativeArg $tmpXml))
+        $extractRes = & $runWimlib $extractArgs
+        if ($extractRes.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $tmpXml -PathType Leaf)) {
+            $detail = (($extractRes.StdErr + ' ' + $extractRes.StdOut) -replace '\s+', ' ').Trim()
+            if ($detail.Length -gt 240) { $detail = $detail.Substring(0, 240) }
+            [void]$errors.Add("wimlib info --extract-xml failed (exit $($extractRes.ExitCode)): $detail")
+            return [pscustomobject]@{
+                Success        = $false
+                AppliedCount   = 0
+                SkippedCount   = 0
+                AppliedIndexes = [int[]]@()
+                SkippedIndexes = [int[]]@()
+                Errors         = [string[]]$errors.ToArray()
+            }
+        }
+
+        $xmlBytes = [System.IO.File]::ReadAllBytes($tmpXml)
+        if ($xmlBytes.Length -ge 2 -and $xmlBytes[0] -eq 0xFF -and $xmlBytes[1] -eq 0xFE) {
+            $xmlText = [System.Text.Encoding]::Unicode.GetString($xmlBytes, 2, $xmlBytes.Length - 2)
+        } elseif ($xmlBytes.Length -ge 2 -and $xmlBytes[0] -eq 0xFE -and $xmlBytes[1] -eq 0xFF) {
+            $xmlText = [System.Text.Encoding]::BigEndianUnicode.GetString($xmlBytes, 2, $xmlBytes.Length - 2)
+        } elseif ($xmlBytes.Length -ge 3 -and $xmlBytes[0] -eq 0xEF -and $xmlBytes[1] -eq 0xBB -and $xmlBytes[2] -eq 0xBF) {
+            $xmlText = [System.Text.Encoding]::UTF8.GetString($xmlBytes, 3, $xmlBytes.Length - 3)
+        } else {
+            $xmlText = [System.Text.Encoding]::UTF8.GetString($xmlBytes)
+        }
+        $xmlText = $xmlText.TrimStart([char]0xFEFF)
+        [xml]$xmlDoc = $xmlText
+
+        $imageNodes = @($xmlDoc.WIM.IMAGE)
+        foreach ($node in $imageNodes) {
+            if ($null -eq $node) { continue }
+            $idx = 0
+            if (-not [int]::TryParse([string]$node.INDEX, [ref]$idx) -or $idx -le 0) { continue }
+
+            $winNode = $node.WINDOWS
+            $editionId = if ($null -ne $winNode) { ([string]$winNode.EDITIONID).Trim() } else { '' }
+            $build = if ($null -ne $winNode -and $null -ne $winNode.VERSION) { ([string]$winNode.VERSION.BUILD).Trim() } else { '' }
+            $installType = if ($null -ne $winNode) { ([string]$winNode.INSTALLATIONTYPE).Trim() } else { '' }
+            $productType = if ($null -ne $winNode) { ([string]$winNode.PRODUCTTYPE).Trim() } else { '' }
+            $flags = ([string]$node.FLAGS).Trim()
+            $origName = ([string]$node.NAME).Trim()
+
+            if ([string]::IsNullOrWhiteSpace($editionId)) {
+                [void]$skippedIndexes.Add($idx)
+                continue
+            }
+
+            $imgObj = [pscustomobject]@{
+                Index            = $idx
+                Edition          = $editionId
+                Build            = $build
+                InstallationType = $installType
+                ProductType      = $productType
+                Flags            = $flags
+                Name             = $origName
+                OriginalEdition  = $editionId
+                OriginalName     = $origName
+            }
+
+            $profile = Get-AIOWimImageProfile -Image $imgObj
+            if ($profile.Family -in @('WinPE', 'Legacy', 'Unknown')) {
+                [void]$skippedIndexes.Add($idx)
+                continue
+            }
+
+            $choices = @(Get-AIOWimEditionChoices -Image $imgObj)
+            if ($choices -inotcontains $editionId) {
+                [void]$skippedIndexes.Add($idx)
+                continue
+            }
+
+            try {
+                $meta = Get-AIOWimMetadataTemplate -Image $imgObj -EditionId $editionId
+                Assert-AIOWimMetadata -Metadata $meta
+
+                $setArgs = ('info {0} {1} {2} {3} --image-property {4} --image-property {5}' -f
+                    (ConvertTo-AIOMetadataNativeArg $WimPath),
+                    $idx,
+                    (ConvertTo-AIOMetadataNativeArg ([string]$meta.Name)),
+                    (ConvertTo-AIOMetadataNativeArg ([string]$meta.Description)),
+                    (ConvertTo-AIOMetadataNativeArg ('DISPLAYNAME=' + [string]$meta.DisplayName)),
+                    (ConvertTo-AIOMetadataNativeArg ('DISPLAYDESCRIPTION=' + [string]$meta.DisplayDescription)))
+
+                $setRes = & $runWimlib $setArgs
+                if ($setRes.ExitCode -ne 0) {
+                    $detail = (($setRes.StdErr + ' ' + $setRes.StdOut) -replace '\s+', ' ').Trim()
+                    if ($detail.Length -gt 240) { $detail = $detail.Substring(0, 240) }
+                    [void]$errors.Add("Index $idx ($editionId): wimlib info failed (exit $($setRes.ExitCode)): $detail")
+                    continue
+                }
+                [void]$appliedIndexes.Add($idx)
+            } catch {
+                [void]$errors.Add("Index $idx ($editionId): $($_.Exception.Message)")
+            }
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tmpXml -PathType Leaf) {
+            Remove-Item -LiteralPath $tmpXml -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    return [pscustomobject]@{
+        Success        = ($errors.Count -eq 0)
+        AppliedCount   = $appliedIndexes.Count
+        SkippedCount   = $skippedIndexes.Count
+        AppliedIndexes = [int[]]$appliedIndexes.ToArray()
+        SkippedIndexes = [int[]]$skippedIndexes.ToArray()
+        Errors         = [string[]]$errors.ToArray()
     }
 }

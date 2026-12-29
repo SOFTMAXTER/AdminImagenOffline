@@ -119,6 +119,8 @@ El repositorio predeterminado es:
 TuCarpetaPrincipal\Lenguajes
 ```
 
+> 💡 **Descarga directa desde UUP:** también puedes obtener los paquetes de idioma (`Client-LanguagePack` `.esd`) y FOD de idioma (`LanguageFeatures-*.cab`) para una compilación específica desde **Herramientas de Arranque y Medios → Descargar / Componer Imagen Oficial (ESD / UUP)** usando el botón **Descargar idiomas**.
+
 Estructura recomendada:
 
 ```text

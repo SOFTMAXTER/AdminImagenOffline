@@ -48,6 +48,7 @@ El módulo clasifica paquetes CAB y MSU mediante identidades y contenido interno
 - Detecta LCU de la etapa ESU de Windows 10 en imágenes cliente no LTSC y ofrece una preparación ESU offline experimental; si no la aceptas, detiene la integración con una explicación.
 - Verifica la integridad de `winre.wim` con `wimlib-imagex.exe` antes de reinyectarlo.
 - Genera reportes JSON y HTML (en el idioma activo de la interfaz `es`/`en` con etiquetas de estado localizadas), registro DISM y diagnóstico ZIP.
+- Admite ejecución delegada no interactiva desde la GUI mediante `Invoke-AIOUpdateMediaIntegration` (`-SkipPreflightBackup` con índice ligero de rutas/idiomas en memoria sin respaldo físico para carpetas *staging* efímeras, `-NonInteractive` sin avisos ni pausas, `-SilentConsole` ocultando la salida de consola y ejecutando `dism.exe` sin ventana mientras conserva `Registro.log` y `DISM_Consola.log`, y `-ProgressCallback` transmitiendo porcentajes reales de DISM en vivo por fase: WinRE, `install.wim`, `boot.wim`, SetupDU y optimización), utilizada por `Modulo-MotorUUP.ps1` sin alterar el modo interactivo de `[ 1 ] Actualizaciones`.
 
 ## Requisitos
 
