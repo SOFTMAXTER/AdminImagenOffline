@@ -211,6 +211,7 @@ public sealed class AIODismConsoleProgressSnapshot
     public bool CurrentLineEmpty { get; set; }
     public bool NextLineEmpty { get; set; }
     public bool HasTrailingChars { get; set; }
+    public string ConsolePhaseHint { get; set; }
 }
 
 public static class AIODismMonitorNative
@@ -222,6 +223,64 @@ public static class AIODismMonitorNative
     private static readonly Regex ProgressBarRegex = new Regex(
         "\\[\\s*[=\\s]*([0-9]{1,3}(?:\\.[0-9]+)?)%\\s*[=\\s]*\\]",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex MonitorLineRegex = new Regex(
+        "^\\s*\\[\\d{2}:\\d{2}:\\d{2}\\]",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex ConsoleUnmountRegex = new Regex(
+        "\\b(?:unmounting\\s+image|desmontando\\s+(?:la\\s+)?imagen)\\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex ConsoleMountRegex = new Regex(
+        "\\b(?:mounting\\s+image|montando\\s+(?:la\\s+)?imagen)\\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex ConsoleWriteRegex = new Regex(
+        "\\b(?:saving\\s+image|guardando\\s+(?:la\\s+)?imagen|exporting\\s+image|exportando\\s+(?:la\\s+)?imagen|applying\\s+image|aplicando\\s+(?:la\\s+)?imagen|splitting\\s+image|dividiendo\\s+(?:la\\s+)?imagen)\\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex ConsoleVerifyRegex = new Regex(
+        "\\b(?:verifying|verificando|checking\\s+integrity|comprobando\\s+(?:la\\s+)?integridad)\\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex ConsoleScanRegex = new Regex(
+        "\\b(?:scanning|escaneando|capturing\\s+image|capturando\\s+(?:la\\s+)?imagen)\\b",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    private static readonly Regex ConsoleServicingRegex = new Regex(
+        "(?:\\b(?:enabling\\s+features?|habilitando|adding\\s+package|agregando\\s+paquete|processing\\s+\\d+\\s+of\\s+\\d+|procesando\\s+\\d+\\s+de\\s+\\d+)\\b|\\b(?:installing|instalando)\\s)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    public static string DetectConsolePhaseKey(string line)
+    {
+        if (string.IsNullOrEmpty(line))
+        {
+            return string.Empty;
+        }
+        if (line.IndexOf("| CPU:", StringComparison.OrdinalIgnoreCase) >= 0 || MonitorLineRegex.IsMatch(line))
+        {
+            return string.Empty;
+        }
+        if (ConsoleUnmountRegex.IsMatch(line))
+        {
+            return "core.dism_mon_phase_unmount";
+        }
+        if (ConsoleMountRegex.IsMatch(line))
+        {
+            return "core.dism_mon_phase_mount";
+        }
+        if (ConsoleWriteRegex.IsMatch(line))
+        {
+            return "core.dism_mon_phase_write";
+        }
+        if (ConsoleVerifyRegex.IsMatch(line))
+        {
+            return "core.dism_mon_phase_verify";
+        }
+        if (ConsoleScanRegex.IsMatch(line))
+        {
+            return "core.dism_mon_phase_scan";
+        }
+        if (ConsoleServicingRegex.IsMatch(line))
+        {
+            return "core.dism_mon_phase_servicing";
+        }
+        return string.Empty;
+    }
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct PROCESSENTRY32W
@@ -574,6 +633,7 @@ public static class AIODismMonitorNative
         result.PercentText = string.Empty;
         result.PercentRow = -1;
         result.PercentEndCol = -1;
+        result.ConsolePhaseHint = string.Empty;
 
         if (maxLines < 1)
         {
@@ -661,6 +721,15 @@ public static class AIODismMonitorNative
             if (row == cursorY)
             {
                 result.CurrentLineEmpty = (rowText.Trim().Length == 0);
+            }
+
+            if (string.IsNullOrEmpty(result.ConsolePhaseHint))
+            {
+                string phaseHint = DetectConsolePhaseKey(rowText);
+                if (!string.IsNullOrEmpty(phaseHint))
+                {
+                    result.ConsolePhaseHint = phaseHint;
+                }
             }
 
             if (!result.HasPercent)
@@ -1026,6 +1095,7 @@ function New-AIODismMonitorSession {
     $existingLogPath = ''
     $hasLogLevel = $false
     $argScratchDir = ''
+    $primaryVerb = ''
 
     foreach ($arg in $Arguments) {
         if ($null -eq $arg) {
@@ -1033,6 +1103,15 @@ function New-AIODismMonitorSession {
         }
         $effectiveList.Add([string]$arg)
         $trimmed = ([string]$arg).Trim()
+        if ([string]::IsNullOrEmpty($primaryVerb)) {
+            foreach ($verb in $script:AIODismMonVerbs) {
+                if ($trimmed.Equals($verb, [StringComparison]::OrdinalIgnoreCase) -or
+                    $trimmed.StartsWith(($verb + ':'), [StringComparison]::OrdinalIgnoreCase)) {
+                    $primaryVerb = $verb.TrimStart('/')
+                    break
+                }
+            }
+        }
         if ($trimmed.StartsWith('/LogPath:', [StringComparison]::OrdinalIgnoreCase)) {
             $hasLogPath = $true
             $existingLogPath = Remove-AIODismMonQuotes -Value $trimmed.Substring('/LogPath:'.Length)
@@ -1126,6 +1205,7 @@ function New-AIODismMonitorSession {
         LogPath              = $logPath
         OwnsLogFile          = $ownsLogFile
         TargetWimPath        = $resolvedTargetWim
+        PrimaryVerb          = $primaryVerb
         InitialWimBytes      = $initialWimBytes
         ScratchDir           = $resolvedScratchDir
         StartTimeUtc         = $nowUtc
@@ -1177,20 +1257,23 @@ function Invoke-AIODismMonProcessLogLine {
         return
     }
 
-    if ($trimmed -match '(?i)\bunmount(?:ing)?\b|\bdesmontando\b|DISM\s+WIM\s+Provider.*\bunmount(?:ing)?\b') {
-        $Session.PhaseKey = 'core.dism_mon_phase_unmount'
-    } elseif ($trimmed -match '(?i)check(?:ing)?\s+integrity|\bcheckintegrity\b|\bverify(?:ing)?\b|\bverificando\b|\bvalidat(?:ing|ion)\b') {
-        $Session.PhaseKey = 'core.dism_mon_phase_verify'
-    } elseif ($trimmed -match '(?i)\bmount(?:ing)?\s+(?:the\s+)?image\b|\bmontando\b|DISM\s+WIM\s+Provider.*\b(?:mounting\b|mount(?:image|wim)\b|mount\s+(?:the\s+)?image\b)|/Mount-(?:Wim|Image)\b') {
-        $Session.PhaseKey = 'core.dism_mon_phase_mount'
-    } elseif ($trimmed -match '(?i)\bservicing\b|\b(?:applying|adding|installing)\s+package\b|\benabling\s+feature\b|\badding\s+driver\b|DISM\s+(?:Package|Driver|Appx)\s+Manager') {
-        $Session.PhaseKey = 'core.dism_mon_phase_servicing'
-    } elseif ($trimmed -match '(?i)\bsaving\s+image\b|\bwriting\b|\bexport(?:ing)?\b|\bapply(?:ing)?\b|\bcompress(?:ing)?\b|\bsplitting\b|DISM\s+WIM\s+Provider.*\b(?:save|saving|apply|applying|export|exporting|write|writing|split|splitting)\b') {
-        $Session.PhaseKey = 'core.dism_mon_phase_write'
-    } elseif ($trimmed -match '(?i)\bscan(?:ning)?\b|\bcaptur(?:e|ing)\b|\benumerat(?:e|ing)\b|\bcommit(?:ting)?\s+(?:changes|image)\b|/Commit-Image\b|DISM\s+WIM\s+Provider.*\b(?:scan|scanning|capture|capturing|enumerate|enumerating)\b') {
-        $Session.PhaseKey = 'core.dism_mon_phase_scan'
-    } elseif ($Session.PhaseKey -eq 'core.dism_mon_phase_init' -and $trimmed -match '(?i)\bprocessing\b|\bworking\b') {
-        $Session.PhaseKey = 'core.dism_mon_phase_working'
+    $isCommandLineEcho = ($trimmed -match '(?i)\b(?:Executing|Parent process)\s+command\s+line\s*:')
+    if (-not $isCommandLineEcho) {
+        if ($trimmed -match '(?i)\bunmount(?:ing)?\b|\bdesmontando\b|DISM\s+WIM\s+Provider.*\bunmount(?:ing)?\b') {
+            $Session.PhaseKey = 'core.dism_mon_phase_unmount'
+        } elseif ($trimmed -match '(?i)check(?:ing)?\s+integrity|\bcheckintegrity\b|\bverify(?:ing)?\b|\bverificando\b|\bvalidat(?:ing|ion)\b') {
+            $Session.PhaseKey = 'core.dism_mon_phase_verify'
+        } elseif ($trimmed -match '(?i)\bmount(?:ing)?\s+(?:the\s+)?image\b|\bmontando\b|DISM\s+WIM\s+Provider.*\b(?:mounting\b|mount(?:image|wim)\b|mount\s+(?:the\s+)?image\b)|/Mount-(?:Wim|Image)\b') {
+            $Session.PhaseKey = 'core.dism_mon_phase_mount'
+        } elseif ($trimmed -match '(?i)\bservicing\b|\b(?:applying|adding|installing)\s+package\b|\benabling\s+feature\b|\badding\s+driver\b|DISM\s+(?:Package|Driver|Appx)\s+Manager') {
+            $Session.PhaseKey = 'core.dism_mon_phase_servicing'
+        } elseif ($trimmed -match '(?i)\bsaving\s+image\b|\bwriting\b|\bexport(?:ing)?\b|\bapply(?:ing)?\b|\bcompress(?:ing)?\b|\bsplitting\b|DISM\s+WIM\s+Provider.*\b(?:save|saving|apply|applying|export|exporting|write|writing|split|splitting)\b') {
+            $Session.PhaseKey = 'core.dism_mon_phase_write'
+        } elseif ($trimmed -match '(?i)(?<![\\/])\b(?:scanning|escaneando|capturing|capturando|enumerating)\b|\bcommit(?:ting)?\s+(?:changes|image)\b') {
+            $Session.PhaseKey = 'core.dism_mon_phase_scan'
+        } elseif ($Session.PhaseKey -eq 'core.dism_mon_phase_init' -and $trimmed -match '(?i)\bprocessing\b|\bworking\b') {
+            $Session.PhaseKey = 'core.dism_mon_phase_working'
+        }
     }
 
     $isLocked = ($trimmed -match '(?i)0x80070020|0x80070005|sharing\s+violation|being\s+used\s+by\s+another\s+process|access\s+is\s+denied|\blocked\b|file\s+in\s+use')
@@ -1538,6 +1621,7 @@ function Get-AIODismConsoleProgressState {
         PercentEndCol    = -1
         CurrentLineEmpty = $false
         NextLineEmpty    = $false
+        ConsolePhaseHint = ''
     }
 
     if (-not (Initialize-AIODismMonitorNative)) {
@@ -1563,10 +1647,68 @@ function Get-AIODismConsoleProgressState {
             PercentEndCol    = [int]$snap.PercentEndCol
             CurrentLineEmpty = [bool]$snap.CurrentLineEmpty
             NextLineEmpty    = [bool]$snap.NextLineEmpty
+            ConsolePhaseHint = [string]$snap.ConsolePhaseHint
         }
     } catch {
         return $unavailable
     }
+}
+
+function Resolve-AIODismEffectivePhase {
+    param(
+        [Parameter(Mandatory = $true)]
+        [psobject]$Session,
+
+        [Parameter(Mandatory = $false)]
+        [psobject]$ConsoleState = $null,
+
+        [Parameter(Mandatory = $false)]
+        [psobject]$WimInfo = $null
+    )
+
+    $primaryVerb = if ($null -ne $Session.PSObject.Properties['PrimaryVerb']) { [string]$Session.PrimaryVerb } else { '' }
+    $initialWimBytes = if ($null -ne $Session.PSObject.Properties['InitialWimBytes']) { [long]$Session.InitialWimBytes } else { 0L }
+    $totalReadBytes = if ($null -ne $Session.PSObject.Properties['TotalReadBytes']) { [long]$Session.TotalReadBytes } else { 0L }
+    $phaseKey = if ($null -ne $Session.PSObject.Properties['PhaseKey']) { [string]$Session.PhaseKey } else { 'core.dism_mon_phase_init' }
+
+    $wimBytes = 0L
+    if ($null -ne $WimInfo -and $null -ne $WimInfo.PSObject.Properties['Bytes']) {
+        $wimBytes = [long]$WimInfo.Bytes
+    } elseif ($null -ne $Session.PSObject.Properties['CurrentWimBytes']) {
+        $wimBytes = [long]$Session.CurrentWimBytes
+    }
+
+    $wimDelta = [Math]::Max(0L, $wimBytes - $initialWimBytes)
+    $wimGrowing = ($wimDelta -ge 1MB)
+
+    $consoleAvailable = ($null -ne $ConsoleState -and $null -ne $ConsoleState.PSObject.Properties['Available'] -and [bool]$ConsoleState.Available)
+    $consoleHint = if ($consoleAvailable -and $null -ne $ConsoleState.PSObject.Properties['ConsolePhaseHint']) {
+        [string]$ConsoleState.ConsolePhaseHint
+    } else {
+        ''
+    }
+    $consoleHasPercent = ($consoleAvailable -and $null -ne $ConsoleState.PSObject.Properties['HasPercent'] -and [bool]$ConsoleState.HasPercent)
+
+    if ($consoleAvailable -and -not [string]::IsNullOrWhiteSpace($consoleHint)) {
+        if ($consoleHint -eq 'core.dism_mon_phase_write' -and
+            (-not $wimGrowing) -and
+            (-not $consoleHasPercent) -and
+            ($totalReadBytes -ge 1MB) -and
+            ($primaryVerb -in @('Capture-Image', 'Commit-Image', 'Unmount-Wim', 'Unmount-Image'))) {
+            return 'core.dism_mon_phase_scan'
+        }
+        return $consoleHint
+    }
+
+    if ($wimGrowing -and ($phaseKey -in @('core.dism_mon_phase_init', 'core.dism_mon_phase_scan', 'core.dism_mon_phase_working'))) {
+        return 'core.dism_mon_phase_write'
+    }
+
+    if (($phaseKey -eq 'core.dism_mon_phase_init') -and ($totalReadBytes -ge 1MB)) {
+        return 'core.dism_mon_phase_scan'
+    }
+
+    return $phaseKey
 }
 
 function Invoke-AIODismLiveMonitorLoop {
@@ -1617,7 +1759,9 @@ function Invoke-AIODismLiveMonitorLoop {
 
             [void](Update-AIODismMonitorProcessMetrics -Session $Session -RootPid $Process.Id)
             $wimInfo = Get-AIODismMonitorWimSize -Session $Session
-            $consoleState = Get-AIODismConsoleProgressState -MaxLines 6
+            $consoleState = Get-AIODismConsoleProgressState -MaxLines 8
+            $effectivePhase = Resolve-AIODismEffectivePhase -Session $Session -ConsoleState $consoleState -WimInfo $wimInfo
+            $Session.PhaseKey = $effectivePhase
 
             $elapsedTs = [DateTime]::UtcNow - [DateTime]$Session.StartTimeUtc
             if ($elapsedTs.TotalSeconds -lt 0.0) {
