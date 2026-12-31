@@ -1416,7 +1416,7 @@ function Mount-Image {
     $swWim = [Diagnostics.Stopwatch]::StartNew()
     $mountResult = $null
     try {
-        $mountResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -WaitForToolOnly -Arguments @(
+        $mountResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -WaitForToolOnly -TargetWimPath $selectedImagePath -Arguments @(
             '/Mount-Wim',
             "/WimFile:$selectedImagePath",
             "/Index:$INDEX",
@@ -1639,7 +1639,7 @@ function Unmount-Image {
         }
 
         try {
-            $unmountResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Unmount-Wim', "/MountDir:$Script:MOUNT_DIR", $dismArg)
+            $unmountResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -TargetWimPath $Script:WIM_FILE_PATH -Arguments @('/Unmount-Wim', "/MountDir:$Script:MOUNT_DIR", $dismArg)
         } catch {
             $swUnmount.Stop()
             Write-Log -LogLevel ERROR -Message "UnmountManager: Excepcion al ejecutar DISM /Unmount-Wim (Intento $retry de $maxRetries): $($_.Exception.Message)"
@@ -1755,7 +1755,7 @@ function Reload-Image {
         Unmount-Hives | Out-Host
 
         Write-AIOWrappedHost ("  " + (Get-AIOString 'montaje.reload_step2')) -ForegroundColor Yellow
-        $result = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Unmount-Image', "/MountDir:$Script:MOUNT_DIR", '/Discard')
+        $result = Invoke-AIOConsoleSystemTool -Tool dism.exe -TargetWimPath $Script:WIM_FILE_PATH -Arguments @('/Unmount-Image', "/MountDir:$Script:MOUNT_DIR", '/Discard')
         if ($result.ExitCode -ne 0) { throw (Get-AIOString 'errors.e220' -FormatArgs @(($result.ExitCode))) }
         $unmountedInReload = $true
         $Script:IMAGE_MOUNTED = 0
@@ -1765,7 +1765,7 @@ function Reload-Image {
         $Script:ForceMenuRefresh = $false
 
         Write-AIOWrappedHost ("  " + (Get-AIOString 'montaje.reload_step3' $reloadIndex $reloadMountDir)) -ForegroundColor Yellow
-        $result = Invoke-AIOConsoleSystemTool -Tool dism.exe -WaitForToolOnly -Arguments @('/Mount-Image', "/ImageFile:$reloadWimPath", "/Index:$reloadIndex", "/MountDir:$Script:MOUNT_DIR")
+        $result = Invoke-AIOConsoleSystemTool -Tool dism.exe -WaitForToolOnly -TargetWimPath $reloadWimPath -Arguments @('/Mount-Image', "/ImageFile:$reloadWimPath", "/Index:$reloadIndex", "/MountDir:$Script:MOUNT_DIR")
         if ($result.ExitCode -ne 0) { throw (Get-AIOString 'errors.e221' -FormatArgs @(($result.ExitCode))) }
         $Script:IMAGE_MOUNTED = 1
 

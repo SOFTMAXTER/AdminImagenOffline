@@ -586,7 +586,7 @@ public sealed class AIODescargaParallelDownloader : IDisposable
         _bufferSize = bufferSize < 65536 ? 65536 : bufferSize;
         _connections = connections < 1 ? 1 : connections;
         _minSegmentBytes = minSegmentBytes < 65536L ? 65536L : minSegmentBytes;
-        _userAgent = string.IsNullOrEmpty(userAgent) ? "AdminImagenOffline/1.5.23" : userAgent;
+        _userAgent = string.IsNullOrEmpty(userAgent) ? "AdminImagenOffline/1.5.24" : userAgent;
 
         _doneEvent = new ManualResetEventSlim(false);
         _cts = new CancellationTokenSource();
@@ -1385,7 +1385,7 @@ function Invoke-AIODescargaHttpDownloadToFile {
             [Math]::Max(65536, $BufferSize),
             $effectiveConnections,
             $effectiveMinSeg,
-            'AdminImagenOffline/1.5.23'
+            'AdminImagenOffline/1.5.24'
         )
 
         while (-not $handle.IsCompleted) {

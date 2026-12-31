@@ -53,7 +53,7 @@
 # ==============================================================================
 
 $script:AIOUup_ApiBaseUrl = 'https://api.uupdump.net'
-$script:AIOUup_UserAgent = 'AdminImagenOffline/1.5.23 (UUP-Engine)'
+$script:AIOUup_UserAgent = 'AdminImagenOffline/1.5.24 (UUP-Engine)'
 $script:AIOUup_LastApiCallUtc = [datetime]::MinValue
 
 # ------------------------------------------------------------------------------
@@ -3291,7 +3291,7 @@ public sealed class AIOUupParallelDownloader : IDisposable
         _minSegmentBytes = minSegmentBytes > 0L ? minSegmentBytes : 8388608L;
         _timeoutMs = timeoutMs >= 5000 ? timeoutMs : 45000;
         _bufferSize = bufferSize >= 65536 ? (bufferSize <= 1048576 ? bufferSize : 1048576) : 262144;
-        _userAgent = string.IsNullOrEmpty(userAgent) ? "AdminImagenOffline/1.5.23 (UUP-Engine)" : userAgent;
+        _userAgent = string.IsNullOrEmpty(userAgent) ? "AdminImagenOffline/1.5.24 (UUP-Engine)" : userAgent;
         _totalBytes = _expectedBytes;
         _connectionsUsed = 1;
     }

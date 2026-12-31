@@ -8,7 +8,7 @@
 .AUTHOR
     SOFTMAXTER
 .VERSION
-    1.5.23
+    1.5.24
 
 # ==============================================================================
 # Copyright (C) 2026 SOFTMAXTER
@@ -41,7 +41,7 @@
 # =================================================================
 #  Version del Script
 # =================================================================
-$script:Version = "1.5.23"
+$script:Version = "1.5.24"
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -1578,15 +1578,13 @@ function Mount-Save-Menu {
             }
         )
         if ($Script:IMAGE_MOUNTED -eq 1) {
-            $msItems += @{
-                Value      = '2'
-                Label      = (Get-AIOString 'menu.mount_save.opt2')
-                Color      = 'White'
-                SpaceAfter = $true
-            }
-        }
-        if ($Script:IMAGE_MOUNTED -gt 0) {
             $msItems += @(
+                @{
+                    Value      = '2'
+                    Label      = (Get-AIOString 'menu.mount_save.opt2')
+                    Color      = 'White'
+                    SpaceAfter = $true
+                }
                 @{ Type = 'Header'; Text = (Get-AIOString 'menu.mount_save.sec_save'); Color = 'Yellow' }
                 @{
                     Value      = '3'
@@ -1609,6 +1607,10 @@ function Mount-Save-Menu {
                     Details    = @(@{ Text = (Get-AIOString 'menu.mount_save.opt5_desc'); Color = 'Gray' })
                     SpaceAfter = $true
                 }
+            )
+        }
+        if ($Script:IMAGE_MOUNTED -gt 0) {
+            $msItems += @(
                 @{ Type = 'Header'; Text = (Get-AIOString 'menu.mount_save.sec_unmount'); Color = 'Yellow' }
                 @{
                     Value      = '6'
@@ -1617,14 +1619,16 @@ function Mount-Save-Menu {
                     Details    = @(@{ Text = (Get-AIOString 'menu.mount_save.opt6_desc'); Color = 'Gray' })
                     SpaceAfter = $true
                 }
-                @{
+            )
+            if ($Script:IMAGE_MOUNTED -eq 1) {
+                $msItems += @{
                     Value      = '7'
                     Label      = (Get-AIOString 'menu.mount_save.opt7')
                     Color      = 'White'
                     Details    = @(@{ Text = (Get-AIOString 'menu.mount_save.opt7_desc'); Color = 'Gray' })
                     SpaceAfter = $true
                 }
-            )
+            }
         }
         $msItems += @{
             Value      = 'L'
@@ -1638,6 +1642,11 @@ function Mount-Save-Menu {
         if ($opcionMS.ToUpper() -in @("3","4","5","6","7") -and $Script:IMAGE_MOUNTED -eq 0) {
             Write-Warning (Get-AIOString 'menu.mount_save.not_mounted_warn')
             Pause
+            continue
+        }
+        if ($opcionMS.ToUpper() -in @("2","3","4","5","7") -and $Script:IMAGE_MOUNTED -eq 2) {
+            Write-Warning (Get-AIOString 'common.invalid_option')
+            Start-Sleep 1
             continue
         }
 
@@ -5111,20 +5120,56 @@ function Invoke-AIOConsoleSystemTool {
     param(
         [Parameter(Mandatory=$true)][ValidateSet('dism.exe','reagentc.exe')][string]$Tool,
         [Parameter(Mandatory=$true)][ValidateNotNullOrEmpty()][string[]]$Arguments,
-        [switch]$WaitForToolOnly
+        [switch]$WaitForToolOnly,
+        [string]$TargetWimPath = '',
+        [switch]$NoLiveMonitor
     )
     if ([string]::IsNullOrWhiteSpace($env:SystemRoot)) { throw (Get-AIOString 'errors.e417') }
     $systemFolder = 'System32'
     if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) { $systemFolder = 'Sysnative' }
     $exe = Join-Path $env:SystemRoot "$systemFolder\$Tool"
+    $effectiveArguments = $Arguments
+    $monitorSession = $null
+    if ($Tool -eq 'dism.exe' -and -not $NoLiveMonitor) {
+        $monitorLoaded = (
+            $null -ne (Get-Command -Name 'Test-AIODismShouldMonitor' -CommandType Function -ErrorAction SilentlyContinue) -and
+            $null -ne (Get-Command -Name 'New-AIODismMonitorSession' -CommandType Function -ErrorAction SilentlyContinue) -and
+            $null -ne (Get-Command -Name 'Invoke-AIODismLiveMonitorLoop' -CommandType Function -ErrorAction SilentlyContinue) -and
+            $null -ne (Get-Command -Name 'Complete-AIODismMonitorSession' -CommandType Function -ErrorAction SilentlyContinue)
+        )
+        if ($monitorLoaded) {
+            try {
+                if (Test-AIODismShouldMonitor -Arguments $Arguments) {
+                    $monitorSession = New-AIODismMonitorSession -Arguments $Arguments -TargetWimPath $TargetWimPath
+                    if ($null -ne $monitorSession -and $null -ne $monitorSession.EffectiveArguments -and @($monitorSession.EffectiveArguments).Count -gt 0) {
+                        $effectiveArguments = @($monitorSession.EffectiveArguments)
+                    } else {
+                        if ($null -ne $monitorSession) {
+                            try { [void](Complete-AIODismMonitorSession -Session $monitorSession -ExitCode -1) } catch {}
+                        }
+                        $monitorSession = $null
+                    }
+                }
+            } catch {
+                if ($null -ne $monitorSession) {
+                    try { [void](Complete-AIODismMonitorSession -Session $monitorSession -ExitCode -1) } catch {}
+                    $monitorSession = $null
+                }
+                if ($null -ne (Get-Command -Name 'Write-Log' -CommandType Function -ErrorAction SilentlyContinue)) {
+                    Write-Log -LogLevel WARN -Message "ConsoleTool: No se pudo iniciar el monitor DISM en vivo ($($_.Exception.Message)). Continuando sin monitor."
+                }
+            }
+        }
+    }
     # Start-Process une ArgumentList en una cadena. Proteger espacios, comillas
     # y barras finales segun las reglas de argumentos nativos de Windows.
-    $commandLine = (@($Arguments | ForEach-Object {
+    $commandLine = (@($effectiveArguments | ForEach-Object {
         $escaped = [regex]::Replace($_, '(\\*)"', '$1$1\"')
         $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
         '"' + $escaped + '"'
     }) -join ' ')
     $process = $null
+    $exitCode = -1
     try {
         # El hijo hereda la consola incluso si el caller captura este resultado.
         # No redirigir stdout/stderr: DISM conserva su progreso en la misma linea.
@@ -5136,7 +5181,24 @@ function Invoke-AIOConsoleSystemTool {
         $start.UseShellExecute = $false
         $process = [Diagnostics.Process]::Start($start)
         if ($null -eq $process) { throw (Get-AIOString 'errors.e502' -FormatArgs @($Tool)) }
-        if ($WaitForToolOnly) {
+        if ($null -ne $monitorSession) {
+            if ($WaitForToolOnly -and $null -ne (Get-Command -Name 'Write-Log' -CommandType Function -ErrorAction SilentlyContinue)) {
+                Write-Log -LogLevel INFO -Message "ConsoleTool: $Tool iniciado, PID=$($process.Id)."
+            }
+            try {
+                [void](Invoke-AIODismLiveMonitorLoop -Process $process -Session $monitorSession -WaitForToolOnly:$WaitForToolOnly)
+            } catch {
+                if ($null -ne (Get-Command -Name 'Write-Log' -CommandType Function -ErrorAction SilentlyContinue)) {
+                    Write-Log -LogLevel WARN -Message "ConsoleTool: Fallo el monitor DISM en vivo ($($_.Exception.Message)). Esperando finalizacion directa de $Tool."
+                }
+                if (-not $process.HasExited) {
+                    $process.WaitForExit()
+                }
+            }
+            if (-not $process.HasExited) {
+                $process.WaitForExit()
+            }
+        } elseif ($WaitForToolOnly) {
             Write-Log -LogLevel INFO -Message "ConsoleTool: $Tool iniciado, PID=$($process.Id)."
             while (-not $process.WaitForExit(30000)) {
                 Write-Host (Get-AIOString 'core.waiting_tool' $Tool $process.Id) -ForegroundColor DarkGray
@@ -5145,8 +5207,14 @@ function Invoke-AIOConsoleSystemTool {
             $process.WaitForExit()
         }
         if ($null -eq $process -or $null -eq $process.ExitCode) { throw (Get-AIOString 'errors.e460' -FormatArgs @($Tool)) }
-        [pscustomobject]@{ ExitCode = [int]$process.ExitCode }
+        $exitCode = [int]$process.ExitCode
+        [pscustomobject]@{ ExitCode = $exitCode }
     } finally {
+        if ($null -ne $monitorSession) {
+            try {
+                [void](Complete-AIODismMonitorSession -Session $monitorSession -ExitCode $exitCode)
+            } catch {}
+        }
         if ($null -ne $process) { $process.Dispose() }
     }
 }

@@ -1570,6 +1570,82 @@ function Get-AIOOfflineCursorState {
     }
 }
 
+function Update-AIOCursorThemeFiles {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$MountDir,
+        [AllowEmptyString()][string]$SchemeName = '',
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$RoleMap
+    )
+
+    $updated = New-Object 'System.Collections.Generic.List[string]'
+    if ([string]::IsNullOrWhiteSpace($MountDir)) { return [string[]]$updated.ToArray() }
+
+    $themeCandidates = @(
+        (Join-Path -Path $MountDir -ChildPath 'Windows\Resources\Themes\oem.theme'),
+        (Join-Path -Path $MountDir -ChildPath 'Users\Default\AppData\Local\Microsoft\Windows\Themes\oem.theme')
+    )
+
+    $roleOrder = @('AppStarting','Arrow','Crosshair','Hand','Help','IBeam','No','NWPen','Person','Pin','SizeAll','SizeNESW','SizeNS','SizeNWSE','SizeWE','UpArrow','Wait')
+    $sbCur = New-Object System.Text.StringBuilder
+    [void]$sbCur.Append("[Control Panel\Cursors]`r`n")
+    foreach ($rn in $roleOrder) {
+        $cv = if ($RoleMap.Contains($rn) -and $null -ne $RoleMap[$rn]) { [string]$RoleMap[$rn] } else { '' }
+        [void]$sbCur.Append("$rn=$cv`r`n")
+    }
+    $defName = if (-not [string]::IsNullOrWhiteSpace($SchemeName)) { $SchemeName.Trim() } else { 'CustomCursors' }
+    [void]$sbCur.Append("DefaultValue=$defName`r`n")
+    $cursorsSection = $sbCur.ToString()
+
+    foreach ($tp in $themeCandidates) {
+        if (-not (Test-Path -LiteralPath $tp -PathType Leaf)) { continue }
+        try {
+            $rawBytes = [System.IO.File]::ReadAllBytes($tp)
+            $content = if ($rawBytes.Length -ge 2 -and $rawBytes[0] -eq 0xFF -and $rawBytes[1] -eq 0xFE) {
+                [System.Text.Encoding]::Unicode.GetString($rawBytes, 2, $rawBytes.Length - 2)
+            } elseif ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) {
+                [System.Text.Encoding]::UTF8.GetString($rawBytes, 3, $rawBytes.Length - 3)
+            } else {
+                [System.Text.Encoding]::UTF8.GetString($rawBytes)
+            }
+            $norm = ($content -replace "`r`n", "`n" -replace "`r", "`n") -replace "`n", "`r`n"
+
+            if ($norm -match '(?im)^\[Control Panel\\Cursors\]\r?\n') {
+                $newContent = [regex]::Replace(
+                    $norm,
+                    '(?ims)^\[Control Panel\\Cursors\].*?(?=^\[|\z)',
+                    [System.Text.RegularExpressions.MatchEvaluator]{ param($m) ($cursorsSection + "`r`n") },
+                    1
+                )
+            } elseif ($norm -match '(?im)^\[Control Panel\\Desktop\]\r?\n') {
+                $newContent = [regex]::Replace(
+                    $norm,
+                    '(?im)^\[Control Panel\\Desktop\]',
+                    [System.Text.RegularExpressions.MatchEvaluator]{ param($m) ($cursorsSection + "`r`n" + $m.Value) },
+                    1
+                )
+            } else {
+                $trimmed = $norm.TrimEnd("`r", "`n")
+                $newContent = $trimmed + "`r`n`r`n" + $cursorsSection
+            }
+
+            $outEnc = [System.Text.Encoding]::ASCII
+            foreach ($ch in $newContent.ToCharArray()) {
+                if ([int]$ch -gt 127) {
+                    $outEnc = [System.Text.Encoding]::Unicode
+                    break
+                }
+            }
+            [System.IO.File]::WriteAllText($tp, $newContent, $outEnc)
+            [void]$updated.Add($tp)
+        } catch {
+            Write-AIOCursorLog -LogLevel WARN -Message "Failed to update oem.theme '$tp': $($_.Exception.Message)"
+        }
+    }
+
+    return [string[]]$updated.ToArray()
+}
+
 function Invoke-AIOApplyOfflineCursors {
     [CmdletBinding()]
     param(
@@ -1737,7 +1813,12 @@ function Invoke-AIOApplyOfflineCursors {
             $appliedLogonScreen = $true
         }
 
-        Write-AIOCursorLog -LogLevel ACTION -Message "Applied cursors scheme='$effectiveName' copied=$($copiedFiles.Count) regSys=$registeredSystem defaultUser=$activatedDefaultUser logon=$appliedLogonScreen size=$CursorBaseSize shadow=$PointerShadow"
+        $updatedThemeFiles = @()
+        if ($ActivateScheme) {
+            $updatedThemeFiles = @(Update-AIOCursorThemeFiles -MountDir $MountDir -SchemeName $effectiveName -RoleMap $finalRoles)
+        }
+
+        Write-AIOCursorLog -LogLevel ACTION -Message "Applied cursors scheme='$effectiveName' copied=$($copiedFiles.Count) regSys=$registeredSystem defaultUser=$activatedDefaultUser logon=$appliedLogonScreen themes=$($updatedThemeFiles.Count) size=$CursorBaseSize shadow=$PointerShadow"
 
         return [pscustomobject]@{
             Success              = $true
@@ -1748,6 +1829,7 @@ function Invoke-AIOApplyOfflineCursors {
             RegisteredSystem     = $registeredSystem
             ActivatedDefaultUser = $activatedDefaultUser
             AppliedLogonScreen   = $appliedLogonScreen
+            UpdatedThemeFiles    = [string[]]$updatedThemeFiles
             Error                = ''
         }
     } catch {

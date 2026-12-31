@@ -394,7 +394,7 @@ function Convert-VHD {
         Write-Host ''
         
         $vhdCaptureScratch = New-AIODismScratchDir -Prefix 'vhdcap' -BaseDir $workRoot
-        $captureResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @(
+        $captureResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -TargetWimPath $pendingWim -Arguments @(
             '/Capture-Image',
             "/ImageFile:$pendingWim",
             "/CaptureDir:$DRIVE_LETTER`:\",

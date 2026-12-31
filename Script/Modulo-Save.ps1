@@ -186,13 +186,13 @@ function Save-Changes {
                 Write-AIOWrappedHost (Get-AIOString 'save.commit_wait') -ForegroundColor Gray
                 Write-Host ""
                 Write-Log -LogLevel ACTION -Message "SaveManager: Ejecutando DISM /Commit-Image para sobrescribir el indice $Script:MOUNTED_INDEX."
-                $saveResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR", "/ScratchDir:$commitScratch")
+                $saveResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -TargetWimPath $Script:WIM_FILE_PATH -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR", "/ScratchDir:$commitScratch")
             } else {
                 Write-AIOWrappedHost (Get-AIOString 'save.append_start') -ForegroundColor Yellow
                 Write-AIOWrappedHost (Get-AIOString 'save.append_wait') -ForegroundColor Gray
                 Write-Host ""
                 Write-Log -LogLevel ACTION -Message "SaveManager: Ejecutando DISM /Commit-Image /Append para crear un indice nuevo en la imagen."
-                $saveResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR", '/Append', "/ScratchDir:$commitScratch")
+                $saveResult = Invoke-AIOConsoleSystemTool -Tool dism.exe -TargetWimPath $Script:WIM_FILE_PATH -Arguments @('/Commit-Image', "/MountDir:$Script:MOUNT_DIR", '/Append', "/ScratchDir:$commitScratch")
             }
         } catch {
             $sw.Stop()
@@ -405,7 +405,7 @@ function Save-Changes {
             $arguments = @('/Capture-Image', "/ImageFile:$pending", "/CaptureDir:$Script:MOUNT_DIR", "/Name:$IMAGE_NAME",
                 "/Description:$IMAGE_DESC", '/Compress:max', '/CheckIntegrity', "/ScratchDir:$captureScratch")
             if ($bootable) { $arguments += '/Bootable' }
-            $result = Invoke-AIOConsoleSystemTool -Tool dism.exe -Arguments $arguments
+            $result = Invoke-AIOConsoleSystemTool -Tool dism.exe -TargetWimPath $pending -Arguments $arguments
             if ($result.ExitCode -ne 0) { throw (Get-AIOString 'errors.e039' -FormatArgs @(($result.ExitCode))) }
             $indexes = @(Get-WindowsImage -ImagePath $pending -ErrorAction Stop)
             $outputInfo = Get-AIOWimContainerInfo -Path $pending

@@ -3,6 +3,8 @@
 #
 #  CONTENIDO   : Test-AIOOobeIntroMp4File, Get-AIOOobeIntroVideoStatus,
 #                Set-AIOOobeIntroVideo, Restore-AIOOobeIntroVideo,
+#                Get-AIOOemSlideshowIntervalPresets, Get-AIOOemSlideshowImages,
+#                Build-AIOOemThemeContent, Invoke-AIOOemApplySlideshow,
 #                Get-AIOOemPendingChangesSummary, Show-AIOOemApplySummaryDialog,
 #                Show-OEMBranding-GUI
 #  DEPENDENCIAS DEL NUCLEO (heredadas via dot-source):
@@ -598,6 +600,408 @@ function Restore-AIOOobeIntroVideo {
     return (Get-AIOOobeIntroVideoStatus -MountDir $MountDir)
 }
 
+function Get-AIOOemSlideshowIntervalPresets {
+    <#
+    .SYNOPSIS
+        Devuelve los presets ordenados de intervalo para el slideshow de fondo de escritorio.
+    #>
+    [CmdletBinding()]
+    param()
+
+    return @(
+        [PSCustomObject]@{ LabelKey = 'oem.slide_int_1m';  IntervalMs = [int]60000 }
+        [PSCustomObject]@{ LabelKey = 'oem.slide_int_10m'; IntervalMs = [int]600000 }
+        [PSCustomObject]@{ LabelKey = 'oem.slide_int_30m'; IntervalMs = [int]1800000 }
+        [PSCustomObject]@{ LabelKey = 'oem.slide_int_1h';  IntervalMs = [int]3600000 }
+        [PSCustomObject]@{ LabelKey = 'oem.slide_int_6h';  IntervalMs = [int]21600000 }
+        [PSCustomObject]@{ LabelKey = 'oem.slide_int_1d';  IntervalMs = [int]86400000 }
+    )
+}
+
+function Get-AIOOemSlideshowImages {
+    <#
+    .SYNOPSIS
+        Enumera las imagenes validas (.jpg, .jpeg, .png, .bmp) de nivel superior en una carpeta,
+        omitiendo archivos vacios y puntos de reanalisis (reparse points), ordenadas con OrdinalIgnoreCase.
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$FolderPath = ''
+    )
+
+    if ([string]::IsNullOrWhiteSpace($FolderPath) -or
+        -not (Test-Path -LiteralPath $FolderPath -PathType Container)) {
+        return @()
+    }
+
+    $allowedExt = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    [void]$allowedExt.Add('.jpg')
+    [void]$allowedExt.Add('.jpeg')
+    [void]$allowedExt.Add('.png')
+    [void]$allowedExt.Add('.bmp')
+
+    $files = @(Get-ChildItem -LiteralPath $FolderPath -File -ErrorAction SilentlyContinue | Where-Object {
+        (($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) -and
+        ($_.Length -gt 0) -and
+        ($allowedExt.Contains([System.IO.Path]::GetExtension($_.Name)))
+    })
+
+    if ($files.Count -gt 1) {
+        $typed = [System.IO.FileInfo[]]$files
+        $keys = New-Object string[] $typed.Length
+        for ($i = 0; $i -lt $typed.Length; $i++) {
+            $keys[$i] = $typed[$i].Name
+        }
+        [System.Array]::Sort($keys, $typed, [System.StringComparer]::OrdinalIgnoreCase)
+        $files = $typed
+    }
+
+    return @($files)
+}
+
+function Get-AIOOemThemeEncoding {
+    param([AllowEmptyString()][string]$Content = '')
+    foreach ($ch in $Content.ToCharArray()) {
+        if ([int]$ch -gt 127) {
+            return [System.Text.Encoding]::Unicode
+        }
+    }
+    return [System.Text.Encoding]::ASCII
+}
+
+function Get-AIOOemCursorsSectionFromRegistry {
+    <#
+    .SYNOPSIS
+        Lee un esquema de punteros personalizado desde OfflineUser\Control Panel\Cursors sin expandir %SystemRoot%.
+        Devuelve $null si la colmena no esta montada o si solo tiene los valores predeterminados de Aero.
+    #>
+    [CmdletBinding()]
+    param(
+        [string]$UserSubKey = 'OfflineUser\Control Panel\Cursors',
+        [Microsoft.Win32.RegistryKey]$BaseKey = $null
+    )
+
+    $stdAeroDefaults = @{
+        'AppStarting' = '%SystemRoot%\cursors\aero_working.ani'
+        'Arrow'       = '%SystemRoot%\cursors\aero_arrow.cur'
+        'Crosshair'   = ''
+        'Hand'        = '%SystemRoot%\cursors\aero_link.cur'
+        'Help'        = '%SystemRoot%\cursors\aero_helpsel.cur'
+        'IBeam'       = ''
+        'No'          = '%SystemRoot%\cursors\aero_unavail.cur'
+        'NWPen'       = '%SystemRoot%\cursors\aero_pen.cur'
+        'Person'      = '%SystemRoot%\cursors\aero_person.cur'
+        'Pin'         = '%SystemRoot%\cursors\aero_pin.cur'
+        'SizeAll'     = '%SystemRoot%\cursors\aero_move.cur'
+        'SizeNESW'    = '%SystemRoot%\cursors\aero_nesw.cur'
+        'SizeNS'      = '%SystemRoot%\cursors\aero_ns.cur'
+        'SizeNWSE'    = '%SystemRoot%\cursors\aero_nwse.cur'
+        'SizeWE'      = '%SystemRoot%\cursors\aero_ew.cur'
+        'UpArrow'     = '%SystemRoot%\cursors\aero_up.cur'
+        'Wait'        = '%SystemRoot%\cursors\aero_busy.ani'
+    }
+    $roleOrder = @('AppStarting','Arrow','Crosshair','Hand','Help','IBeam','No','NWPen','Person','Pin','SizeAll','SizeNESW','SizeNS','SizeNWSE','SizeWE','UpArrow','Wait')
+
+    $root = if ($null -ne $BaseKey) { $BaseKey } else { [Microsoft.Win32.Registry]::LocalMachine }
+    $k = $null
+    try {
+        $k = $root.OpenSubKey($UserSubKey, $false)
+        if ($null -eq $k) { return $null }
+
+        $schemeName = [string]$k.GetValue('', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $schemeName = $schemeName.Trim()
+        $roleMap = @{}
+        $isCustom = ($schemeName.Length -gt 0 -and -not [string]::Equals($schemeName, 'Windows Default', [System.StringComparison]::OrdinalIgnoreCase))
+
+        foreach ($rn in $roleOrder) {
+            $rawVal = $k.GetValue($rn, '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            $strVal = if ($null -ne $rawVal) { ([string]$rawVal).Trim() } else { '' }
+            $roleMap[$rn] = $strVal
+            if (-not $isCustom) {
+                $defVal = [string]$stdAeroDefaults[$rn]
+                if ($rn -in @('Pin', 'Person') -and [string]::IsNullOrEmpty($strVal)) {
+                    continue
+                }
+                if (-not [string]::Equals($strVal, $defVal, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $isCustom = $true
+                }
+            }
+        }
+
+        if (-not $isCustom) { return $null }
+        return [PSCustomObject]@{
+            SchemeName = if ([string]::IsNullOrWhiteSpace($schemeName)) { 'CustomCursors' } else { $schemeName }
+            RoleMap    = $roleMap
+        }
+    } catch {
+        return $null
+    } finally {
+        if ($null -ne $k) { try { $k.Dispose() } catch {} }
+    }
+}
+
+function Build-AIOOemThemeContent {
+    <#
+    .SYNOPSIS
+        Construye el contenido INI de oem.theme para fondo unico o slideshow rotativo.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$WallpaperPath,
+        [ValidateSet('Dark', 'Light')][string]$ThemeMode = 'Light',
+        [string]$SlideshowRootPath = '',
+        [int]$SlideshowIntervalMs = 600000,
+        [bool]$SlideshowShuffle = $true,
+        [switch]$OmitCursorsSection,
+        [hashtable]$CursorsOverride = $null,
+        [string]$CursorsSchemeName = '',
+        [string]$WallpaperStyle = '10'
+    )
+
+    $roleOrder = @('AppStarting','Arrow','Crosshair','Hand','Help','IBeam','No','NWPen','Person','Pin','SizeAll','SizeNESW','SizeNS','SizeNWSE','SizeWE','UpArrow','Wait')
+    $cursorsBlock = if ($null -ne $CursorsOverride) {
+        $sbCur = New-Object System.Text.StringBuilder
+        [void]$sbCur.Append("`r`n[Control Panel\Cursors]`r`n")
+        foreach ($rn in $roleOrder) {
+            $cv = if ($CursorsOverride.ContainsKey($rn) -and $null -ne $CursorsOverride[$rn]) { [string]$CursorsOverride[$rn] } else { '' }
+            [void]$sbCur.Append("$rn=$cv`r`n")
+        }
+        $defName = if (-not [string]::IsNullOrWhiteSpace($CursorsSchemeName)) { $CursorsSchemeName.Trim() } else { 'CustomCursors' }
+        [void]$sbCur.Append("DefaultValue=$defName")
+        $sbCur.ToString()
+    } elseif ($OmitCursorsSection) {
+        ''
+    } else {
+        @"
+
+[Control Panel\Cursors]
+AppStarting=%SystemRoot%\cursors\aero_working.ani
+Arrow=%SystemRoot%\cursors\aero_arrow.cur
+Crosshair=
+Hand=%SystemRoot%\cursors\aero_link.cur
+Help=%SystemRoot%\cursors\aero_helpsel.cur
+IBeam=
+No=%SystemRoot%\cursors\aero_unavail.cur
+NWPen=%SystemRoot%\cursors\aero_pen.cur
+SizeAll=%SystemRoot%\cursors\aero_move.cur
+SizeNESW=%SystemRoot%\cursors\aero_nesw.cur
+SizeNS=%SystemRoot%\cursors\aero_ns.cur
+SizeNWSE=%SystemRoot%\cursors\aero_nwse.cur
+SizeWE=%SystemRoot%\cursors\aero_ew.cur
+UpArrow=%SystemRoot%\cursors\aero_up.cur
+Wait=%SystemRoot%\cursors\aero_busy.ani
+DefaultValue=Windows Default
+DefaultValue.MUI=@main.cpl,-1020
+"@
+    }
+
+    $desktopSep = if ($null -eq $CursorsOverride -and $OmitCursorsSection) { "`r`n" } else { "`r`n`r`n" }
+
+    $slideshowBlock = ''
+    if (-not [string]::IsNullOrWhiteSpace($SlideshowRootPath)) {
+        $shuffleVal = if ($SlideshowShuffle) { 1 } else { 0 }
+        $slideshowBlock = @"
+
+
+[Slideshow]
+Interval=$SlideshowIntervalMs
+Shuffle=$shuffleVal
+ImagesRootPath=$SlideshowRootPath
+"@
+    }
+
+    $content = @"
+[Theme]
+DisplayName=OEM Theme
+SetLogonBackground=0
+
+; Computer - SHIDI_SERVER
+[CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\DefaultIcon]
+DefaultValue=%SystemRoot%\System32\imageres.dll,-109
+
+; UsersFiles - SHIDI_USERFILES
+[CLSID\{59031A47-3F72-44A7-89C5-5595FE6B30EE}\DefaultIcon]
+DefaultValue=%SystemRoot%\System32\imageres.dll,-123
+
+; Recycle Bin - SHIDI_RECYCLERFULL SHIDI_RECYCLER
+[CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\DefaultIcon]
+Full=%SystemRoot%\System32\imageres.dll,-54
+Empty=%SystemRoot%\System32\imageres.dll,-55
+$cursorsBlock$desktopSep[Control Panel\Desktop]
+Wallpaper=$WallpaperPath
+TileWallpaper=0
+WallpaperStyle=$WallpaperStyle
+Pattern=
+
+[VisualStyles]
+Path=%ResourceDir%\Themes\Aero\Aero.msstyles
+ColorStyle=NormalColor
+Size=NormalSize
+AutoColorization=1
+ColorizationColor=0XC40078D4
+SystemMode=$ThemeMode
+AppMode=$ThemeMode
+
+[boot]
+SCRNSAVE.EXE=
+
+[MasterThemeSelector]
+MTSM=RJSPBS
+
+[Sounds]
+SchemeName=@%SystemRoot%\System32\mmres.dll,-800$slideshowBlock
+"@
+
+    return $content
+}
+
+function Invoke-AIOOemApplySlideshow {
+    <#
+    .SYNOPSIS
+        Inyecta una carpeta de fondos rotativos (Slideshow), escribe oem.theme en Themes y perfil Default,
+        y configura las claves offline de registro correspondientes.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$MountDir,
+        [Parameter(Mandatory = $true)][string]$SourceFolder,
+        [int]$IntervalMs = 600000,
+        [bool]$Shuffle = $true,
+        [ValidateSet('Dark', 'Light')][string]$ThemeMode = 'Light',
+        [scriptblock]$SetOfflineKeyCallback = $null,
+        [hashtable]$CursorsOverride = $null,
+        [string]$CursorsSchemeName = '',
+        [string]$CursorsRegistrySubKey = 'OfflineUser\Control Panel\Cursors'
+    )
+
+    $hasAioString = [bool](Get-Command -Name 'Get-AIOString' -ErrorAction SilentlyContinue)
+    $hasWriteLog  = [bool](Get-Command -Name 'Write-Log' -ErrorAction SilentlyContinue)
+
+    $images = @(Get-AIOOemSlideshowImages -FolderPath $SourceFolder)
+    if ($images.Count -eq 0) {
+        $errMsg = if ($hasAioString) { Get-AIOString 'oem.err_wall_folder_empty' } else { 'oem.err_wall_folder_empty' }
+        throw $errMsg
+    }
+
+    $destDir = Join-Path $MountDir 'Windows\Web\Wallpaper\Corporate\Slideshow'
+    if (-not (Test-Path -LiteralPath $destDir -PathType Container)) {
+        New-Item -Path $destDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+    }
+
+    Get-ChildItem -LiteralPath $destDir -File -Force -ErrorAction SilentlyContinue | ForEach-Object {
+        Remove-Item -LiteralPath $_.FullName -Force -ErrorAction Stop
+    }
+
+    $copiedFiles = New-Object 'System.Collections.Generic.List[string]'
+    $index = 1
+    foreach ($img in $images) {
+        $ext = [System.IO.Path]::GetExtension($img.Name).ToLowerInvariant()
+        $destName = [string]::Format([System.Globalization.CultureInfo]::InvariantCulture, 'slide_{0:D3}{1}', $index, $ext)
+        $destPath = Join-Path $destDir $destName
+        Copy-Item -LiteralPath $img.FullName -Destination $destPath -Force -ErrorAction Stop
+        [void]$copiedFiles.Add($destPath)
+        $index++
+    }
+
+    $firstExt          = [System.IO.Path]::GetExtension($images[0].Name).ToLowerInvariant()
+    $firstFileName     = "slide_001$firstExt"
+    $firstWallInternal = "C:\Windows\Web\Wallpaper\Corporate\Slideshow\$firstFileName"
+    $firstWallTheme    = "%SystemRoot%\Web\Wallpaper\Corporate\Slideshow\$firstFileName"
+    $slideRootTheme    = '%SystemRoot%\Web\Wallpaper\Corporate\Slideshow'
+
+    $effectiveCursors = $CursorsOverride
+    $effectiveCursorScheme = $CursorsSchemeName
+    if ($null -eq $effectiveCursors) {
+        $regCursors = Get-AIOOemCursorsSectionFromRegistry -UserSubKey $CursorsRegistrySubKey
+        if ($null -ne $regCursors) {
+            $effectiveCursors = $regCursors.RoleMap
+            $effectiveCursorScheme = $regCursors.SchemeName
+        }
+    }
+
+    $themeParams = @{
+        WallpaperPath       = $firstWallTheme
+        ThemeMode           = $ThemeMode
+        SlideshowRootPath   = $slideRootTheme
+        SlideshowIntervalMs = $IntervalMs
+        SlideshowShuffle    = $Shuffle
+    }
+    if ($null -ne $effectiveCursors) {
+        $themeParams['CursorsOverride'] = $effectiveCursors
+        $themeParams['CursorsSchemeName'] = $effectiveCursorScheme
+    } else {
+        $themeParams['OmitCursorsSection'] = $true
+    }
+    $oemThemeContent = Build-AIOOemThemeContent @themeParams
+    $oemThemeEncoding = Get-AIOOemThemeEncoding -Content $oemThemeContent
+
+    $sysThemeDir = Join-Path $MountDir 'Windows\Resources\Themes'
+    if (-not (Test-Path -LiteralPath $sysThemeDir -PathType Container)) {
+        New-Item -Path $sysThemeDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+    }
+    $sysThemePath = Join-Path $sysThemeDir 'oem.theme'
+    [System.IO.File]::WriteAllText($sysThemePath, $oemThemeContent, $oemThemeEncoding)
+
+    $userThemeDir = Join-Path $MountDir 'Users\Default\AppData\Local\Microsoft\Windows\Themes'
+    if (-not (Test-Path -LiteralPath $userThemeDir -PathType Container)) {
+        New-Item -Path $userThemeDir -ItemType Directory -Force -ErrorAction Stop | Out-Null
+    }
+    $userThemePath = Join-Path $userThemeDir 'oem.theme'
+    [System.IO.File]::WriteAllText($userThemePath, $oemThemeContent, $oemThemeEncoding)
+
+    $writeKey = {
+        param([string]$SubPath, [hashtable]$Values)
+        if ($null -ne $SetOfflineKeyCallback) {
+            & $SetOfflineKeyCallback $SubPath $Values
+        } else {
+            Set-OfflineKey -SubPath $SubPath -Values $Values
+        }
+    }
+
+    $shuffleDword = if ($Shuffle) { 1 } else { 0 }
+
+    & $writeKey 'OfflineUser\Control Panel\Desktop' @{
+        'Wallpaper'      = @{ Value = $firstWallInternal; Type = 'String' }
+        'WallpaperStyle' = @{ Value = '10';               Type = 'String' }
+        'TileWallpaper'  = @{ Value = '0';                Type = 'String' }
+    }
+    & $writeKey 'OfflineUser\Control Panel\Personalization\Desktop Slideshow' @{
+        'Interval'          = @{ Value = [int]$IntervalMs;   Type = 'DWord' }
+        'Shuffle'           = @{ Value = [int]$shuffleDword; Type = 'DWord' }
+        'AnimationDuration' = @{ Value = 1000;               Type = 'DWord' }
+    }
+    & $writeKey 'OfflineUser\Software\Microsoft\Windows\CurrentVersion\Themes' @{
+        'CurrentTheme' = @{ Value = 'C:\Windows\Resources\Themes\oem.theme'; Type = 'String' }
+    }
+    & $writeKey 'OfflineSoftware\Microsoft\Windows\CurrentVersion\Themes' @{
+        'InstallTheme'      = @{ Value = '%SystemRoot%\Resources\Themes\oem.theme'; Type = 'String' }
+        'InstallThemeLight' = @{ Value = '%SystemRoot%\Resources\Themes\oem.theme'; Type = 'String' }
+    }
+    if (Test-Path -LiteralPath (Join-Path $MountDir 'Windows\SysWOW64')) {
+        & $writeKey 'OfflineSoftware\WOW6432Node\Microsoft\Windows\CurrentVersion\Themes' @{
+            'InstallTheme'      = @{ Value = '%SystemRoot%\Resources\Themes\oem.theme'; Type = 'String' }
+            'InstallThemeLight' = @{ Value = '%SystemRoot%\Resources\Themes\oem.theme'; Type = 'String' }
+        }
+    }
+
+    $cursorLogNote = if ($null -ne $effectiveCursors) { ", Cursores: '$effectiveCursorScheme'" } else { '' }
+    if ($hasWriteLog) {
+        Write-Log -LogLevel INFO -Message "OEM_Branding: Slideshow aplicado -> $($copiedFiles.Count) imagen(es) en $destDir (Intervalo: ${IntervalMs}ms, Shuffle: $Shuffle, Tema: $ThemeMode$cursorLogNote)."
+    }
+
+    return [PSCustomObject]@{
+        ImageCount             = $copiedFiles.Count
+        DestinationDir         = $destDir
+        FirstWallpaperPath     = $firstWallInternal
+        ThemePath              = $sysThemePath
+        IntervalMs             = [int]$IntervalMs
+        Shuffle                = [bool]$Shuffle
+        CopiedFiles            = @($copiedFiles.ToArray())
+        CustomCursorsPreserved = ($null -ne $effectiveCursors)
+        CustomCursorsScheme    = if ($null -ne $effectiveCursors) { $effectiveCursorScheme } else { '' }
+    }
+}
+
 function Get-AIOOemPendingChangesSummary {
     <#
     .SYNOPSIS
@@ -611,6 +1015,9 @@ function Get-AIOOemPendingChangesSummary {
         [string]$EditionCategory = '',
         [int]$Build = 0,
         [string]$WallpaperPath = '',
+        [ValidateSet('Single', 'Folder')][string]$WallpaperMode = 'Single',
+        [int]$SlideshowIntervalMs = 600000,
+        [bool]$SlideshowShuffle = $true,
         [string]$LockScreenPath = '',
         [string]$AvatarPath = '',
         [ValidateSet('None', 'Dark', 'Light')][string]$ThemeMode = 'None',
@@ -637,19 +1044,48 @@ function Get-AIOOemPendingChangesSummary {
                  ($EditionCategory -eq 'Pro' -and $Build -ge 22621)
 
     $wallWillApply = $false
+    $wallSlideshowWillApply = $false
     if (-not [string]::IsNullOrWhiteSpace($WallpaperPath)) {
-        if (Test-Path -LiteralPath $WallpaperPath -PathType Leaf) {
-            $wallWillApply = $true
-            $wallExt = [System.IO.Path]::GetExtension($WallpaperPath)
-            $wallMethod = if ($ForcePolicy) { Get-AIOString 'oem.method_wall_csp' } else { Get-AIOString 'oem.method_wall_theme' }
-            [void]$items.Add([PSCustomObject]@{
-                Label  = Get-AIOString 'oem.sum_lbl_wall'
-                Method = $wallMethod
-                Detail = [System.IO.Path]::GetFileName($WallpaperPath)
-                Target = "Windows\Web\Wallpaper\Corporate\background$wallExt + oem.theme + Default User"
-            })
+        if ($WallpaperMode -eq 'Folder') {
+            $imgs = @(Get-AIOOemSlideshowImages -FolderPath $WallpaperPath)
+            if ($imgs.Count -gt 0) {
+                $wallSlideshowWillApply = $true
+                $presets = @(Get-AIOOemSlideshowIntervalPresets)
+                $matchedPreset = $presets | Where-Object { $_.IntervalMs -eq $SlideshowIntervalMs } | Select-Object -First 1
+                $intLabel = if ($null -ne $matchedPreset) {
+                    Get-AIOString $matchedPreset.LabelKey
+                } else {
+                    "$([Math]::Max(1, [int][Math]::Round($SlideshowIntervalMs / 60000.0))) min"
+                }
+                $shuffleTag = if ($SlideshowShuffle) { Get-AIOString 'oem.slide_shuffle_tag' } else { '' }
+                $folderLeaf = [System.IO.Path]::GetFileName($WallpaperPath.TrimEnd('\', '/'))
+                if ([string]::IsNullOrWhiteSpace($folderLeaf)) { $folderLeaf = $WallpaperPath }
+                [void]$items.Add([PSCustomObject]@{
+                    Label  = Get-AIOString 'oem.sum_lbl_wall_slideshow'
+                    Method = (Get-AIOString 'oem.method_wall_slideshow' $imgs.Count $intLabel $shuffleTag)
+                    Detail = "$($imgs.Count) img — $folderLeaf"
+                    Target = 'Windows\Web\Wallpaper\Corporate\Slideshow + Windows\Resources\Themes\oem.theme + Default User'
+                })
+                if ($ForcePolicy) {
+                    [void]$warnings.Add((Get-AIOString 'oem.sum_warn_slideshow_policy'))
+                }
+            } else {
+                [void]$warnings.Add((Get-AIOString 'oem.sum_warn_wall_folder_empty' $WallpaperPath))
+            }
         } else {
-            [void]$warnings.Add((Get-AIOString 'oem.sum_warn_file_missing' (Get-AIOString 'oem.sum_lbl_wall') $WallpaperPath))
+            if (Test-Path -LiteralPath $WallpaperPath -PathType Leaf) {
+                $wallWillApply = $true
+                $wallExt = [System.IO.Path]::GetExtension($WallpaperPath)
+                $wallMethod = if ($ForcePolicy) { Get-AIOString 'oem.method_wall_csp' } else { Get-AIOString 'oem.method_wall_theme' }
+                [void]$items.Add([PSCustomObject]@{
+                    Label  = Get-AIOString 'oem.sum_lbl_wall'
+                    Method = $wallMethod
+                    Detail = [System.IO.Path]::GetFileName($WallpaperPath)
+                    Target = "Windows\Web\Wallpaper\Corporate\background$wallExt + oem.theme + Default User"
+                })
+            } else {
+                [void]$warnings.Add((Get-AIOString 'oem.sum_warn_file_missing' (Get-AIOString 'oem.sum_lbl_wall') $WallpaperPath))
+            }
         }
     }
 
@@ -749,7 +1185,7 @@ function Get-AIOOemPendingChangesSummary {
                 Detail = $permMethod
                 Target = $permTarget
             })
-        } else {
+        } elseif (-not $wallSlideshowWillApply) {
             [void]$warnings.Add((Get-AIOString 'oem.sum_warn_policy_noop'))
         }
     }
@@ -1154,7 +1590,7 @@ function Show-OEMBranding-GUI {
     # ------------------------------------------------------------------
     $form                 = New-Object System.Windows.Forms.Form
     $form.Text            = Get-AIOString 'oem.form_title'
-    $form.Size            = New-Object System.Drawing.Size(980, 700)
+    $form.Size            = New-Object System.Drawing.Size(980, 758)
     $form.StartPosition   = "CenterScreen"
     $form.BackColor       = [System.Drawing.Color]::FromArgb(30, 30, 30)
     $form.ForeColor       = [System.Drawing.Color]::White
@@ -1183,27 +1619,50 @@ function Show-OEMBranding-GUI {
     $grpImages           = New-Object System.Windows.Forms.GroupBox
     $grpImages.Text      = Get-AIOString 'oem.grp_images'
     $grpImages.Location  = "20, 70"
-    $grpImages.Size      = "520, 380"
+    $grpImages.Size      = "520, 438"
     $grpImages.ForeColor = [System.Drawing.Color]::Cyan
     $form.Controls.Add($grpImages)
 
     # --- FONDO DE ESCRITORIO ---
+    $slideIntervalPresets = @(Get-AIOOemSlideshowIntervalPresets)
+
     $lblWall           = New-Object System.Windows.Forms.Label
     $lblWall.Text      = Get-AIOString 'oem.lbl_wall'
-    $lblWall.Location  = "15, 30"
+    $lblWall.Location  = "15, 20"
     $lblWall.AutoSize  = $true
     $lblWall.ForeColor = [System.Drawing.Color]::White
     $grpImages.Controls.Add($lblWall)
 
     $lblWallHint           = New-Object System.Windows.Forms.Label
     $lblWallHint.Text      = Get-AIOString 'oem.lbl_wall_hint'
-    $lblWallHint.Location  = "165, 30"
+    $lblWallHint.Location  = "145, 20"
     $lblWallHint.AutoSize  = $true
     $lblWallHint.ForeColor = [System.Drawing.Color]::Silver
     $grpImages.Controls.Add($lblWallHint)
 
+    $pnlWallMode           = New-Object System.Windows.Forms.Panel
+    $pnlWallMode.Location  = "15, 42"
+    $pnlWallMode.Size      = "330, 24"
+    $pnlWallMode.BackColor = $form.BackColor
+    $grpImages.Controls.Add($pnlWallMode)
+
+    $radWallSingle           = New-Object System.Windows.Forms.RadioButton
+    $radWallSingle.Text      = Get-AIOString 'oem.wall_mode_single'
+    $radWallSingle.Location  = "0, 1"
+    $radWallSingle.AutoSize  = $true
+    $radWallSingle.Checked   = $true
+    $radWallSingle.ForeColor = [System.Drawing.Color]::White
+    $pnlWallMode.Controls.Add($radWallSingle)
+
+    $radWallFolder           = New-Object System.Windows.Forms.RadioButton
+    $radWallFolder.Text      = Get-AIOString 'oem.wall_mode_folder'
+    $radWallFolder.Location  = "120, 1"
+    $radWallFolder.AutoSize  = $true
+    $radWallFolder.ForeColor = [System.Drawing.Color]::White
+    $pnlWallMode.Controls.Add($radWallFolder)
+
     $txtWall           = New-Object System.Windows.Forms.TextBox
-    $txtWall.Location  = "15, 50"
+    $txtWall.Location  = "15, 68"
     $txtWall.Size      = "235, 23"
     $txtWall.BackColor = [System.Drawing.Color]::FromArgb(50, 50, 50)
     $txtWall.ForeColor = [System.Drawing.Color]::White
@@ -1212,37 +1671,82 @@ function Show-OEMBranding-GUI {
 
     $btnWall           = New-Object System.Windows.Forms.Button
     $btnWall.Text      = Get-AIOString 'oem.btn_browse'
-    $btnWall.Location  = "260, 48"
+    $btnWall.Location  = "260, 66"
     $btnWall.Size      = "80, 26"
     $btnWall.BackColor = [System.Drawing.Color]::Gray
     $btnWall.FlatStyle = "Flat"
     $grpImages.Controls.Add($btnWall)
 
+    $pnlSlideshow           = New-Object System.Windows.Forms.Panel
+    $pnlSlideshow.Location  = "15, 96"
+    $pnlSlideshow.Size      = "485, 58"
+    $pnlSlideshow.BackColor = $form.BackColor
+    $pnlSlideshow.Visible   = $false
+    $grpImages.Controls.Add($pnlSlideshow)
+
+    $lblSlideInterval           = New-Object System.Windows.Forms.Label
+    $lblSlideInterval.Text      = Get-AIOString 'oem.lbl_slide_interval'
+    $lblSlideInterval.Location  = "0, 4"
+    $lblSlideInterval.AutoSize  = $true
+    $lblSlideInterval.ForeColor = [System.Drawing.Color]::White
+    $pnlSlideshow.Controls.Add($lblSlideInterval)
+
+    $cmbSlideInterval               = New-Object System.Windows.Forms.ComboBox
+    $cmbSlideInterval.Location      = "92, 1"
+    $cmbSlideInterval.Size          = "125, 23"
+    $cmbSlideInterval.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $cmbSlideInterval.BackColor     = [System.Drawing.Color]::FromArgb(50, 50, 50)
+    $cmbSlideInterval.ForeColor     = [System.Drawing.Color]::White
+    $cmbSlideInterval.FlatStyle     = [System.Windows.Forms.FlatStyle]::Flat
+    foreach ($preset in $slideIntervalPresets) {
+        [void]$cmbSlideInterval.Items.Add((Get-AIOString $preset.LabelKey))
+    }
+    if ($cmbSlideInterval.Items.Count -gt 1) {
+        $cmbSlideInterval.SelectedIndex = 1
+    }
+    $pnlSlideshow.Controls.Add($cmbSlideInterval)
+
+    $chkSlideShuffle           = New-Object System.Windows.Forms.CheckBox
+    $chkSlideShuffle.Text      = Get-AIOString 'oem.chk_slide_shuffle'
+    $chkSlideShuffle.Location  = "0, 32"
+    $chkSlideShuffle.AutoSize  = $true
+    $chkSlideShuffle.Checked   = $true
+    $chkSlideShuffle.ForeColor = [System.Drawing.Color]::White
+    $pnlSlideshow.Controls.Add($chkSlideShuffle)
+
+    $lblSlideCount           = New-Object System.Windows.Forms.Label
+    $lblSlideCount.Text      = Get-AIOString 'oem.slide_count_idle'
+    $lblSlideCount.Location  = "128, 34"
+    $lblSlideCount.Size      = "352, 20"
+    $lblSlideCount.ForeColor = [System.Drawing.Color]::Silver
+    $pnlSlideshow.Controls.Add($lblSlideCount)
+
     $picWall                = New-Object System.Windows.Forms.PictureBox
-    $picWall.Location       = "355, 25"
+    $picWall.Location       = "355, 42"
     $picWall.Size           = "144, 81"
     $picWall.SizeMode       = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
     $picWall.BackColor      = [System.Drawing.Color]::FromArgb(60, 60, 60)
     $picWall.BorderStyle    = [System.Windows.Forms.BorderStyle]::FixedSingle
     $grpImages.Controls.Add($picWall)
+    $picWall.BringToFront()
 
     # --- PANTALLA DE BLOQUEO ---
     $lblLock           = New-Object System.Windows.Forms.Label
     $lblLock.Text      = Get-AIOString 'oem.lbl_lock'
-    $lblLock.Location  = "15, 120"
+    $lblLock.Location  = "15, 164"
     $lblLock.AutoSize  = $true
     $lblLock.ForeColor = [System.Drawing.Color]::White
     $grpImages.Controls.Add($lblLock)
 
     $lblLockHint           = New-Object System.Windows.Forms.Label
     $lblLockHint.Text      = Get-AIOString 'oem.lbl_wall_hint'
-    $lblLockHint.Location  = "165, 120"
+    $lblLockHint.Location  = "165, 164"
     $lblLockHint.AutoSize  = $true
     $lblLockHint.ForeColor = [System.Drawing.Color]::Silver
     $grpImages.Controls.Add($lblLockHint)
 
     $txtLock           = New-Object System.Windows.Forms.TextBox
-    $txtLock.Location  = "15, 140"
+    $txtLock.Location  = "15, 190"
     $txtLock.Size      = "235, 23"
     $txtLock.BackColor = [System.Drawing.Color]::FromArgb(50, 50, 50)
     $txtLock.ForeColor = [System.Drawing.Color]::White
@@ -1251,14 +1755,14 @@ function Show-OEMBranding-GUI {
 
     $btnLock           = New-Object System.Windows.Forms.Button
     $btnLock.Text      = Get-AIOString 'oem.btn_browse'
-    $btnLock.Location  = "260, 138"
+    $btnLock.Location  = "260, 188"
     $btnLock.Size      = "80, 26"
     $btnLock.BackColor = [System.Drawing.Color]::Gray
     $btnLock.FlatStyle = "Flat"
     $grpImages.Controls.Add($btnLock)
 
     $picLock                = New-Object System.Windows.Forms.PictureBox
-    $picLock.Location       = "355, 115"
+    $picLock.Location       = "355, 164"
     $picLock.Size           = "144, 81"
     $picLock.SizeMode       = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
     $picLock.BackColor      = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -1268,20 +1772,20 @@ function Show-OEMBranding-GUI {
     # --- FOTO DE PERFIL ---
     $lblAvatar           = New-Object System.Windows.Forms.Label
     $lblAvatar.Text      = Get-AIOString 'oem.lbl_avatar'
-    $lblAvatar.Location  = "15, 210"
+    $lblAvatar.Location  = "15, 258"
     $lblAvatar.AutoSize  = $true
     $lblAvatar.ForeColor = [System.Drawing.Color]::White
     $grpImages.Controls.Add($lblAvatar)
 
     $lblAvatarHint           = New-Object System.Windows.Forms.Label
     $lblAvatarHint.Text      = Get-AIOString 'oem.lbl_avatar_hint'
-    $lblAvatarHint.Location  = "165, 210"
+    $lblAvatarHint.Location  = "165, 258"
     $lblAvatarHint.AutoSize  = $true
     $lblAvatarHint.ForeColor = [System.Drawing.Color]::Silver
     $grpImages.Controls.Add($lblAvatarHint)
 
     $txtAvatar           = New-Object System.Windows.Forms.TextBox
-    $txtAvatar.Location  = "15, 230"
+    $txtAvatar.Location  = "15, 284"
     $txtAvatar.Size      = "235, 23"
     $txtAvatar.BackColor = [System.Drawing.Color]::FromArgb(50, 50, 50)
     $txtAvatar.ForeColor = [System.Drawing.Color]::White
@@ -1290,14 +1794,14 @@ function Show-OEMBranding-GUI {
 
     $btnAvatar           = New-Object System.Windows.Forms.Button
     $btnAvatar.Text      = Get-AIOString 'oem.btn_browse'
-    $btnAvatar.Location  = "260, 228"
+    $btnAvatar.Location  = "260, 282"
     $btnAvatar.Size      = "80, 26"
     $btnAvatar.BackColor = [System.Drawing.Color]::Gray
     $btnAvatar.FlatStyle = "Flat"
     $grpImages.Controls.Add($btnAvatar)
 
     $picAvatar                = New-Object System.Windows.Forms.PictureBox
-    $picAvatar.Location       = "382, 205"
+    $picAvatar.Location       = "382, 258"
     $picAvatar.Size           = "90, 90"
     $picAvatar.SizeMode       = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
     $picAvatar.BackColor      = [System.Drawing.Color]::FromArgb(60, 60, 60)
@@ -1307,34 +1811,34 @@ function Show-OEMBranding-GUI {
     # --- TEMA ---
     $lblTheme          = New-Object System.Windows.Forms.Label
     $lblTheme.Text     = Get-AIOString 'oem.lbl_theme'
-    $lblTheme.Location = "15, 310"
+    $lblTheme.Location = "15, 364"
     $lblTheme.AutoSize = $true
     $lblTheme.ForeColor = [System.Drawing.Color]::White
     $grpImages.Controls.Add($lblTheme)
 
     $radThemeNone          = New-Object System.Windows.Forms.RadioButton
     $radThemeNone.Text     = Get-AIOString 'oem.rad_theme_none'
-    $radThemeNone.Location = "120, 308"
+    $radThemeNone.Location = "120, 362"
     $radThemeNone.AutoSize = $true
     $radThemeNone.Checked  = $true
     $grpImages.Controls.Add($radThemeNone)
 
     $radThemeDark          = New-Object System.Windows.Forms.RadioButton
     $radThemeDark.Text     = Get-AIOString 'oem.rad_theme_dark'
-    $radThemeDark.Location = "220, 308"
+    $radThemeDark.Location = "236, 362"
     $radThemeDark.AutoSize = $true
     $grpImages.Controls.Add($radThemeDark)
 
     $radThemeLight          = New-Object System.Windows.Forms.RadioButton
     $radThemeLight.Text     = Get-AIOString 'oem.rad_theme_light'
-    $radThemeLight.Location = "310, 308"
+    $radThemeLight.Location = "328, 362"
     $radThemeLight.AutoSize = $true
     $grpImages.Controls.Add($radThemeLight)
 	
 	# --- CHECKBOX DE BLOQUEO PERMANENTE CORPORATIVO ---
     $chkForcePolicy          = New-Object System.Windows.Forms.CheckBox
     $chkForcePolicy.Text     = Get-AIOString 'oem.chk_force_policy'
-    $chkForcePolicy.Location = "15, 345"
+    $chkForcePolicy.Location = "15, 400"
     $chkForcePolicy.Size     = "450, 23"
     $chkForcePolicy.Font     = New-Object System.Drawing.Font("Segoe UI", 9, [System.Drawing.FontStyle]::Bold)
     $chkForcePolicy.ForeColor = [System.Drawing.Color]::OrangeRed
@@ -1347,7 +1851,7 @@ function Show-OEMBranding-GUI {
     $grpOem           = New-Object System.Windows.Forms.GroupBox
     $grpOem.Text      = Get-AIOString 'oem.grp_oem'
     $grpOem.Location  = "560, 70"
-    $grpOem.Size      = "380, 380"
+    $grpOem.Size      = "380, 438"
     $grpOem.ForeColor = [System.Drawing.Color]::Orange
     $form.Controls.Add($grpOem)
 
@@ -1426,7 +1930,7 @@ function Show-OEMBranding-GUI {
     # ==================================================================
     $grpOobeVideo           = New-Object System.Windows.Forms.GroupBox
     $grpOobeVideo.Text      = Get-AIOString 'oem.grp_oobe_video'
-    $grpOobeVideo.Location  = "20, 460"
+    $grpOobeVideo.Location  = "20, 518"
     $grpOobeVideo.Size      = "920, 128"
     $grpOobeVideo.ForeColor = [System.Drawing.Color]::MediumSpringGreen
     $form.Controls.Add($grpOobeVideo)
@@ -1535,14 +2039,14 @@ function Show-OEMBranding-GUI {
     # ==================================================================
     $lblStatus           = New-Object System.Windows.Forms.Label
     $lblStatus.Text      = Get-AIOString 'drivers.status_ready'
-    $lblStatus.Location  = "20, 612"
+    $lblStatus.Location  = "20, 670"
     $lblStatus.Size      = "520, 20"
     $lblStatus.ForeColor = [System.Drawing.Color]::Silver
     $form.Controls.Add($lblStatus)
 
     $btnApply           = New-Object System.Windows.Forms.Button
     $btnApply.Text      = Get-AIOString 'oem.btn_apply'
-    $btnApply.Location  = "560, 598"
+    $btnApply.Location  = "560, 656"
     $btnApply.Size      = "380, 40"
     $btnApply.BackColor = [System.Drawing.Color]::SeaGreen
     $btnApply.FlatStyle = "Flat"
@@ -1772,23 +2276,100 @@ function Show-OEMBranding-GUI {
         }
     })
 
+    $setWallPreview = {
+        param([string]$ImagePath)
+        try {
+            if ($null -ne $picWall.Image) { $oldImg = $picWall.Image; $picWall.Image = $null; $oldImg.Dispose() }
+            $bytes = [System.IO.File]::ReadAllBytes($ImagePath)
+            $ms = [System.IO.MemoryStream]::new($bytes)
+            $tmpImg = $null
+            try {
+                $tmpImg = [System.Drawing.Image]::FromStream($ms)
+                $picWall.Image = New-Object System.Drawing.Bitmap($tmpImg)
+            } finally {
+                if ($null -ne $tmpImg) { $tmpImg.Dispose() }
+                $ms.Dispose()
+            }
+        } catch {}
+    }
+
+    $updateWallModeUI = {
+        $isFolder = [bool]$radWallFolder.Checked
+        $txtWall.Text = ''
+        if ($null -ne $picWall.Image) { $oldImg = $picWall.Image; $picWall.Image = $null; $oldImg.Dispose() }
+        $lblWallHint.Visible  = $true
+        $lblWallHint.Text     = if ($isFolder) { Get-AIOString 'oem.lbl_wall_folder_hint' } else { Get-AIOString 'oem.lbl_wall_hint' }
+        $pnlSlideshow.Visible = $isFolder
+        $btnWall.Text         = if ($isFolder) { Get-AIOString 'oem.btn_browse_folder' } else { Get-AIOString 'oem.btn_browse' }
+        $lblSlideCount.Text      = Get-AIOString 'oem.slide_count_idle'
+        $lblSlideCount.ForeColor = [System.Drawing.Color]::Silver
+    }
+
+    $radWallSingle.Add_CheckedChanged({
+        if (-not $this.Checked) { return }
+        & $updateWallModeUI
+    })
+
+    $radWallFolder.Add_CheckedChanged({
+        if (-not $this.Checked) { return }
+        & $updateWallModeUI
+    })
+
+    $setControlToolTip = {
+        param([System.Windows.Forms.Control]$Ctrl, [string]$Text)
+        if ($null -eq $toolTip -or $null -eq $Ctrl) { return }
+        if (Get-Command -Name 'Set-AIOToolTip' -ErrorAction SilentlyContinue) {
+            Set-AIOToolTip -ToolTip $toolTip -Control $Ctrl -Text $Text
+        } else {
+            $toolTip.SetToolTip($Ctrl, $Text)
+        }
+    }
+
+    $updateForcePolicyWallpaperUI = {
+        $lockedByPolicy = [bool]$chkForcePolicy.Checked
+        if ($lockedByPolicy) {
+            if ($radWallFolder.Checked) {
+                $radWallSingle.Checked = $true
+            }
+            $radWallFolder.Enabled = $false
+            & $setControlToolTip $radWallFolder (Get-AIOString 'tips.oem.radWallFolderDisabledPolicy')
+        } else {
+            $radWallFolder.Enabled = $true
+            & $setControlToolTip $radWallFolder (Get-AIOString 'tips.oem.radWallFolder')
+        }
+    }
+
+    $chkForcePolicy.Add_CheckedChanged({
+        & $updateForcePolicyWallpaperUI
+    })
+
     $btnWall.Add_Click({
+        if ($radWallFolder.Checked) {
+            $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'Folder' -Description (Get-AIOString 'oem.dlg_wall_folder_desc') -Owner $form
+            if ($dlgRes.Accepted -and $dlgRes.Path) {
+                $imgs = @(Get-AIOOemSlideshowImages -FolderPath $dlgRes.Path)
+                if ($imgs.Count -eq 0) {
+                    [System.Windows.Forms.MessageBox]::Show(
+                        (Get-AIOString 'oem.err_wall_folder_empty'),
+                        (Get-AIOString 'servicios.notice_title'), 'OK', 'Warning')
+                    $lblSlideCount.Text      = Get-AIOString 'oem.slide_count_empty'
+                    $lblSlideCount.ForeColor = [System.Drawing.Color]::Orange
+                    $txtWall.Text            = ''
+                    if ($null -ne $picWall.Image) { $oldImg = $picWall.Image; $picWall.Image = $null; $oldImg.Dispose() }
+                } else {
+                    $txtWall.Text            = $dlgRes.Path
+                    $lblSlideCount.Text      = Get-AIOString 'oem.slide_count_ok' $imgs.Count
+                    $lblSlideCount.ForeColor = [System.Drawing.Color]::LightGreen
+                    & $setWallPreview $imgs[0].FullName
+                }
+            }
+            return
+        }
+
         $dlgRes = Invoke-AIOIsolatedFileDialog -Mode 'OpenFile' -Filter (Get-AIOString 'oem.filter_images') -Owner $form
         if ($dlgRes.Accepted -and $dlgRes.Path) {
             $txtWall.Text = $dlgRes.Path
-            try {
-                if ($null -ne $picWall.Image) { $oldImg = $picWall.Image; $picWall.Image = $null; $oldImg.Dispose() }
-                $bytes = [System.IO.File]::ReadAllBytes($dlgRes.Path)
-                $ms = [System.IO.MemoryStream]::new($bytes)
-                $tmpImg = $null
-                try {
-                    $tmpImg = [System.Drawing.Image]::FromStream($ms)
-                    $picWall.Image = New-Object System.Drawing.Bitmap($tmpImg)
-                } finally {
-                    if ($null -ne $tmpImg) { $tmpImg.Dispose() }
-                    $ms.Dispose()
-                }
-            } catch {}
+            & $setWallPreview $dlgRes.Path
         }
     })
 
@@ -1899,16 +2480,26 @@ function Show-OEMBranding-GUI {
             return
         }
 
-        $preMeta           = Get-OemImageMetadata
-        $preCategory       = Get-EditionCategory -EditionId $preMeta.Edition
-        $selectedThemeMode = if ($radThemeDark.Checked) { 'Dark' } elseif ($radThemeLight.Checked) { 'Light' } else { 'None' }
-        $pendingSummary    = Get-AIOOemPendingChangesSummary `
+        $preMeta            = Get-OemImageMetadata
+        $preCategory        = Get-EditionCategory -EditionId $preMeta.Edition
+        $selectedThemeMode  = if ($radThemeDark.Checked) { 'Dark' } elseif ($radThemeLight.Checked) { 'Light' } else { 'None' }
+        $wallMode           = if ($radWallFolder.Checked) { 'Folder' } else { 'Single' }
+        $selectedIntervalMs = if ($cmbSlideInterval.SelectedIndex -ge 0 -and $cmbSlideInterval.SelectedIndex -lt $slideIntervalPresets.Count) {
+            [int]$slideIntervalPresets[$cmbSlideInterval.SelectedIndex].IntervalMs
+        } else {
+            600000
+        }
+        $selectedShuffle    = [bool]$chkSlideShuffle.Checked
+        $pendingSummary     = Get-AIOOemPendingChangesSummary `
             -MountDir $Script:MOUNT_DIR `
             -OsName $preMeta.OsName `
             -Edition $preMeta.Edition `
             -EditionCategory $preCategory `
             -Build $preMeta.Build `
             -WallpaperPath $txtWall.Text `
+            -WallpaperMode $wallMode `
+            -SlideshowIntervalMs $selectedIntervalMs `
+            -SlideshowShuffle $selectedShuffle `
             -LockScreenPath $txtLock.Text `
             -AvatarPath $txtAvatar.Text `
             -ThemeMode $selectedThemeMode `
@@ -1961,130 +2552,101 @@ function Show-OEMBranding-GUI {
             $setupScriptsDir = Join-Path $Script:MOUNT_DIR "Windows\Setup\Scripts"
             if (-not (Test-Path -LiteralPath $setupScriptsDir)) { New-Item -Path $setupScriptsDir -ItemType Directory -Force | Out-Null }
 
-            $wallInternal   = $null
-            $lockInternal   = $null
-            $avatarInternal = $null
-            $lockZipMissing = $false
+            $wallInternal        = $null
+            $wallSlideshowResult = $null
+            $lockInternal        = $null
+            $avatarInternal      = $null
+            $lockZipMissing      = $false
 
-            # ── Bloque 1: Fondo de escritorio (Inyeccion Zero-GPO via OEM.Theme) ──────
-            if ($txtWall.Text -and -not (Test-Path -LiteralPath $txtWall.Text)) {
-                Write-Log -LogLevel WARN -Message "OEM_Branding: Wallpaper seleccionado ya no existe en disco ($($txtWall.Text)). Se omite."
-            }
-            if ($txtWall.Text -and (Test-Path -LiteralPath $txtWall.Text)) {
-                $lblStatus.Text = Get-AIOString 'oem.status_oem_theme'
-                $form.Refresh()
+            # ── Bloque 1: Fondo de escritorio (Inyeccion Zero-GPO via OEM.Theme o Slideshow) ──────
+            if ($wallMode -eq 'Folder') {
+                if ($txtWall.Text) {
+                    $wallImgs = @(Get-AIOOemSlideshowImages -FolderPath $txtWall.Text)
+                    if ($wallImgs.Count -eq 0) {
+                        Write-Log -LogLevel WARN -Message "OEM_Branding: Carpeta de fondos rotativos ya no existe o no contiene imagenes validas ($($txtWall.Text)). Se omite."
+                    } else {
+                        $lblStatus.Text = Get-AIOString 'oem.status_oem_slideshow'
+                        $form.Refresh()
 
-                $wallExt      = [System.IO.Path]::GetExtension($txtWall.Text)
-                $wallName     = "background$wallExt"
-                $wallInternal = "C:\Windows\Web\Wallpaper\Corporate\$wallName"
-
-                Copy-Item -LiteralPath $txtWall.Text -Destination (Join-Path $corpDir $wallName) -Force -ErrorAction Stop
-
-                # Perfil Default: claves directas de escritorio (garantia independiente de oem.theme)
-                # oem.theme necesita que CurrentTheme apunte a el para auto-aplicarse;
-                # estas claves cubren el caso en que el shell no lo cargue automaticamente.
-                Set-OfflineKey `
-                    -SubPath "OfflineUser\Control Panel\Desktop" `
-                    -Values @{
-                        "Wallpaper"      = @{ Value = $wallInternal; Type = "String" }
-                        "WallpaperStyle" = @{ Value = "10";          Type = "String" }
-                        "TileWallpaper"  = @{ Value = "0";           Type = "String" }
+                        $oemThemeMode = if ($radThemeDark.Checked) { 'Dark' } else { 'Light' }
+                        $wallSlideshowResult = Invoke-AIOOemApplySlideshow `
+                            -MountDir $Script:MOUNT_DIR `
+                            -SourceFolder $txtWall.Text `
+                            -IntervalMs $selectedIntervalMs `
+                            -Shuffle $selectedShuffle `
+                            -ThemeMode $oemThemeMode
                     }
-                Write-Log -LogLevel INFO -Message "OEM_Branding: Wallpaper -> Control Panel\Desktop (perfil Default) OK"
-
-                # ── Crear oem.theme en el perfil Default ──────────────────────
-                $themeDir = Join-Path $Script:MOUNT_DIR "Users\Default\AppData\Local\Microsoft\Windows\Themes"
-                if (-not (Test-Path -LiteralPath $themeDir)) {
-                    New-Item -Path $themeDir -ItemType Directory -Force | Out-Null
                 }
+            } else {
+                if ($txtWall.Text -and -not (Test-Path -LiteralPath $txtWall.Text)) {
+                    Write-Log -LogLevel WARN -Message "OEM_Branding: Wallpaper seleccionado ya no existe en disco ($($txtWall.Text)). Se omite."
+                }
+                if ($txtWall.Text -and (Test-Path -LiteralPath $txtWall.Text)) {
+                    $lblStatus.Text = Get-AIOString 'oem.status_oem_theme'
+                    $form.Refresh()
 
-                # Determinar modo claro/oscuro desde los radio buttons del UI.
-                # Bloque 3 (Themes) los usa mas tarde para los DWORDs del registro, pero
-                # oem.theme necesita SystemMode= y AppMode= en esta misma etapa.
-                # Si el usuario no selecciono ninguno se asume Light (comportamiento nativo).
-                $oemThemeMode = if ($radThemeDark.Checked) { "Dark" } else { "Light" }
+                    $wallExt      = [System.IO.Path]::GetExtension($txtWall.Text)
+                    $wallName     = "background$wallExt"
+                    $wallInternal = "C:\Windows\Web\Wallpaper\Corporate\$wallName"
 
-                $oemThemeContent = @"
-[Theme]
-DisplayName=OEM Theme
-SetLogonBackground=0
+                    Copy-Item -LiteralPath $txtWall.Text -Destination (Join-Path $corpDir $wallName) -Force -ErrorAction Stop
 
-; Computer - SHIDI_SERVER
-[CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\DefaultIcon]
-DefaultValue=%SystemRoot%\System32\imageres.dll,-109
-
-; UsersFiles - SHIDI_USERFILES
-[CLSID\{59031A47-3F72-44A7-89C5-5595FE6B30EE}\DefaultIcon]
-DefaultValue=%SystemRoot%\System32\imageres.dll,-123
-
-; Recycle Bin - SHIDI_RECYCLERFULL SHIDI_RECYCLER
-[CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\DefaultIcon]
-Full=%SystemRoot%\System32\imageres.dll,-54
-Empty=%SystemRoot%\System32\imageres.dll,-55
-
-[Control Panel\Cursors]
-AppStarting=%SystemRoot%\cursors\aero_working.ani
-Arrow=%SystemRoot%\cursors\aero_arrow.cur
-Crosshair=
-Hand=%SystemRoot%\cursors\aero_link.cur
-Help=%SystemRoot%\cursors\aero_helpsel.cur
-IBeam=
-No=%SystemRoot%\cursors\aero_unavail.cur
-NWPen=%SystemRoot%\cursors\aero_pen.cur
-SizeAll=%SystemRoot%\cursors\aero_move.cur
-SizeNESW=%SystemRoot%\cursors\aero_nesw.cur
-SizeNS=%SystemRoot%\cursors\aero_ns.cur
-SizeNWSE=%SystemRoot%\cursors\aero_nwse.cur
-SizeWE=%SystemRoot%\cursors\aero_ew.cur
-UpArrow=%SystemRoot%\cursors\aero_up.cur
-Wait=%SystemRoot%\cursors\aero_busy.ani
-DefaultValue=Windows Default
-DefaultValue.MUI=@main.cpl,-1020
-
-[Control Panel\Desktop]
-Wallpaper=$wallInternal
-TileWallpaper=0
-WallpaperStyle=10
-Pattern=
-
-[VisualStyles]
-Path=%ResourceDir%\Themes\Aero\Aero.msstyles
-ColorStyle=NormalColor
-Size=NormalSize
-AutoColorization=1
-ColorizationColor=0XC40078D4
-SystemMode=$oemThemeMode
-AppMode=$oemThemeMode
-
-[boot]
-SCRNSAVE.EXE=
-
-[MasterThemeSelector]
-MTSM=RJSPBS
-
-[Sounds]
-SchemeName=@%SystemRoot%\System32\mmres.dll,-800
-"@
-                [System.IO.File]::WriteAllText(
-                    (Join-Path $themeDir "oem.theme"),
-                    $oemThemeContent,
-                    [System.Text.Encoding]::ASCII
-                )
-                Write-Log -LogLevel INFO -Message "OEM_Branding: oem.theme completo ($oemThemeMode) creado en perfil Default -> $themeDir"
-                Set-OfflineKey `
-                    -SubPath "OfflineSoftware\Microsoft\Windows\CurrentVersion\Themes" `
-                    -Values @{
-                        "InstallTheme"      = @{ Value = ""; Type = "String" }
-                        "InstallThemeLight" = @{ Value = ""; Type = "String" }
-                    }
-                if (Test-Path -LiteralPath (Join-Path $Script:MOUNT_DIR "Windows\SysWOW64")) {
+                    # Perfil Default: claves directas de escritorio (garantia independiente de oem.theme)
+                    # oem.theme necesita que CurrentTheme apunte a el para auto-aplicarse;
+                    # estas claves cubren el caso en que el shell no lo cargue automaticamente.
                     Set-OfflineKey `
-                        -SubPath "OfflineSoftware\WOW6432Node\Microsoft\Windows\CurrentVersion\Themes" `
+                        -SubPath "OfflineUser\Control Panel\Desktop" `
                         -Values @{
-                            "InstallTheme" = @{ Value = ""; Type = "String" }
+                            "Wallpaper"      = @{ Value = $wallInternal; Type = "String" }
+                            "WallpaperStyle" = @{ Value = "10";          Type = "String" }
+                            "TileWallpaper"  = @{ Value = "0";           Type = "String" }
                         }
+                    Write-Log -LogLevel INFO -Message "OEM_Branding: Wallpaper -> Control Panel\Desktop (perfil Default) OK"
+
+                    # ── Crear oem.theme en el perfil Default ──────────────────────
+                    $themeDir = Join-Path $Script:MOUNT_DIR "Users\Default\AppData\Local\Microsoft\Windows\Themes"
+                    if (-not (Test-Path -LiteralPath $themeDir)) {
+                        New-Item -Path $themeDir -ItemType Directory -Force | Out-Null
+                    }
+
+                    # Determinar modo claro/oscuro desde los radio buttons del UI.
+                    # Bloque 3 (Themes) los usa mas tarde para los DWORDs del registro, pero
+                    # oem.theme necesita SystemMode= y AppMode= en esta misma etapa.
+                    # Si el usuario no selecciono ninguno se asume Light (comportamiento nativo).
+                    $oemThemeMode = if ($radThemeDark.Checked) { "Dark" } else { "Light" }
+
+                    $existingCursors = Get-AIOOemCursorsSectionFromRegistry
+                    if ($null -ne $existingCursors) {
+                        $oemThemeContent = Build-AIOOemThemeContent `
+                            -WallpaperPath $wallInternal `
+                            -ThemeMode $oemThemeMode `
+                            -CursorsOverride $existingCursors.RoleMap `
+                            -CursorsSchemeName $existingCursors.SchemeName
+                        Write-Log -LogLevel INFO -Message "OEM_Branding: Preservando esquema de cursores personalizado '$($existingCursors.SchemeName)' en oem.theme."
+                    } else {
+                        $oemThemeContent = Build-AIOOemThemeContent -WallpaperPath $wallInternal -ThemeMode $oemThemeMode
+                    }
+                    [System.IO.File]::WriteAllText(
+                        (Join-Path $themeDir "oem.theme"),
+                        $oemThemeContent,
+                        (Get-AIOOemThemeEncoding -Content $oemThemeContent)
+                    )
+                    Write-Log -LogLevel INFO -Message "OEM_Branding: oem.theme completo ($oemThemeMode) creado en perfil Default -> $themeDir"
+                    Set-OfflineKey `
+                        -SubPath "OfflineSoftware\Microsoft\Windows\CurrentVersion\Themes" `
+                        -Values @{
+                            "InstallTheme"      = @{ Value = ""; Type = "String" }
+                            "InstallThemeLight" = @{ Value = ""; Type = "String" }
+                        }
+                    if (Test-Path -LiteralPath (Join-Path $Script:MOUNT_DIR "Windows\SysWOW64")) {
+                        Set-OfflineKey `
+                            -SubPath "OfflineSoftware\WOW6432Node\Microsoft\Windows\CurrentVersion\Themes" `
+                            -Values @{
+                                "InstallTheme" = @{ Value = ""; Type = "String" }
+                            }
+                    }
+                    Write-Log -LogLevel INFO -Message "OEM_Branding: InstallTheme/InstallThemeLight suprimidos en SOFTWARE (y WOW6432Node si es 64-bit)"
                 }
-                Write-Log -LogLevel INFO -Message "OEM_Branding: InstallTheme/InstallThemeLight suprimidos en SOFTWARE (y WOW6432Node si es 64-bit)"
             }
 
             # ── Bloque 2: Pantalla de bloqueo (Motor C# Nativo via Active Setup o Preparación CSP) ──────
@@ -2340,7 +2902,16 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
 
             $methodsUsed = @()
             
-            if ($null -ne $wallInternal) { 
+            if ($null -ne $wallSlideshowResult) {
+                $matchedPreset = $slideIntervalPresets | Where-Object { $_.IntervalMs -eq $wallSlideshowResult.IntervalMs } | Select-Object -First 1
+                $intLabel = if ($null -ne $matchedPreset) {
+                    Get-AIOString $matchedPreset.LabelKey
+                } else {
+                    "$([Math]::Max(1, [int][Math]::Round($wallSlideshowResult.IntervalMs / 60000.0))) min"
+                }
+                $shuffleTag = if ($wallSlideshowResult.Shuffle) { Get-AIOString 'oem.slide_shuffle_tag' } else { '' }
+                $methodsUsed += Get-AIOString 'oem.method_wall_slideshow' $wallSlideshowResult.ImageCount $intLabel $shuffleTag
+            } elseif ($null -ne $wallInternal) { 
                 if ($chkForcePolicy.Checked) {
                     $methodsUsed += Get-AIOString 'oem.method_wall_csp'
                 } else {
@@ -2428,6 +2999,10 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
     })
 
     $toolTip = if (Get-Command -Name 'New-AIOToolTip' -ErrorAction SilentlyContinue) { New-AIOToolTip } else { New-Object System.Windows.Forms.ToolTip }
+    $toolTip.SetToolTip($radWallSingle, (Get-AIOString 'tips.oem.radWallSingle'))
+    $toolTip.SetToolTip($radWallFolder, (Get-AIOString 'tips.oem.radWallFolder'))
+    $toolTip.SetToolTip($cmbSlideInterval, (Get-AIOString 'tips.oem.cmbSlideInterval'))
+    $toolTip.SetToolTip($chkSlideShuffle, (Get-AIOString 'tips.oem.chkSlideShuffle'))
     $toolTip.SetToolTip($btnWall, (Get-AIOString 'tips.oem.btnWall'))
     $toolTip.SetToolTip($btnLock, (Get-AIOString 'tips.oem.btnLock'))
     $toolTip.SetToolTip($btnAvatar, (Get-AIOString 'tips.oem.btnAvatar'))
@@ -2445,6 +3020,7 @@ SchemeName=@%SystemRoot%\System32\mmres.dll,-800
     $toolTip.SetToolTip($badgeOobeSize, (Get-AIOString 'tips.oem.badgeOobeSize'))
     $toolTip.SetToolTip($btnApply, (Get-AIOString 'tips.oem.btnApply'))
     if (Get-Command -Name 'Initialize-AIOFormToolTips' -ErrorAction SilentlyContinue) { Initialize-AIOFormToolTips -Form $form -ToolTip $toolTip }
+    & $updateForcePolicyWallpaperUI
 
     # ------------------------------------------------------------------
     # 4. Mostrar y limpiar
